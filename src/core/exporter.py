@@ -19,6 +19,7 @@ from src.core.textures import Texture, model_uvs, load_model_textures
 from src.core.object_models import ObjectModel
 from src.core.rom import RomImage
 from src.core.track_segments import collision_helper_faces
+from src.core.materials import CARRIED_BATCH_FLAGS, flagged_material_name
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,8 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                     uv[first:last] = segment.uvs[batch.faces_offset:end.faces_offset]/32
                     uv[first:last, :, 1] = 1-uv[first:last, :, 1]
     keys: set[tuple[int, int]] = set()
+    # Carried batch flags per (texture, frame); None holds untextured batches.
+    variants: dict[tuple[int, int] | None, set[int]] = {}
     if textures is not None:
         for segment in model.segments:
             for batch in segment.batches:
@@ -88,7 +91,11 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                     continue
                 if batch.texture_index != 255:
                     texture_id = model.textures[batch.texture_index].texture_id
-                    keys.add((texture_id, textures[texture_id].frame_index(batch.texture_offset)))
+                    key = (texture_id, textures[texture_id].frame_index(batch.texture_offset))
+                    keys.add(key)
+                    variants.setdefault(key, set()).add(batch.flags & CARRIED_BATCH_FLAGS)
+                else:
+                    variants.setdefault(None, set()).add(batch.flags & CARRIED_BATCH_FLAGS)
     # Sidecar names contain no spaces, so OBJ/MTL readers need no quote extension.
     prefix = re.sub(r"[^A-Za-z0-9_-]", "_", path.stem)[:80] or "track"
     mtl_stem = path.stem if re.fullmatch(r"[A-Za-z0-9_.-]+", path.stem) else prefix + "_" + hashlib.sha256(path.stem.encode()).hexdigest()[:8]
@@ -111,8 +118,13 @@ def _export_mesh(model: LevelModel, destination: Path | str,
         stage = Path(temporary)
         try:
             if textures is not None:
-                materials = ["# DKR materials: PNG RGBA includes cutout alpha", "newmtl untextured", "Kd 1 1 1",
-                             "illum 1" if object_artwork else "illum 0"]
+                materials = ["# DKR materials: PNG RGBA includes cutout alpha",
+                             "# A _flags_<hex> name suffix carries the batch's DKR render/collision flags "
+                             "(hidden, no collision, water, decal...) back into a track import.",
+                             "newmtl untextured", "Kd 1 1 1", "illum 1" if object_artwork else "illum 0"]
+                if not object_artwork:
+                    for flags in sorted(variants.get(None, set()) - {0}):
+                        materials.extend((f"\nnewmtl {flagged_material_name('untextured', flags)}", "Kd 1 1 1", "illum 0"))
                 for texture_id, frame_index in sorted(keys):
                     frame = textures[texture_id].frames[frame_index]
                     name = f"texture_{texture_id}_frame_{frame_index}"
@@ -127,11 +139,13 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                     target = folder / png.name
                     # A transparent PNG carries both diffuse color and alpha.
                     if not object_artwork:
-                        materials.extend((f"\nnewmtl {name}", "Ka 1 1 1", "Kd 1 1 1", "Ks 0 0 0", "d 1", "illum 0",
-                                          f"# clamp U={frame.header.clamp_u} V={frame.header.clamp_v}",
-                                          f"map_Kd {folder.name}/{png.name}"))
-                        if (frame.pixels[:, :, 3] < 255).any():
-                            materials.append(f"map_d -imfchan a {folder.name}/{png.name}")
+                        for flags in sorted(variants.get((texture_id, frame_index), {0})):
+                            materials.extend((f"\nnewmtl {flagged_material_name(name, flags)}", "Ka 1 1 1", "Kd 1 1 1",
+                                              "Ks 0 0 0", "d 1", "illum 0",
+                                              f"# clamp U={frame.header.clamp_u} V={frame.header.clamp_v}",
+                                              f"map_Kd {folder.name}/{png.name}"))
+                            if (frame.pixels[:, :, 3] < 255).any():
+                                materials.append(f"map_d -imfchan a {folder.name}/{png.name}")
                 if object_artwork:
                     segment = model.segments[0]
                     for index, batch in enumerate(segment.batches):
@@ -182,6 +196,7 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                                 texture_id = model.textures[batch.texture_index].texture_id
                                 frame_index = textures[texture_id].frame_index(batch.texture_offset)
                                 material = f"texture_{texture_id}_frame_{frame_index}"
+                            material = flagged_material_name(material, batch.flags)
                             stream.write(f"usemtl {'batch_'+str(batch_index) if object_artwork else material}\n")
                             surface = model.textures[batch.texture_index].surface_type if batch.texture_index != 255 else None
                             stream.write(f"# DKR segment {segment.index} batch {batch_index} texture_slot {batch.texture_index} surface {surface} flags 0x{batch.flags:08X}\n")

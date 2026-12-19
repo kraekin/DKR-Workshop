@@ -215,8 +215,13 @@ and opacity values are multiplied into the imported pixels.
 does not automatically make grass physics. In the editor's import Materials
 page, choose **Grass** for grass, **Default / road** for the road, and the
 desired surface for other materials. Existing ROM slots can use **From slot**.
-The importer does not infer physics from material names, and a blue PNG alone
-does not create animated DKR water.
+The importer does not infer surface physics from material names, and a blue PNG
+alone does not create animated DKR water. Material names can carry DKR batch
+flags, though: a name ending in `_flags_<hex>` (as the editor's exporter writes
+them) keeps those flags, for example `_flags_100` for an invisible collision
+wall, `_flags_200` for a decoration without collision and `_flags_2000` for
+water. Keep those names when you edit an exported track. See
+`CUSTOM_TRACK_IMPORT.md` ("Batch flags") for the full list.
 
 ## 5. UVs and N64 texture sizes
 
@@ -293,7 +298,7 @@ MyCourse/
 
 Several materials can reference one image. Use distinct PNG filenames when
 they are different images. Object/group names do not set checkpoint order,
-surface physics, collision flags or visibility regions.
+surface physics or visibility regions; batch flags come only from material names.
 
 ## 7. Import into DKR Editing Suite
 

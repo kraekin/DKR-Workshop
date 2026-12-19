@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import re
 import struct
 import numpy as np
 
@@ -22,6 +23,58 @@ SURFACES: tuple[str, ...] = ("Default / road", "Grass", "Sand", "Zip pad", "Ston
 BATCH_FLAGS: tuple[tuple[int, str], ...] = ((0x10, "Cutout"), (0x100, "Hidden"),
     (0x200, "No collision"), (0x800, "Decal"), (0x4000, "No shadow"), (0x08000000, "Vertex alpha"))
 EDITABLE_BATCH_FLAGS = sum(mask for mask, _ in BATCH_FLAGS)
+
+# Batch flags (textures_sprites.h RENDER_*) a track import carries from OBJ
+# material names ending in _flags_<hex>, as the track exporter writes them.
+# Left out: texture-derived bits (palette 0x20, clamp 0x40/0x80, line swap
+# 0x400), envmap 0x8000, pulsing lights 0x40000 (needs the level header's pulse
+# data), the env-colour index (bits 28-30, level header colours) and bit 31
+# (animation sub-frame kept in miscData, which imports do not store).
+# Wave bits 0x400000/0x1000000 are read only when wave generation is on.
+CARRIED_BATCH_FLAGS = (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x100 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x10000
+                       | 0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x1000000 | 0x2000000 | 0x08000000)
+HIDDEN, NO_COLLISION, DECAL, WATER, TEX_ANIM = 0x100, 0x200, 0x800, 0x2000, 0x10000
+# Imported collision seam helpers are exactly Hidden + No collision.
+HELPER_BATCH_FLAGS = HIDDEN | NO_COLLISION
+_FLAG_SUFFIX = re.compile(r'_flags_([0-9A-Fa-f]{1,8})$')
+
+
+def material_base_name(name: str) -> str:
+    """Material name without a Blender .NNN copy suffix or a _flags_<hex> suffix."""
+    return _FLAG_SUFFIX.sub('', re.sub(r'\.\d+$', '', name))
+
+
+def material_flags(name: str) -> int:
+    """Carried batch flags named by a material (0 when it names none)."""
+    match = _FLAG_SUFFIX.search(re.sub(r'\.\d+$', '', name))
+    return int(match[1], 16) & CARRIED_BATCH_FLAGS if match else 0
+
+
+def flagged_material_name(name: str, flags: int) -> str:
+    carried = flags & CARRIED_BATCH_FLAGS
+    return f'{name}_flags_{carried:x}' if carried else name
+
+
+CARRIED_FLAG_NAMES = ((0x1, 'Anti-aliased'), (0x2, 'Depth compare'), (0x4, 'Semi-transparent'), (0x8, 'Fog'),
+                      (0x10, 'Cutout'), (HIDDEN, 'Hidden'), (NO_COLLISION, 'No collision'), (DECAL, 'Decal'),
+                      (WATER, 'Water'), (0x4000, 'No shadow'), (TEX_ANIM, 'Animated texture'),
+                      (0x80000, 'Shading bit 19'), (0x100000, 'Shading bit 20'), (0x200000, 'Shading bit 21'),
+                      (0x400000, 'Wave bit 22'), (0x1000000, 'Wave bit 24'), (0x2000000, 'Animation direction'),
+                      (0x08000000, 'Vertex alpha'))
+
+
+def describe_flags(flags: int) -> str:
+    names = [label for mask, label in CARRIED_FLAG_NAMES if flags & mask]
+    return ', '.join(names) if names else 'none'
+
+
+def renders_opaque(translucent: bool, flags: int) -> bool:
+    """render_level_segment: drawn in the first (opaque) pass."""
+    return (not translucent and not flags & WATER) or bool(flags & DECAL)
+
+
+def collidable_batch(flags: int) -> bool:
+    return not flags & NO_COLLISION
 
 
 @dataclass(frozen=True)

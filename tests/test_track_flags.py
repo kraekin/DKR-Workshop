@@ -1,0 +1,183 @@
+"""Batch flags carried through track OBJ export and re-import (_flags_<hex> material suffixes)."""
+from __future__ import annotations
+
+from pathlib import Path
+import struct
+
+import numpy as np
+import pytest
+
+from src.core.editing import EditSession
+from src.core.exporter import export_obj
+from src.core.level_model import LevelModel
+from src.core.materials import (CARRIED_BATCH_FLAGS, HELPER_BATCH_FLAGS, describe_flags, flagged_material_name,
+    material_base_name, material_flags, renders_opaque)
+from src.core.rom import RomImage
+from src.core.textures import load_model_textures
+from src.core.track_import import (ImportOptions, compile_obj, default_materials, parse_obj, read_obj, texture_name,
+    validate_compiled_track)
+from src.core.track_segments import compile_segmented_obj, import_project_version
+
+
+@pytest.fixture(scope='module')
+def rom() -> RomImage:
+    return RomImage.from_file(next(Path.cwd().glob('*.z64')))
+
+
+@pytest.fixture(scope='module')
+def source(rom: RomImage) -> EditSession:
+    return EditSession(rom)
+
+
+def test_material_names_carry_flags() -> None:
+    assert flagged_material_name('texture_72_frame_0', 0x4102) == 'texture_72_frame_0_flags_4102'
+    assert flagged_material_name('texture_72_frame_0', 0) == 'texture_72_frame_0'
+    # Texture-derived and level-header bits are not carried.
+    assert flagged_material_name('untextured', 0x80000040) == 'untextured'
+    assert material_flags('texture_72_frame_0_flags_4102') == 0x4102
+    assert material_flags('texture_72_frame_0_flags_4102.001') == 0x4102  # Blender copy suffix
+    assert material_flags('texture_72_frame_0_flags_ffffffff') == CARRIED_BATCH_FLAGS
+    assert material_flags('texture_72_frame_0') == material_flags('road_flags') == 0
+    assert material_base_name('texture_72_frame_0_flags_4102.003') == 'texture_72_frame_0'
+    assert texture_name('texture_72_frame_0_flags_4102') == (72, 0)
+    assert describe_flags(0x2300) == 'Hidden, No collision, Water' and describe_flags(0) == 'none'
+    # Water draws in the second pass unless it is a decal (render_level_segment).
+    assert renders_opaque(False, 0) and not renders_opaque(True, 0)
+    assert not renders_opaque(False, 0x2000) and renders_opaque(True, 0x800)
+
+
+def _opaque_slot(session: EditSession, index: int = 5) -> int:
+    model = session.track_model(index)
+    return next(i for i, t in enumerate(model.textures)
+                if not session.material_references[t.texture_id].translucent)
+
+
+def strip(slot: int, flags: tuple[int, ...]) -> str:
+    """One quad per entry along X, sharing edges, each with its own flagged material."""
+    lines = []
+    for i in range(len(flags)+1):
+        lines += [f'v {-5500+600*i} 150 -11000', f'v {-5500+600*i} 150 -10400']
+    lines += ['vt 0 0', 'vt 0 1', 'vt 1 1', 'vt 1 0']
+    for i, f in enumerate(flags):
+        a = 2*i+1
+        lines += [f'usemtl {flagged_material_name(f"slot_{slot}", f)}', f'f {a}/1 {a+1}/2 {a+3}/3 {a+2}/4']
+    return '\n'.join(lines)+'\n'
+
+
+def _batches(model: LevelModel):
+    for s in model.segments:
+        for b, e in zip(s.batches, (*s.batches[1:], s.terminal_batch)):
+            yield s, b, range(b.faces_offset, e.faces_offset)
+
+
+def test_single_segment_import_keeps_flags_and_links_only_collidable_faces(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    mesh = parse_obj(strip(slot, (0, 0x200, 0x2000, 0x300, 0x10000, 0)))
+    compiled = compile_obj(mesh, source.track_base(5), source.material_references,
+                           default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0))
+    model = validate_compiled_track(source.track_base(5), compiled.raw, source.material_references,
+                                    source.minimap_references)
+    segment = model.segments[0]
+    flags = [b.flags for b in segment.batches]
+    assert sorted(flags) == [0, 0x200, 0x2000, 0x10000]  # Hidden + No collision faces are dropped.
+    assert any('never uses them' in note for note in compiled.notes)
+    assert compiled.faces == 10
+    # Water follows every opaque batch.
+    assert flags[segment.opaque_batch_count:] == [0x2000]
+    assert struct.unpack_from('>h', compiled.raw, 0x1E)[0] == 1  # numberOfAnimatedTextures
+    facets = np.frombuffer(compiled.raw, '>u2', segment.triangle_count*4,
+                           struct.unpack_from('>I', compiled.raw, struct.unpack_from('>I', compiled.raw, 4)[0]+0x14)[0]
+                           ).reshape(-1, 4)
+    for s, b, faces in _batches(model):
+        for face in faces:
+            links = {int(v) for v in facets[face, 1:]} - {face}
+            owners = {next(x.flags for _, x, r in _batches(model) if n in r) for n in links}
+            if b.flags & 0x200:
+                assert not links  # No collision: never a candidate, never linked.
+            else:
+                assert 0x200 not in owners
+    source_session = EditSession(source.rom)
+    assert source_session.import_track(5, compiled.raw)
+
+
+def test_flag_validation_refuses_unused_or_uncarried_combinations(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    mesh = parse_obj(strip(slot, (0, 0x100)))
+    raw = bytearray(compile_obj(mesh, source.track_base(5), source.material_references,
+                                default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0)).raw)
+    seg = struct.unpack_from('>I', raw, 4)[0]
+    batch = struct.unpack_from('>I', raw, seg+12)[0]
+    for value in (0x300, 0x8000, 0x40000, 0x10000000):
+        tampered = bytearray(raw)
+        struct.pack_into('>I', tampered, batch+8, value)
+        with pytest.raises(ValueError):
+            validate_compiled_track(source.track_base(5), bytes(tampered), source.material_references,
+                                    source.minimap_references)
+
+
+def test_segmented_import_keeps_flags_beside_seam_helpers(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    flags = (0, 0x200, 0x2000, 0x10000)*4
+    mesh = parse_obj(strip(slot, flags), max_faces=6000)
+    result = compile_segmented_obj(mesh, source.track_base(5), source.material_references,
+                                   default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0),
+                                   cell_size=1024)
+    model = LevelModel.from_bytes(result.raw)
+    assert len(model.segments) > 1
+    seen = set()
+    for s in model.segments:
+        helper = False
+        for b in s.batches:
+            if b.flags == HELPER_BATCH_FLAGS:
+                helper = True
+                continue
+            assert not helper  # Seam helpers stay last.
+            seen.add(b.flags)
+        assert all(b.flags & 0x2000 for b in s.batches[s.opaque_batch_count:] if b.flags != HELPER_BATCH_FLAGS)
+    assert seen == {0, 0x200, 0x2000, 0x10000}
+    assert struct.unpack_from('>h', result.raw, 0x1E)[0] == sum(
+        1 for s in model.segments for b in s.batches if b.flags & 0x10000)
+    assert import_project_version(source.track_base(5), result.raw, source.material_references,
+                                  source.minimap_references) == 10
+
+
+def _carried(model: LevelModel, rom: RomImage) -> set[tuple[int, int]]:
+    return {(model.textures[b.texture_index].texture_id, b.flags & CARRIED_BATCH_FLAGS)
+            for _, b, _ in _batches(model) if b.texture_index != 255
+            and b.flags & HELPER_BATCH_FLAGS != HELPER_BATCH_FLAGS}
+
+
+def test_stock_hub_round_trip_keeps_hidden_collision_and_water_flags(rom: RomImage, source: EditSession,
+                                                                      tmp_path: Path) -> None:
+    stock = source.track_model(0)
+    exported = export_obj(stock, tmp_path/'hub.obj', textures=load_model_textures(rom, stock))
+    mesh = read_obj(exported.path, max_faces=6000)
+    material_text = next(tmp_path.glob('*.mtl')).read_text()
+    # The lavender collision shell of the hub (texture 72) stays hidden.
+    assert 'texture_72_frame_0_flags_4102' in mesh.materials
+    assert 'newmtl texture_72_frame_0_flags_4102' in material_text
+    result = compile_segmented_obj(mesh, source.track_base(0), source.material_references,
+                                   default_materials(mesh, stock))
+    imported = LevelModel.from_bytes(result.raw)
+    assert _carried(imported, rom) == _carried(stock, rom)
+    hidden = [b for _, b, _ in _batches(imported) if b.flags & 0x100 and b.flags != HELPER_BATCH_FLAGS]
+    assert hidden and all(imported.textures[b.texture_index].texture_id in (72, 1305) for b in hidden)
+    assert struct.unpack_from('>h', result.raw, 0x1E)[0] > 0
+    assert import_project_version(source.track_base(0), result.raw, source.material_references,
+                                  source.minimap_references) == 10
+
+
+def test_plain_material_names_still_compile_without_flags(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    text = strip(slot, (0, 0))
+    mesh = parse_obj(text)
+    plain = compile_obj(mesh, source.track_base(5), source.material_references,
+                        default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0))
+    model = LevelModel.from_bytes(plain.raw)
+    assert all(b.flags == 0 for b in model.segments[0].batches)
+    assert struct.unpack_from('>h', plain.raw, 0x1E)[0] == 0
+    # An explicit flag map (used by the segmented compiler) overrides the names.
+    named = compile_obj(mesh, source.track_base(5), source.material_references,
+                        default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0),
+                        flags={f'slot_{slot}': 0x4000})
+    assert {b.flags for b in LevelModel.from_bytes(named.raw).segments[0].batches} == {0x4000}

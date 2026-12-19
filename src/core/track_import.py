@@ -19,7 +19,8 @@ import numpy as np
 
 from src.core.geometry import TRACK_HEAP, collision_base_planes, verify_geometry_stream
 from src.core.level_model import LevelModel, TextureInfo, BATCH_STRUCT
-from src.core.materials import TextureReference, SURFACES
+from src.core.materials import (CARRIED_BATCH_FLAGS, HELPER_BATCH_FLAGS, TEX_ANIM, TextureReference, SURFACES,
+    collidable_batch, material_base_name, material_flags, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.obj_units import GAME_UNITS_PER_OBJ_UNIT
 from src.core.track_rebuild import RuntimeTrack, runtime_track
@@ -237,8 +238,9 @@ TEXTURE_NAME = re.compile(r'texture_(\d+)_frame_(\d+)')
 
 
 def texture_name(name: str) -> tuple[int, int] | None:
-    """Texture ID and frame from the exporter's texture_N_frame_M names."""
-    match = TEXTURE_NAME.fullmatch(name)
+    """Texture ID and frame from the exporter's texture_N_frame_M names
+    (also with a _flags_<hex> or Blender .NNN suffix)."""
+    match = TEXTURE_NAME.fullmatch(material_base_name(name))
     return (int(match[1]), int(match[2])) if match else None
 
 
@@ -246,7 +248,7 @@ def matched_materials(mesh: ObjMesh, model: LevelModel) -> dict[str,int]:
     """Materials whose names name an existing slot (slot_N, texture_N_frame_M)."""
     result: dict[str,int] = {}
     for name in mesh.materials:
-        slot = re.fullmatch(r'(?:texture_)?slot_(\d+)',name)
+        slot = re.fullmatch(r'(?:texture_)?slot_(\d+)',material_base_name(name))
         texture = texture_name(name)
         if slot and int(slot[1]) < len(model.textures):
             result[name] = int(slot[1])
@@ -283,7 +285,7 @@ class CollisionTopology:
         return tuple(result)
 
 
-def collision_topology(points: np.ndarray) -> CollisionTopology:
+def collision_topology(points: np.ndarray, collidable: Sequence[bool] | None = None) -> CollisionTopology:
     """Face-neighbour graph from welded integer XYZ edges.
 
     The game needs at most one neighbour per edge (tracks.c:3135 onwards builds
@@ -293,6 +295,10 @@ def collision_topology(points: np.ndarray) -> CollisionTopology:
     direction (inconsistent winding) or by two faces folded flat against each
     other (back-to-back) link each face to itself, as open edges do; linking
     them would give degenerate or arbitrary edge planes.
+
+    Faces marked not collidable (No collision batches) are never candidates, so
+    they take no part: they link to themselves and leave their neighbours' edges
+    open, as at a mesh border.
     """
     count = len(points)
     facets = np.repeat(np.arange(count,dtype=np.uint16)[:,None],4,axis=1)
@@ -305,6 +311,9 @@ def collision_topology(points: np.ndarray) -> CollisionTopology:
         if len(set(vertices)) != 3:
             raise ImportError('Collapsed triangle after coordinate quantization')
         key = tuple(sorted(vertices))
+        if collidable is not None and not collidable[face]:
+            keys.append(key)
+            continue
         duplicates += key in seen
         seen.add(key)
         keys.append(key)
@@ -346,9 +355,9 @@ def collision_topology(points: np.ndarray) -> CollisionTopology:
     return CollisionTopology(facets,shared,boundary,unlinked,duplicates)
 
 
-def collision_facets(points: np.ndarray) -> tuple[np.ndarray,int,int]:
+def collision_facets(points: np.ndarray, collidable: Sequence[bool] | None = None) -> tuple[np.ndarray,int,int]:
     """Facet rows, linked edges and open edges (unlinked shared edges count as open)."""
-    topology = collision_topology(points)
+    topology = collision_topology(points, collidable)
     return topology.facets,topology.shared,topology.boundary+topology.unlinked
 
 
@@ -404,7 +413,8 @@ def _assemble(template: bytes, textures: tuple[TextureInfo,...], vertices: Seque
     pvs_pointer = append(b'\x01')
     empty_pointer = append(b'')
     struct.pack_into('>6I',output,0,texture_pointer,segment_pointer,box_pointer,empty_pointer,pvs_pointer,empty_pointer)
-    struct.pack_into('>4h',output,0x18,len(textures),1,0,0)
+    # numberOfAnimatedTextures (0x1E): track_tex_anim runs only when it is nonzero.
+    struct.pack_into('>4h',output,0x18,len(textures),1,0,sum(1 for b in batches if b[6]&TEX_ANIM))
     x0,y0,z0,x1,y1,z1 = bounds
     struct.pack_into('>6h',output,0x3C,x0,x1,y0,y1,z0,z1)
     struct.pack_into('>i',output,0x48,len(output))
@@ -429,7 +439,10 @@ def _bounds(template: LevelModel, points: np.ndarray) -> tuple[int,...]:
 
 def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference],
                 materials: Mapping[str,int], options: ImportOptions = ImportOptions(),
-                *, appearance: bytes | None = None, _staging: bool = False) -> CompiledTrack:
+                *, appearance: bytes | None = None, flags: Mapping[str,int] | None = None,
+                _staging: bool = False) -> CompiledTrack:
+    """flags maps material names to batch flags; by default they come from
+    the names' _flags_<hex> suffix (material_flags)."""
     model = LevelModel.from_bytes(template)
     current = LevelModel.from_bytes(appearance or template)
     if not model.textures or len(model.textures)>255:
@@ -444,9 +457,13 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     positions = np.rint(np.asarray(mesh.vertices,np.float64)*options.scale+np.asarray(options.offset))
     if not np.isfinite(positions).all() or np.any(positions < -32768) or np.any(positions > 32767):
         raise ImportError('Transformed OBJ coordinates exceed signed16 storage')
-    records: list[tuple[int,int,tuple[int,...],tuple[int,...]]] = []
-    collapsed = 0
+    records: list[tuple[int,int,int,tuple[int,...],tuple[int,...]]] = []
+    collapsed = unseen = 0
     for face in mesh.faces:
+        batch_flags = (flags.get(face.material,0) if flags is not None else material_flags(face.material)) & CARRIED_BATCH_FLAGS
+        if batch_flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS:
+            unseen += 1  # Hidden and no collision: the game never uses it.
+            continue
         slot = materials.get(face.material)
         if type(slot) is not int or not 0 <= slot < len(model.textures):
             raise ImportError(f'Choose an existing texture slot for material {face.material!r}')
@@ -478,25 +495,27 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
             raise ImportError('UVs exceed signed s10.5 storage. Whole texture repeats are already removed for '
                               'wrapping textures, so one triangle spans too many repeats (or uses a clamped '
                               'texture far outside 0..1). Split large faces or reduce UV tiling.')
-        records.append((int(refs[info.texture_id].translucent),slot,tuple(verts),tuple(uv)))
+        # Second-pass (non-opaque) batches follow the opaque ones (render_level_segment).
+        records.append((int(not renders_opaque(refs[info.texture_id].translucent,batch_flags)),slot,batch_flags,
+                        tuple(verts),tuple(uv)))
     if not records:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
-    records.sort(key=lambda r:(r[0],r[1]))
+    records.sort(key=lambda r:(r[0],r[1],r[2]))
     vertices: list[tuple[int,...]] = []
     triangles: list[tuple[int,...]] = []
     batches: list[tuple[int,...]] = []
     batch_vertices: dict[tuple[int,...],int] = {}
-    active_slot = -1
+    active: tuple[int,int] = (-1,-1)
     batch_start = 0
     opaque = 0
-    for translucent,slot,verts,uv in records:
+    for translucent,slot,batch_flags,verts,uv in records:
         new = {v for v in verts if v not in batch_vertices}
-        if (slot != active_slot or len(batch_vertices)+len(new)>MAX_BATCH_VERTICES
+        if ((slot,batch_flags) != active or len(batch_vertices)+len(new)>MAX_BATCH_VERTICES
                 or len(triangles)-batch_start >= MAX_BATCH_FACES):
-            active_slot = slot
+            active = (slot,batch_flags)
             batch_vertices = {}
             batch_start = len(triangles)
-            batches.append((slot,0,len(vertices),len(triangles),255,0,0))
+            batches.append((slot,0,len(vertices),len(triangles),255,0,batch_flags))
             opaque += not translucent
         indices: list[int] = []
         for v in verts:
@@ -505,10 +524,12 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
                 vertices.append(v)
             indices.append(batch_vertices[v])
         triangles.append((0x40 if options.double_sided else 0,*indices,*uv))
-    points = np.asarray([tuple(v[:3] for v in r[2]) for r in records],np.int32)
-    topology = collision_topology(points)
+    points = np.asarray([tuple(v[:3] for v in r[3]) for r in records],np.int32)
+    topology = collision_topology(points,[collidable_batch(r[2]) for r in records])
     facets,shared,boundary = topology.facets,topology.shared,topology.boundary+topology.unlinked
     notes = topology.notes()
+    if unseen:
+        notes = (f'{unseen} face(s) were both hidden and without collision, so the game never uses them; they were dropped.',)+notes
     if collapsed or mesh.skipped_faces:
         notes = (f'{collapsed+mesh.skipped_faces} zero-area face(s) were dropped; they draw nothing and have no collision.',)+notes
     bounds = _bounds(model,points)
@@ -524,6 +545,18 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     if not _staging:
         verify_geometry_stream(raw,packed)
     return CompiledTrack(raw,len(triangles),len(vertices),len(batches),shared,boundary,runtime.byte_size,len(packed),notes=notes)
+
+
+def batch_collidable(segment, count: int | None = None) -> np.ndarray:
+    """Per face: in a collidable batch. Faces from `count` on (seam helpers)
+    count as collidable, since they supply neighbour normals."""
+    mask = np.ones(segment.triangle_count,bool)
+    for b,e in zip(segment.batches,(*segment.batches[1:],segment.terminal_batch)):
+        if not collidable_batch(b.flags):
+            mask[b.faces_offset:e.faces_offset] = False
+    if count is not None:
+        mask[count:] = True
+    return mask
 
 
 def validate_import_runtime(model: LevelModel) -> RuntimeTrack:
@@ -567,11 +600,12 @@ def validate_compiled_track(original: bytes, raw: bytes, refs: tuple[TextureRefe
     transparent_seen = False
     for i,b in enumerate(s.batches):
         following = (*s.batches[1:],s.terminal_batch)[i]
-        if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset or b.flags
+        if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset
+                or b.flags & ~CARRIED_BATCH_FLAGS or b.flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS
                 or not 1 <= following.vertices_offset-b.vertices_offset <= ENCODED_BATCH_VERTICES
                 or not 1 <= following.faces_offset-b.faces_offset <= MAX_BATCH_FACES):
             raise ImportError('Imported batch exceeds the static microcode envelope')
-        transparent = refs[model.textures[b.texture_index].texture_id].translucent
+        transparent = not renders_opaque(refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
         if not transparent:
             if transparent_seen:
                 raise ImportError('Imported batches must preserve opaque/transparent pass order')
@@ -582,7 +616,7 @@ def validate_compiled_track(original: bytes, raw: bytes, refs: tuple[TextureRefe
     points = s.vertices[s.indices]
     if np.any(np.linalg.norm(collision_base_planes(points)[:,:3],axis=1)<.5):
         raise ImportError('Degenerate imported triangle')
-    facets,_,_ = collision_facets(points)
+    facets,_,_ = collision_facets(points,batch_collidable(s))
     bounds = _bounds(base,points)
     expected_raw = _assemble(bytes(template),model.textures,vertices,triangles,batches,opaque,bounds,facets)
     if raw != expected_raw:

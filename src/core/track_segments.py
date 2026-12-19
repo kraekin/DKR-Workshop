@@ -17,13 +17,14 @@ import numpy as np
 
 from src.core.geometry import TRACK_HEAP, runtime_track_bytes, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
-from src.core.materials import SURFACES, TextureReference
+from src.core.materials import (CARRIED_BATCH_FLAGS, HELPER_BATCH_FLAGS, TEX_ANIM, SURFACES, TextureReference,
+    collidable_batch, material_flags, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
 from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, CompiledTrack, ImportError, ImportOptions,
-    ObjCorner, ObjFace, ObjMesh, _bounds, collapsed_faces, collision_facets, collision_topology, compile_obj,
-    validate_compiled_track, validate_import_runtime)
+    ObjCorner, ObjFace, ObjMesh, _bounds, batch_collidable, collapsed_faces, collision_facets, collision_topology,
+    compile_obj, validate_compiled_track, validate_import_runtime)
 
 MAX_INPUT_FACES = 6000
 # Stored triangles including clipping and seam helpers. The game's limit is the
@@ -142,6 +143,7 @@ class _Corner:
 class _Face:
     corners: tuple[_Corner,_Corner,_Corner]
     slot: int
+    flags: int = 0  # Carried batch flags (materials.CARRIED_BATCH_FLAGS).
 
 
 @dataclass(frozen=True)
@@ -164,8 +166,12 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
     if not np.isfinite(positions).all() or np.any(positions < -32768) or np.any(positions > 32767):
         raise ImportError('Transformed OBJ coordinates exceed signed16 storage')
     faces: list[_Face] = []
-    collapsed = 0
+    collapsed = unseen = 0
     for face in mesh.faces:
+        flags = material_flags(face.material)
+        if flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS:
+            unseen += 1  # Hidden and no collision: the game never uses it.
+            continue
         corners = tuple(reversed(face.corners)) if options.reverse_winding else face.corners
         points = positions[[c.vertex for c in corners]]
         if collapsed_faces(points[None])[0]:
@@ -179,11 +185,13 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
         slot = materials.get(face.material)
         if type(slot) is not int:
             raise ImportError(f'Choose a texture slot for {face.material!r}')
-        faces.append(_Face(data,slot))
+        faces.append(_Face(data,slot,flags))
     if not faces:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     points = np.asarray([[c.position for c in f.corners] for f in faces],np.int32)
-    notes = collision_topology(points).notes()
+    notes = collision_topology(points,[collidable_batch(f.flags) for f in faces]).notes()
+    if unseen:
+        notes = (f'{unseen} face(s) were both hidden and without collision, so the game never uses them; they were dropped.',)+notes
     if collapsed or mesh.skipped_faces:
         notes = (f'{collapsed+mesh.skipped_faces} zero-area face(s) were dropped; they draw nothing and have no collision.',)+notes
     return faces,notes
@@ -319,7 +327,7 @@ def _partition(faces: Sequence[_Face], size: int, dense: bool = False
                 if not tris:
                     continue
                 data = cells.setdefault((x,z),[])
-                data.extend(_Face(t,face.slot) for t in tris)
+                data.extend(_Face(t,face.slot,face.flags) for t in tris)
                 total += len(tris)
                 if len(data)>(MAX_DENSE_CELL_FACES if dense else MAX_CELL_FACES):
                     raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; dense cells hold at most {MAX_DENSE_CELL_FACES:,}. '
@@ -414,6 +422,12 @@ def _check_dense_queries(capacity: tuple[int,int]) -> None:
                           f'after the game’s 8×8 segment grid filter; the game keeps 500. Try smaller cells or reduce dense detail.')
 
 
+def _importable_flags(flags: int) -> bool:
+    """Carried flags only; Hidden + No collision together only on seam helpers."""
+    return flags==HELPER_BATCH_FLAGS or not (flags & ~CARRIED_BATCH_FLAGS
+                                             or flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS)
+
+
 def _check_query_windows(counts: Mapping[tuple[int,int],int]) -> None:
     """Every 2x2 block of cells must fit one collision query (MAX_QUERY_FACES)."""
     for x,z in counts:
@@ -457,8 +471,8 @@ def _segment(raw: bytes, bounds: tuple[int,...]) -> _Segment:
         np.frombuffer(raw,'>u2',s.triangle_count*4,fp).reshape(-1,4).copy())
 
 
-def _links(points: np.ndarray, owners: np.ndarray) -> tuple[np.ndarray,int,int,int]:
-    graph,shared,boundary = collision_facets(points)
+def _links(points: np.ndarray, owners: np.ndarray, collidable: np.ndarray | None = None) -> tuple[np.ndarray,int,int,int]:
+    graph,shared,boundary = collision_facets(points,collidable)
     seams=sum(int(j>i and owners[i]!=owners[j]) for i,row in enumerate(graph) for j in row[1:])
     return graph,shared,boundary,seams
 
@@ -480,6 +494,13 @@ def _helper_payload(points: np.ndarray, slot: int, vertex_start: int, face_start
     return tuple(vertices),tuple(triangles),tuple(batches)
 
 
+def _tuple_collidable(s: _Segment) -> np.ndarray:
+    mask=np.ones(len(s.triangles),bool)
+    for b,e in zip(s.batches,(*s.batches[1:],(0,0,len(s.vertices),len(s.triangles),0,0,0))):
+        if not collidable_batch(b[6]):mask[b[3]:e[3]]=False
+    return mask
+
+
 def _add_helpers(segments: Sequence[_Segment], textures: Sequence[TextureInfo]
                  ) -> tuple[tuple[_Segment,...],tuple[TextureInfo,...],int,int,int]:
     arrays=[]
@@ -490,7 +511,8 @@ def _add_helpers(segments: Sequence[_Segment], textures: Sequence[TextureInfo]
         arrays.append(np.array(s.vertices,np.int32)[ids,:3])
     points=np.concatenate(arrays)
     owners=np.concatenate([np.full(len(s.triangles),i) for i,s in enumerate(segments)])
-    graph,shared,boundary,seams=_links(points,owners)
+    masks=[_tuple_collidable(s) for s in segments]
+    graph,shared,boundary,seams=_links(points,owners,np.concatenate(masks))
     used={b[0] for s in segments for b in s.batches}
     updated=list(textures)
     slot=next((i for i,t in enumerate(updated) if i not in used and t.surface_type==0),len(updated))
@@ -502,7 +524,7 @@ def _add_helpers(segments: Sequence[_Segment], textures: Sequence[TextureInfo]
         needed=sorted({int(j) for row in graph[start:stop] for j in row[1:] if owners[j]!=i})
         hv,ht,hb=_helper_payload(points[needed],slot,len(s.vertices),len(s.triangles))
         local=np.concatenate((arrays[i],points[needed])) if needed else arrays[i]
-        facets,_,_=collision_facets(local)
+        facets,_,_=collision_facets(local,np.concatenate((masks[i],np.ones(len(needed),bool))))
         result.append(replace(s,vertices=(*s.vertices,*hv),triangles=(*s.triangles,*ht),batches=(*s.batches,*hb),facets=facets))
         start=stop
     return tuple(result),tuple(updated),shared,boundary,seams
@@ -532,7 +554,8 @@ def _assemble(template: bytes, textures: Sequence[TextureInfo], segments: Sequen
     bsp = append(b''.join(struct.pack('>hhBBh',*n) for n in nodes))
     empty = append(b'')
     struct.pack_into('>6I',out,0,tex,seg,boxes,empty,pvs,bsp)
-    struct.pack_into('>4h',out,0x18,len(textures),len(segments),0,0)
+    # numberOfAnimatedTextures (0x1E): track_tex_anim runs only when it is nonzero.
+    struct.pack_into('>4h',out,0x18,len(textures),len(segments),0,sum(1 for s in segments for b in s.batches if b[6]&TEX_ANIM))
     x0,y0,z0,x1,y1,z1 = bounds
     struct.pack_into('>6h',out,0x3c,x0,x1,y0,y1,z0,z1)
     struct.pack_into('>i',out,0x48,len(out))
@@ -568,7 +591,8 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
             boxes = {cell:_cell_bounds(cell,origin,size,envelope) for cell in cells}
             if dense:
                 _check_dense_queries(query_capacity(list(boxes.values()),
-                    [_face_extents([[c.position for c in f.corners] for f in cells[cell]]) for cell in boxes]))
+                    [_face_extents([[c.position for c in f.corners] for f in cells[cell] if collidable_batch(f.flags)])
+                     for cell in boxes]))
         except ImportError as error:
             errors.append(f'{label}: {error}')
             continue
@@ -580,11 +604,12 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                 vertices = tuple(c.position for f in data for c in f.corners)
                 colors = tuple(c.color for f in data for c in f.corners)
                 uvs = tuple(c.uv for f in data for c in f.corners)
-                parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),str(f.slot)) for i,f in enumerate(data))
+                parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),f'{f.slot}:{f.flags}') for i,f in enumerate(data))
                 local = ObjMesh(vertices,colors,uvs,parts)
                 # Partitioned vertices are already transformed and rounded game coordinates.
-                compiled = compile_obj(local,appearance,refs,{str(f.slot):f.slot for f in data},
-                                       ImportOptions(scale=1.0,double_sided=options.double_sided),_staging=True)
+                compiled = compile_obj(local,appearance,refs,{f'{f.slot}:{f.flags}':f.slot for f in data},
+                                       ImportOptions(scale=1.0,double_sided=options.double_sided),
+                                       flags={f'{f.slot}:{f.flags}':f.flags for f in data},_staging=True)
                 segments.append(_segment(compiled.raw,boxes[x,z]))
             segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
             limit = MAX_OUTPUT_FACES if dense else CELL_RULE_OUTPUT_FACES
@@ -707,7 +732,9 @@ def _check_helpers(model: LevelModel, baseline: LevelModel | None = None) -> Non
     arrays=[s.vertices[s.indices[:count]] for s,count in zip(model.segments,counts)]
     points=np.concatenate(arrays)
     owners=np.concatenate([np.full(c,i) for i,c in enumerate(counts)])
-    graph,_,_,_=_links(points,owners)
+    # Collidability as compiled (the baseline): later No-collision edits do not relink.
+    masks=[batch_collidable(s,count) for s,count in zip((baseline or model).segments,counts)]
+    graph,_,_,_=_links(points,owners,np.concatenate([m[:c] for m,c in zip(masks,counts)]))
     start=0
     segptr=struct.unpack_from('>I',model.raw_data,4)[0]
     for i,(s,count) in enumerate(zip(model.segments,counts)):
@@ -718,7 +745,7 @@ def _check_helpers(model: LevelModel, baseline: LevelModel | None = None) -> Non
         helpers=[b for b in s.batches if b.faces_offset>=count]
         if any(b.flags!=0x300 or model.textures[b.texture_index].surface_type in (11,15) for b in helpers):
             raise ImportError('Collision seam helpers must retain Hidden + No collision and a non-water surface')
-        expected,_,_=collision_facets(s.vertices[s.indices])
+        expected,_,_=collision_facets(s.vertices[s.indices],masks[i])
         pointer=struct.unpack_from('>I',model.raw_data,segptr+i*0x44+0x14)[0]
         stored=np.frombuffer(model.raw_data,'>u2',s.triangle_count*4,pointer).reshape(-1,4)
         if not np.array_equal(stored,expected):raise ImportError('Segment collision graph does not match its seam helpers')
@@ -751,8 +778,9 @@ def _grid_parameters(model: LevelModel, baseline: LevelModel | None = None) -> t
         _check_query_windows(dict(zip(cells,counts)))
     except ImportError:
         # Dense layout: the geometry itself must keep queries within bounds.
-        _check_dense_queries(query_capacity(boxes,[_face_extents(s.vertices[s.indices[:count]])
-                                                   for s,count in zip(model.segments,counts)]))
+        masks = [batch_collidable(s,count)[:count] for s,count in zip((baseline or model).segments,counts)]
+        _check_dense_queries(query_capacity(boxes,[_face_extents(s.vertices[s.indices[:count]][mask])
+                                                   for s,count,mask in zip(model.segments,counts,masks)]))
     return size,origin,tuple(cells)
 
 
@@ -796,18 +824,19 @@ def validate_segmented_track(original: bytes, raw: bytes, refs: tuple[TextureRef
         batches=tuple(BATCH_STRUCT.iter_unpack(raw[bp:bp+12*len(s.batches)]))
         opaque=0;transparent_seen=False;helper_seen=False
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
-            if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset or b.flags not in (0,0x300)
+            if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset
+                    or not _importable_flags(b.flags)
                     or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES or not 1<=e.faces_offset-b.faces_offset<=MAX_BATCH_FACES):
                 raise ImportError('Invalid static segmented batch')
-            if b.flags==0x300:
+            if b.flags==HELPER_BATCH_FLAGS:
                 helper_seen=True
                 continue
             if helper_seen:raise ImportError('Collision helper batches must follow rendered batches')
-            transparent=refs[model.textures[b.texture_index].texture_id].translucent
+            transparent=not renders_opaque(refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
             if not transparent and transparent_seen:raise ImportError('Invalid segmented render pass order')
             opaque+=not transparent;transparent_seen |= transparent
         if any(t[0] not in (0,0x40) for t in triangles):raise ImportError('Invalid segmented face flags')
-        facets,_,_ = collision_facets(s.vertices[s.indices])
+        facets,_,_ = collision_facets(s.vertices[s.indices],batch_collidable(s,_owned_counts(model)[s.index]))
         box=tuple(map(int,(*s.bounds.minimum,*s.bounds.maximum)))
         segments.append(_Segment(vertices,triangles,batches,opaque,box,facets))
     envelope=_bounds(base,np.concatenate([s.vertices[s.indices] for s in model.segments]))
@@ -841,7 +870,9 @@ def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[Texture
     validate_minimap_edit(original,bytes(minimap),sprites)
     # Header bytes the compiler copies from the stock model (all but pointers,
     # counts, bounds and size) must still match it, minimap fields aside.
-    if raw[0x1C:0x20]!=bytes(4) or raw[0x20:0x3C]!=bytes(minimap[0x20:0x3C]):
+    animated = sum(1 for s in model.segments for b in s.batches if b.flags&TEX_ANIM)
+    if (raw[0x1C:0x1E]!=bytes(2) or struct.unpack_from('>h',raw,0x1E)[0]!=animated
+            or raw[0x20:0x3C]!=bytes(minimap[0x20:0x3C])):
         raise ImportError('Imported track header no longer matches its stock model')
     for i,t in enumerate(model.textures):
         if not 0<=t.texture_id<len(refs) or not (0<=t.surface_type<len(SURFACES) or (i<len(base.textures) and t.surface_type==base.textures[i].surface_type)):
@@ -854,7 +885,7 @@ def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[Texture
     for s in model.segments:
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
             if (b.texture_index==255 or b.texture_index>=len(model.textures) or b.vertex_override or b.texture_offset
-                    or b.flags not in (0,0x300) or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES
+                    or not _importable_flags(b.flags) or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES
                     or not 1<=e.faces_offset-b.faces_offset<=MAX_BATCH_FACES):
                 raise ImportError('Imported batch exceeds the static microcode envelope')
         if any(int(f) not in (0,0x40) for f in s.triangle_flags):

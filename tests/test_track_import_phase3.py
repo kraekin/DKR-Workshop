@@ -20,6 +20,7 @@ from src.core.track_controllers import (ANIMATOR, KEEP, REMOVE, RETARGET, TEXSCR
     default_choice, options, retarget_entry, segment_at)
 from src.core.track_import import (COMPILER_VERSION, ImportOptions, compile_obj, default_materials,
     matched_materials, parse_obj, read_obj, texture_name, wrap_uvs)
+from src.core.materials import material_base_name
 from src.core.track_rebuild import runtime_track
 from src.core.track_segments import (DRAW_COMMANDS_PER_BATCH, FRAME_COMMANDS, MAX_CELL_FACES, MAX_QUERY_FACES,
     STOCK_MAX_TRACK_HEAP, STOCK_MAX_VISIBLE_BATCHES, _check_query_windows, compile_segmented_obj, drawn_batches,
@@ -378,7 +379,7 @@ def test_import_dialog_reuses_exported_textures_and_lists_controllers(rom: RomIm
                 break
         assert dialog.compiled is not None, dialog.message.text()
         # Only the exporter's 'untextured' colour material becomes a new (white) texture.
-        assert [n for n, c in dialog.slots.items() if c.currentData() == -1] == ['untextured']
+        assert [material_base_name(n) for n, c in dialog.slots.items() if c.currentData() == -1] == ['untextured']
         assert len(dialog.additions) == 1
         assert len(dialog._controller_combos) == len(s.track_controllers(8))
         assert 'Track controllers' in dialog.report.toPlainText()
@@ -463,21 +464,23 @@ def test_dense_layout_is_refused_when_queries_overflow(source: EditSession, monk
     assert model.raw_data == source.track_model(37).raw_data
 
 
-def _stock_mesh(session: EditSession, index: int):
+def _stock_mesh(session: EditSession, index: int, flags: bool = True):
+    """A stock track's OBJ export; flags=False strips the _flags_ material suffixes
+    (as an OBJ from another tool, or one exported before batch flags were carried)."""
     import tempfile
+    from dataclasses import replace
     model = session.track_model(index)
     folder = Path(tempfile.mkdtemp())
     exported = export_obj(model, folder/f'm{index}.obj', textures=load_model_textures(session.rom, model))
     mesh = read_obj(exported.path, max_faces=6000)
+    if not flags:
+        mesh = replace(mesh, faces=tuple(replace(f, material=material_base_name(f.material)) for f in mesh.faces))
     return mesh, session.track_base(index), session.material_references, default_materials(mesh, model)
 
 
 def test_dense_layouts_survive_projects_and_geometry_edits(rom: RomImage, tmp_path: Path) -> None:
     s = EditSession(rom)
-    model = s.track_model(7)
-    exported = export_obj(model, tmp_path/'m7.obj', textures=load_model_textures(rom, model))
-    mesh = read_obj(exported.path, max_faces=6000)
-    result = compile_segmented_obj(mesh, s.track_base(7), s.material_references, default_materials(mesh, model))
+    result = compile_segmented_obj(*_stock_mesh(s, 7, flags=False))
     assert result.query_span and result.faces <= 6000
     s.import_track(7, result.raw)
     s.edit_track_geometry(7, ((0, 0),), (0, 4, 0))
@@ -497,13 +500,13 @@ def test_dense_layouts_may_exceed_6000_triangles_within_track_memory(source: Edi
     from src.core.geometry import TRACK_HEAP
     from src.core.track_segments import CELL_RULE_OUTPUT_FACES, MAX_OUTPUT_FACES
     assert CELL_RULE_OUTPUT_FACES == 6000 < MAX_OUTPUT_FACES
-    result = compile_segmented_obj(*_stock_mesh(source, 1))
+    result = compile_segmented_obj(*_stock_mesh(source, 1, flags=False))
     assert result.query_span and result.faces > CELL_RULE_OUTPUT_FACES and result.runtime_bytes <= TRACK_HEAP
     assert import_project_version(source.track_base(1), result.raw, source.material_references,
                                   source.minimap_references) == 10
     # Track memory, not the triangle bound, refuses heavier layouts; Automatic moves on.
     with pytest.raises(ValueError, match='535,040'):
-        compile_segmented_obj(*_stock_mesh(source, 1), cell_size=2048)
+        compile_segmented_obj(*_stock_mesh(source, 1, flags=False), cell_size=2048)
 
 
 def test_animators_get_distinct_batches_after_a_dense_reimport(source: EditSession) -> None:

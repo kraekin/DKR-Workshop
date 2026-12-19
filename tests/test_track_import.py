@@ -256,7 +256,7 @@ def test_canonical_baseline_rejects_tampered_generated_or_protected_data(source:
     facet = struct.unpack_from('>I',raw,seg+20)[0]
     offset = dict(header=0x26,pvs=pvs,bounds=box,facets=facet+3,runtime=seg+0x2b,
                   flags=batch+11,sentinel=batch+12,padding=0x4c)[target]
-    raw[offset]^=1
+    raw[offset]^=0x20 if target=='flags' else 1  # 0x20 (palette) is not a carried batch flag.
     with pytest.raises(ValueError):validate(source,bytes(raw))
 
 

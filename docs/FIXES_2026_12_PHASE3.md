@@ -49,6 +49,29 @@ texture isn't one of this track's slots, it offers "Existing texture N" and
 reuses the ROM asset. An edited PNG becomes a new texture but keeps the original
 slot's driving surface.
 
+## Batch flags on re-import
+Found while testing the Central Area hub: re-imported stock tracks lost every
+batch flag, so the hub's hidden collision shells (lavender texture 72) were drawn
+over the Wizpig face and the log, decorations without collision became solid,
+and water stopped being water.
+
+- The exporter writes the flags into material names:
+  `texture_72_frame_0_flags_4102`. The MTL defines one material per texture,
+  frame and flag set.
+- Both compilers read them back and never merge faces with different flags
+  into one batch. Water draws in the second pass, as in the game.
+- No-collision faces are not collision candidates. They are left out of
+  collision links and of the collision-query limits.
+- Hidden + no-collision faces are dropped, because the game never uses them.
+- The animated-texture header count is set, so animated textures run.
+- Validators accept the carried flags, and refuse others and hidden +
+  no-collision on drawn batches.
+- Plain material names import exactly as before (flags 0), so existing projects
+  and OBJs from other tools are unchanged.
+- Full list and the flags that are not carried: `CUSTOM_TRACK_IMPORT.md`,
+  "Batch flags".
+- Stock round trip with flags: all 55 tracks still import.
+
 ## Tiled UVs (M8)
 On wrapping textures, whole texture repeats are removed per triangle before the
 s10.5 range check. Ordinary tiling (U 0→100) now fits. Triangles that already
@@ -99,7 +122,8 @@ fit are stored unchanged, so baselines from older projects stay byte-identical.
   Version 9 projects still hold single-segment imports only.
 
 ## Tests
-`tests/test_track_import_phase3.py`. Updated:
+`tests/test_track_import_phase3.py` and `tests/test_track_flags.py` (flags:
+naming, both compilers, collision links, validation, hub round trip). Updated:
 - `test_track_import.py`: non-manifold, duplicate and opposite-winding inputs
   now compile with notes.
 - `test_track_segments.py`: the window-rule message.

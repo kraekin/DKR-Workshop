@@ -100,6 +100,33 @@ race. Static geometry is compiled. New animated wave geometry, segment-specific
 water behaviors and larger segmented layouts need later compiler work. This
 milestone replaces existing models; it does not add level IDs or save slots.
 
+## Batch flags
+
+The track exporter names each material after its texture, frame and batch
+flags, for example `texture_72_frame_0_flags_4102`. The importer reads the
+suffix back (Blender `.001` copy suffixes are ignored), so an exported stock
+track keeps its invisible collision shells, decorations without collision,
+water, decals, shadows and animated textures. Faces with different flags are
+never merged into one batch. Plain material names import with no flags.
+
+| Flag | Meaning | On import |
+|---|---|---|
+| `100` | Hidden | Not drawn; still collides (collision shells) |
+| `200` | No collision | Drawn; never a collision candidate, never linked to collidable faces |
+| `100`+`200` | Hidden and no collision | Never used by the game: the faces are dropped |
+| `2000` | Water | Drawn in the second (transparent) pass, as `render_level_segment` does |
+| `800` | Decal | Drawn in the first pass even when translucent or water |
+| `10000` | Animated texture | Flip-book frames; the header count (0x1E) is set so `track_tex_anim` runs |
+| `4000` | No shadow | Kept |
+| `1 2 4 8 10`, `80000`–`200000`, `400000`, `1000000`, `2000000`, `8000000` | AA, depth compare, semi-transparent, fog, cutout, shading and wave bits, animation direction, vertex alpha | Kept as stored |
+
+Not carried: bits that come from the texture (palette `20`, clamp `40`/`80`,
+line swap `400`), env-map `8000`, pulsing lights `40000` (needs the level
+header's pulse data), the env-colour index (bits 28–30) and bit 31 (animation
+sub-frame kept in `miscData`). Imported segments have no wave data (segment
+`hasWaves` is 0), so the game turns wave generation off and draws water batches
+as flat water; wave bits only matter once wave generation exists (Phase 11).
+
 ## Compiler and validation
 
 All formats come from the local matching decomp:
@@ -117,8 +144,9 @@ All formats come from the local matching decomp:
 The compiler groups opaque batches before translucent batches, retains real
 texture slots, and writes a zero-padded canonical layout with runtime members
 zeroed. Bounds contain the original level envelope plus imported geometry and
-vertical margin, checked against signed16 grid overflow. New geometry has no
-wave/animated batch flags. Shared edges use neighboring face ordinals; boundary
+vertical margin, checked against signed16 grid overflow. Batch flags come from
+`_flags_<hex>` material-name suffixes (see "Batch flags" below); plain names give
+flags 0. Shared edges use neighboring face ordinals; boundary
 edges use their own face. Runtime loading builds the planes and grid from these
 records. Folded edges that collapse a bisector are refused.
 
