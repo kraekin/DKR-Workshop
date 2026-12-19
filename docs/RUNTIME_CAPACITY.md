@@ -179,13 +179,13 @@ quick saves do not overwrite the evidence. No test-ROM generation is needed.
 An optional one-shot raw capture helper is
 [`src/core/bizhawk_capture.lua`](../src/core/bizhawk_capture.lua). In BizHawk's
 **Tools → Lua Console**, open that file while DKR is loaded. It reads the RDRAM
-domain and saves a uniquely named `.bin` under this project's ignored `artifacts/`
-directory, printing the path. Reload the script for another sample. It never
-advances frames, changes input, writes game memory or manipulates save states.
-BizHawk names its loaded Lua chunk `main`, so the helper uses an explicit
-`OUTPUT_DIRECTORY` setting pointing to `D:/RomHacking/n64/dkr/artifacts`.
-Change that setting only if moving the project; it does not depend on Lua debug
-metadata or the emulator's working directory. Tests cover `main`, `=main` and
+domain and saves a uniquely named `.bin` in its `OUTPUT_DIRECTORY`, printing the
+path. Reload the script for another sample. It never advances frames, changes
+input, writes game memory or manipulates save states.
+BizHawk names its loaded Lua chunk `main`, so the helper cannot find its own
+location. Edit the `OUTPUT_DIRECTORY` line at the top of the script to an existing
+absolute folder, such as this project's ignored `artifacts/` directory. The default
+`dkr-captures` is relative to BizHawk's working directory and must exist. Tests cover `main`, `=main` and
 file-named chunks with all three supported read APIs.
 It is tested in standalone Lua against stubbed read APIs; actual in-emulator
 operation remains a user check. Its bulk read APIs follow the

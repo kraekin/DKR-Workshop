@@ -180,7 +180,11 @@ def test_gentle_hills_spatial_batches_and_collision_helpers(rom: RomImage, monke
     import src.core.track_import as importer
     import src.core.track_segments as spatial
     session = EditSession(rom)
-    mesh = read_obj(ROOT/'artifacts/samples/blender-starter-tracks/03-gentle-hills/03-gentle-hills.obj')
+    from tests.local_paths import SAMPLES
+    sample = SAMPLES/'blender-starter-tracks/03-gentle-hills/03-gentle-hills.obj'
+    if not sample.exists():
+        pytest.skip('Gentle Hills sample absent; set DKR_SAMPLES')
+    mesh = read_obj(sample)
     base = session.original_asset(AssetType.LEVEL_MODELS, 5)
     mapping = {name: slot for name, slot in zip(mesh.materials, (0, 1, 2))}
     with monkeypatch.context() as patch:

@@ -238,8 +238,10 @@ python -m src.main --project "my-course.dkrproj"
 python -m pytest -q
 ```
 
-ROM integration checks use a locally supplied original ROM; they skip when it
-is absent. Synthetic parser tests need no game data. Native graphics checks
+ROM integration checks use a locally supplied original ROM in the project root;
+they skip when it is absent. Decomp cross-checks read `research/Diddy-Kong-Racing`
+or the `DKR_DECOMP` folder; personal sample checks read `artifacts/samples` or
+`DKR_SAMPLES`; the BizHawk Lua check uses `DKR_BIZHAWK_LUA` (a `lua54.dll`). Synthetic parser tests need no game data. Native graphics checks
 require a desktop display. Current verification is recorded in [STATUS.md](STATUS.md).
 See the [hashing safety review](docs/HASHING_SAFETY.md) for legacy fingerprint
 compatibility and Sonar security-hotspot review notes.

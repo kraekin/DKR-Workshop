@@ -45,8 +45,9 @@ def rom() -> RomImage:
 
 
 def test_user_extruded_sign_compiles_without_modifying_inputs(rom: RomImage) -> None:
-    original = Path(r'D:\RomHacking\n64\model_256.obj')
-    edited = Path(r'D:\RomHacking\n64\model_256edit.obj')
+    from tests.local_paths import SAMPLES
+    original = SAMPLES/'model_256.obj'
+    edited = SAMPLES/'model_256edit.obj'
     if not original.exists() or not edited.exists():
         pytest.skip('User sign reproduction absent')
     hashes = [hashlib.sha256(p.read_bytes()).digest() for p in (original, edited)]

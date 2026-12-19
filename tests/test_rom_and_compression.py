@@ -22,7 +22,7 @@ from src.core.rom import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-DECOMP = ROOT / "research/Diddy-Kong-Racing"
+from tests.local_paths import DECOMP
 
 
 @pytest.fixture(scope="session")

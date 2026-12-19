@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 from pathlib import Path
+import re
 
 import pytest
 
-LUA_DLL = Path(r'D:\RomHacking\Emulators\BizHawk-2.10-win-x64\dll\lua54.dll')
+# Standalone Lua 5.4 runtime, e.g. BizHawk's dll/lua54.dll. Skipped when absent.
+LUA_DLL = Path(os.environ.get('DKR_BIZHAWK_LUA', r'D:\RomHacking\Emulators\BizHawk-2.10-win-x64\dll\lua54.dll'))
 SCRIPT = Path(__file__).resolve().parents[1]/'src/core/bizhawk_capture.lua'
 
 
@@ -36,7 +39,9 @@ def test_lua_capture_reads_only_and_publishes_complete_dump(reader: str, chunk_n
         assert result == 0, lua.lua_tolstring(state, -1, None)
     try:
         lua.luaL_openlibs(state)
-        expected_directory = (SCRIPT.parents[2]/'artifacts').as_posix()+'/'
+        configured = re.search(r'^local OUTPUT_DIRECTORY = \[\[(.+?)\]\]', SCRIPT.read_text(), re.M)
+        assert configured, 'OUTPUT_DIRECTORY setting missing'
+        expected_directory = configured.group(1)+'/'
         execute(('expected_directory='+json.dumps(expected_directory)).encode(), b'@capture-destination')
         execute(b'''
             written, reads, closed, renamed, messages = 0, 0, 0, 0, 0

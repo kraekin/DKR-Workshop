@@ -20,6 +20,7 @@ from src.core.rom import AssetType, DecompAssets, RomImage
 from src.renderer.camera import Camera, screen_ray, ray_sphere_distance
 
 ROOT = Path(__file__).resolve().parents[1]
+from tests.local_paths import DECOMP
 
 
 @pytest.fixture(scope='session')
@@ -114,7 +115,10 @@ def test_known_counts_and_source_enum_layout_consistency(rom: RomImage,database:
     assert len(database.translation)==512 and len(database.definitions)==304
     assert sum(len(load_object_map(rom,i,database).objects) for i in range(138))==9426
     assert [len(load_object_map(rom,i,database).objects) for i in (0,5,73)]==[209,98,86]
-    names=re.findall(r'\bBHV_[A-Z0-9_]+',(ROOT/'research/Diddy-Kong-Racing/include/object_behaviors.h').read_text())
+    behaviors=DECOMP/'include/object_behaviors.h'
+    if not behaviors.exists():
+        pytest.skip('Local decomp absent; set DKR_DECOMP')
+    names=re.findall(r'\bBHV_[A-Z0-9_]+',behaviors.read_text())
     assert tuple(names)==BEHAVIOR_NAMES and len(ENTRY_LAYOUTS)==128
     checkpoint=next(obj for obj in load_object_map(rom,5,database).objects if obj.definition.behavior_id==13)
     assert checkpoint.byte_size==28 and checkpoint.definition.name=='checkpoint'

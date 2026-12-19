@@ -4,9 +4,10 @@
 -- API: https://tasvideos.org/Bizhawk/LuaFunctions (memory read APIs).
 
 -- BizHawk loads files as [string "main"], so Lua debug metadata does not
--- contain the file path. Keep the destination explicit; change it if moving
--- this project. The existing artifacts directory is ignored by the project.
-local OUTPUT_DIRECTORY = [[D:/RomHacking/n64/dkr/artifacts]]
+-- contain the file path. Set this to your Workshop checkout's artifacts folder
+-- (an existing, absolute folder), e.g. [[C:/DKR-Workshop/artifacts]]. The default
+-- relative folder resolves against BizHawk's working directory and must exist.
+local OUTPUT_DIRECTORY = [[dkr-captures]]
 
 assert(emu.getsystemid() == "N64", "Load your DKR ROM in BizHawk first")
 local domain = nil

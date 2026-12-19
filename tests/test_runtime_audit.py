@@ -73,7 +73,8 @@ def make_snapshot(rom: RomImage, *, size: int = 4*1024*1024) -> bytes:
 
 
 def test_addresses_match_the_authoritative_rev1_symbols() -> None:
-    symbols = ROOT/'research/Diddy-Kong-Racing/ver/symbols/symbol_addrs.us.v80.txt'
+    from tests.local_paths import DECOMP
+    symbols = DECOMP/'ver/symbols/symbol_addrs.us.v80.txt'
     if not symbols.exists():
         pytest.skip('Local decomp absent')
     text = symbols.read_text()
