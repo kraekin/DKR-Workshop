@@ -112,7 +112,8 @@ class Camera:
         self.target = (minimum + maximum) * 0.5
         radius = max(float(np.linalg.norm(maximum - minimum)) * 0.5, 1.0)
         if self.view == "Perspective":
-            self.yaw, self.pitch, self.fov = -130.0, -25.0, 60.0
+            # Keep the user's (or level preview) FOV; only re-aim the view.
+            self.yaw, self.pitch = -130.0, -25.0
         self.ortho_height = radius * 2.3 / min(max(aspect, .01), 1.)
         half_vertical = math.radians(self.fov) * 0.5
         half_horizontal = math.atan(math.tan(half_vertical) * max(aspect, 0.01))

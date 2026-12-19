@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+import logging
 
 import numpy as np
 
@@ -26,6 +27,8 @@ from src.core.track_import import (CompiledTrack, ImportOptions, ObjMesh,
 from src.core.track_segments import CELL_SIZES, MAX_INPUT_FACES, SegmentedTrack, compile_segmented_obj
 from src.core.materials import SURFACES, TextureReference
 from src.renderer.viewport import Viewport
+
+LOGGER = logging.getLogger(__name__)
 
 
 class TrackCompileWorker(QThread):
@@ -58,6 +61,10 @@ class TrackCompileWorker(QThread):
                 self.result=compile_obj(self.mesh,self.template,refs,materials,self.options,appearance=appearance)
         except (ValueError,OSError) as error:
             self.error=str(error)
+        except Exception as error:  # noqa: BLE001 - a worker must always report back
+            LOGGER.exception('Track compile failed')
+            self.result=None
+            self.error=f'Unexpected {type(error).__name__}: {error}'
 
 
 class TrackImportDialog(QDialog):

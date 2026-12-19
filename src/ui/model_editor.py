@@ -22,6 +22,7 @@ from src.core.exporter import export_object_obj
 from src.core.objects import ObjectDefinition
 from src.core.rom import AssetType, RomImage
 from src.renderer.viewport import Viewport
+from src.ui.draft_guard import DraftDialog
 from src.ui.material_panel import ROLE
 
 
@@ -49,9 +50,13 @@ class DraftSource(RomImage):
         return self.session.asset_source.count(asset_type)
 
 
-class ModelEditorDialog(QDialog):
+class ModelEditorDialog(DraftDialog):
     assets_changed = Signal()
     history_requested = Signal(bool)
+    draft_label = 'model and animation changes'
+
+    def has_draft(self) -> bool:
+        return bool(self.drafts)
 
     def __init__(self, session: EditSession, model_id: int = 0, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -189,7 +194,7 @@ class ModelEditorDialog(QDialog):
         self.apply.clicked.connect(self._apply)
         bottom.addWidget(self.apply)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        close.rejected.connect(self.reject)
+        close.rejected.connect(self.request_close)
         bottom.addWidget(close)
         split.setSizes([290, 1080])
         vertical.setSizes([350, 330])
@@ -305,10 +310,8 @@ class ModelEditorDialog(QDialog):
             'Scripted behavior and behavior-specific vertex references are not simulated in this preview.')
         self._loading = False
         self._clip_changed()
-        self.viewport.bounds_min = np.array(model.mesh.bounds.minimum, np.float32)
-        self.viewport.bounds_max = np.array(model.mesh.bounds.maximum, np.float32)
-        if fit:
-            self.viewport.reset_camera()
+        self.viewport.set_preview_bounds(np.array(model.mesh.bounds.minimum, np.float32),
+                                         np.array(model.mesh.bounds.maximum, np.float32), fit=fit)
 
     def _selected(self, item: QTreeWidgetItem | None, *_: object) -> None:
         if self._loading or item is None:

@@ -24,6 +24,7 @@ from src.core.route_authoring import (AlternatePoint, LaneOptions, finish_course
 from src.core.routes import LATERAL, HEIGHT, BEHAVIOR
 from src.renderer.camera import project_point
 from src.renderer.viewport import Viewport
+from src.ui.draft_guard import DraftDialog
 
 ROLE = Qt.ItemDataRole.UserRole
 ObjectKey = tuple[int, int]
@@ -90,7 +91,9 @@ class DraftState:
     lane_edits: tuple[tuple[LaneTarget, tuple[tuple[str, int], ...]], ...]
 
 
-class CourseBuilder(QDialog):
+class CourseBuilder(DraftDialog):
+    draft_label = 'course draft'
+
     def __init__(self, session: EditSession, level: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName('courseBuilderDialog')
@@ -489,7 +492,7 @@ class CourseBuilder(QDialog):
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, self)
-        buttons.rejected.connect(self.reject)
+        buttons.rejected.connect(self.request_close)
         self.apply = QPushButton('Apply course', self)
         self.apply.setObjectName('applyCourse')
         self.apply.clicked.connect(self._apply)
@@ -859,6 +862,12 @@ class CourseBuilder(QDialog):
         except ValueError:
             pass
         self._update_history_buttons()
+
+    def has_draft(self) -> bool:
+        if self._closing or not self._history:
+            return False
+        self._flush_history()
+        return self._state() != self._history[0]
 
     def _flush_history(self) -> None:
         self._history_timer.stop()

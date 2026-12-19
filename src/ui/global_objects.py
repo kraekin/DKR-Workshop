@@ -12,12 +12,17 @@ from src.core.global_objects import (FIELDS, FIELD_BY_KEY, MODEL_TYPES, GlobalOb
     edit_definition, definition_changes, definition_uses, plan_global_objects)
 from src.core.objects import ObjectDefinition
 from src.core.rom import AssetType
+from src.ui.draft_guard import DraftDialog
 from src.ui.material_panel import ValueDelegate, ROLE
 
 
-class GlobalObjectsDialog(QDialog):
+class GlobalObjectsDialog(DraftDialog):
     definitions_changed = Signal()
     history_requested = Signal(bool)
+    draft_label = 'object definition changes'
+
+    def has_draft(self) -> bool:
+        return bool(self.drafts)
 
     def __init__(self, session: EditSession, selected: int = 0, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -125,7 +130,7 @@ class GlobalObjectsDialog(QDialog):
         self.apply.clicked.connect(self._apply)
         bottom.addWidget(self.apply)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        close.rejected.connect(self.reject)
+        close.rejected.connect(self.request_close)
         bottom.addWidget(close)
         self.search.textChanged.connect(self._filter)
         self.list.currentItemChanged.connect(self._selected)

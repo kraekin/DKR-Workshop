@@ -543,7 +543,9 @@ class ObjectInspector(QWidget):
         self._enable_selected_controls(True)
         for coordinate, value in zip(self.coordinates, obj.position):
             coordinate.setValue(value)
-        if reveal:
+        # Picks reveal the object list, but never pull the user out of a Tools
+        # page (Routes lane drags, Placement, Minimap, Cinematics).
+        if reveal and self.tabs.currentWidget() is not self.tools:
             self.tabs.setCurrentIndex(1)
         rows = (
             ("Internal name",obj.definition.name),("Object ID (9-bit)",str(obj.object_id)),

@@ -1,6 +1,7 @@
 """Stock track reconstruction, validation and explicit export."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -10,6 +11,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
 
 from src.core.rom import AssetType, RomImage
 from src.core.track_rebuild import StockRebuild, rebuild_stock_track, stock_rebuild_layout, export_stock_rebuild_rom
+
+LOGGER = logging.getLogger(__name__)
 
 
 class StockRebuildWorker(QThread):
@@ -43,6 +46,10 @@ class StockRebuildWorker(QThread):
                 success = report.can_export
         except (ValueError, OSError) as error:
             text.append(f'FAILED: {error}\nNo project or output was changed.')
+        except Exception as error:  # noqa: BLE001 - the dialog waits for completed
+            LOGGER.exception('Stock rebuild failed')
+            success = False
+            text.append(f'FAILED: unexpected {type(error).__name__}: {error}\nNo project or output was changed.')
         self.completed.emit(tuple(results), '\n'.join(text), success)
 
 

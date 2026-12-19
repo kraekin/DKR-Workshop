@@ -281,9 +281,7 @@ class ObjectPalette(QDialog):
                 instance = ModelInstance(0, definition, model.mesh.model_id, (0., 0., 0.), 1., (0., 0., 0.), clip_index=-1)
                 self.viewport.set_model_instances(self.library.models, (instance,))
                 bounds = artwork_bounds(model)
-                self.viewport.bounds_min = np.array(bounds.minimum, np.float32)
-                self.viewport.bounds_max = np.array(bounds.maximum, np.float32)
-                self.viewport.reset_camera()
+                self.viewport.set_preview_bounds(np.array(bounds.minimum, np.float32), np.array(bounds.maximum, np.float32))
                 self.preview.setCurrentWidget(self.viewport)
             else:
                 self.image.setPixmap(pixmap(art.pixels).scaled(330, 280, Qt.AspectRatioMode.KeepAspectRatio,

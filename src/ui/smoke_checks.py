@@ -44,10 +44,13 @@ def smoke_test(app: QApplication, window: MainWindow, screenshot: Path) -> int:
         window.activateWindow()
         viewport.setFocus()
         deadline = time.perf_counter() + 12.0
+        # The viewport only redraws on demand; force frames for start-up checks.
+        viewport.continuous_redraw = True
         while viewport.frame_count < 10 and viewport.render_error is None:
             QTest.qWait(50)
             if time.perf_counter() > deadline:
                 raise RuntimeError("Timed out waiting for a rendered OpenGL frame")
+        viewport.continuous_redraw = False
         if viewport.render_error:
             raise RuntimeError(viewport.render_error)
         if window.catalog is not None:
@@ -342,10 +345,17 @@ def smoke_test(app: QApplication, window: MainWindow, screenshot: Path) -> int:
         # QTest.qWait polls event delivery and can under-report rendering FPS.
         # Measure with the same event loop used by the normal application.
         from PySide6.QtCore import QEventLoop, QTimer
+        idle_frames = viewport.frame_count
+        QTest.qWait(300)
+        _check(viewport.frame_count - idle_frames <= 2, f"Idle viewport kept redrawing ({viewport.frame_count - idle_frames} frames)")
+        viewport.continuous_redraw = True
+        count = viewport.frame_count
+        start = time.perf_counter()
         benchmark_loop = QEventLoop()
         QTimer.singleShot(1100,benchmark_loop.quit)
         benchmark_loop.exec()
         fps = (viewport.frame_count - count) / (time.perf_counter() - start)
+        viewport.continuous_redraw = False
         print(f"SMOKE PASS | {viewport.gl_description} | {fps:.1f} FPS | {viewport.frame_count} frames | {viewport.framebuffer_samples}x MSAA")
         print(f"Camera keys, boost, mouse look, orbit, zoom, reset, focus release, grid/axes: PASS\nScreenshot: {screenshot.resolve()}")
         return 0

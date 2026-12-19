@@ -204,6 +204,9 @@ class Viewport(QOpenGLWidget):
         self.framebuffer_samples = 0
         self.gl_description = "Waiting for OpenGL context"
         self.render_error: str | None = None
+        # Redraw every tick only while flying or when asked (benchmarks);
+        # otherwise each state change schedules its own repaint.
+        self.continuous_redraw = False
         self._last_tick = time.perf_counter()
         self._last_report = self._last_tick
         self._frames_at_report = 0
@@ -532,6 +535,17 @@ class Viewport(QOpenGLWidget):
         self.hud.adjustSize()
         self.render_failed.emit(str(error))
 
+    def clear_render_error(self) -> None:
+        """Give rendering another try after a level, ROM or project change."""
+        if self.render_error is None:
+            return
+        self.render_error = None
+        self.hud.setText('Rendering restarted')
+        self.hud.adjustSize()
+        self._last_tick = time.perf_counter()
+        self._timer.start()
+        self.update()
+
     @Slot()
     def cleanup(self) -> None:
         context = self.context()
@@ -622,6 +636,19 @@ class Viewport(QOpenGLWidget):
         """Scale normal whole-scene speed independently of focus/framing."""
         self.camera_speed_percent = max(1, min(percent, 400))
         self.camera.speed = self._scene_camera_speed * self.camera_speed_percent / 100.0
+        saved = getattr(self, '_saved_cinematic_camera', None)  # unset during __init__
+        if saved is not None:
+            saved.speed = self.camera.speed
+
+    def set_preview_bounds(self, minimum: FloatArray, maximum: FloatArray, *, fit: bool = True) -> None:
+        """Frame a standalone model preview and scale fly speed to its size."""
+        self.bounds_min = np.asarray(minimum, np.float32)
+        self.bounds_max = np.asarray(maximum, np.float32)
+        radius = float(np.linalg.norm(self.bounds_max - self.bounds_min)) * 0.5
+        self._scene_camera_speed = max(radius * 0.8, 1.0)
+        self.set_camera_speed(self.camera_speed_percent)
+        if fit:
+            self.reset_camera()
 
     def set_model(self, model: LevelModel | None, textures: dict[int, Texture] | None = None) -> None:
         textures = textures or {}
@@ -937,6 +964,9 @@ class Viewport(QOpenGLWidget):
 
     def release_cinematic_camera(self) -> None:
         if self._saved_cinematic_camera is not None:
+            # Speed and FOV are user settings, not part of the cinematic pose.
+            self._saved_cinematic_camera.speed = self.camera.speed
+            self._saved_cinematic_camera.fov = self.camera.fov
             self.camera = self._saved_cinematic_camera
         self._saved_cinematic_camera = None
         self.cinematic_camera = -1
@@ -1066,21 +1096,26 @@ class Viewport(QOpenGLWidget):
             return
         if self.preview_playing:
             self.set_preview_time((self.preview_time+dt*self.preview_rate) % self.preview_duration)
-        if self.hasFocus() and self._drag is None and not self._panning and self.cinematic_camera < 0:
+        flying = (self.hasFocus() and self._drag is None and not self._panning and self.cinematic_camera < 0
+                  and any(key != Qt.Key.Key_Shift for key in self._keys))
+        if flying:
             self.camera.move(
                 float((Qt.Key.Key_W in self._keys) - (Qt.Key.Key_S in self._keys)),
                 float((Qt.Key.Key_D in self._keys) - (Qt.Key.Key_A in self._keys)),
                 float((Qt.Key.Key_E in self._keys) - (Qt.Key.Key_Q in self._keys)),
                 dt, Qt.Key.Key_Shift in self._keys,
             )
-        self.update()
+        if flying or self.continuous_redraw:
+            self.update()
         if now - self._last_report >= 1.0:
-            fps = (self.frame_count - self._frames_at_report) / (now - self._last_report)
+            frames = self.frame_count - self._frames_at_report
+            fps = frames / (now - self._last_report)
             self._frames_at_report = self.frame_count
             self._last_report = now
             x, y, z = self.camera.position
+            rate = f"{fps:.0f} FPS" if frames > 1 else "Idle"
             self.status_changed.emit(
-                f"{fps:.0f} FPS | XYZ {x:.1f}, {y:.1f}, {z:.1f} | FOV {self.camera.fov:.0f}°"
+                f"{rate} | XYZ {x:.1f}, {y:.1f}, {z:.1f} | FOV {self.camera.fov:.0f}°"
             )
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -1215,7 +1250,9 @@ class Viewport(QOpenGLWidget):
             handle = self.translation_handle_at(x, y)
             if self.route_lane >= 0 and lane is not None:
                 handle = -1
-            if self.route_lane < 0 and event.modifiers() & Qt.KeyboardModifier.ControlModifier and (handle is None or handle == -1):
+            # Ctrl on empty space or an object toggles selection; Ctrl on the
+            # white centre handle starts a snapping view-plane drag instead.
+            if self.route_lane < 0 and event.modifiers() & Qt.KeyboardModifier.ControlModifier and handle is None:
                 picked = self.pick_object(x, y)
                 selected_indices = list(self.selected_objects)
                 if picked >= 0:

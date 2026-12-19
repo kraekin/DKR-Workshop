@@ -8,15 +8,20 @@ from PySide6.QtWidgets import (QDialog,QWidget,QVBoxLayout,QHBoxLayout,QFormLayo
 
 from src.core.editing import EditSession
 from src.core.rom import AssetType
+from src.ui.draft_guard import DraftDialog
 from src.core.course_names import (NameRecord,NamePlan,EDITABLE_LANGUAGES,edit_names,
     name_warnings,plan_names)
 
 ROLE=Qt.ItemDataRole.UserRole
 
 
-class CourseNamesDialog(QDialog):
+class CourseNamesDialog(DraftDialog):
     names_changed=Signal()
     history_requested=Signal(bool)
+    draft_label='course name changes'
+
+    def has_draft(self) -> bool:
+        return bool(self.drafts)
 
     def __init__(self,session: EditSession,selected: int=0,parent: QWidget | None=None) -> None:
         super().__init__(parent)
@@ -72,7 +77,7 @@ class CourseNamesDialog(QDialog):
         bottom.addStretch(1)
         self.preview=QPushButton('Preview name changes',self);self.preview.setObjectName('previewCourseNames');self.preview.clicked.connect(self.build_preview);bottom.addWidget(self.preview)
         self.apply=QPushButton('Apply pending names',self);self.apply.setObjectName('applyCourseNames');self.apply.clicked.connect(self._apply);bottom.addWidget(self.apply)
-        close=QDialogButtonBox(QDialogButtonBox.StandardButton.Close,self);close.rejected.connect(self.reject);bottom.addWidget(close)
+        close=QDialogButtonBox(QDialogButtonBox.StandardButton.Close,self);close.rejected.connect(self.request_close);bottom.addWidget(close)
         self.search.textChanged.connect(self._filter)
         self.list.currentItemChanged.connect(self._selected)
         self.reload()

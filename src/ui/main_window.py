@@ -9,7 +9,8 @@ import sys
 
 from PySide6.QtCore import Qt, Slot, QUrl
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QDesktopServices
-from PySide6.QtWidgets import QApplication, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox, QStatusBar
+from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QAbstractSpinBox, QApplication, QDockWidget,
+                               QFileDialog, QLabel, QMainWindow, QMessageBox, QStatusBar)
 
 from src import __version__
 from src.ui.deferred_edits import flush_edits
@@ -426,6 +427,8 @@ class MainWindow(QMainWindow):
         self.toolbar.set_segment_count(0)
         self.export_action.setEnabled(False)
         self._update_material_panel()
+        self._update_placement()
+        self.viewport.clear_render_error()
         self._last_directory = path if extracted else path.parent
         self.level_panel.set_catalog(catalog)
         self.open_rom_action.setToolTip(source.description)
@@ -468,8 +471,11 @@ class MainWindow(QMainWindow):
             self.export_action.setEnabled(False)
             self.object_inspector.hint.setText(f"Cannot load track geometry: {error}")
             self.viewport.set_catalog_caption(self.selected_level.name, model_id)
+            self._update_placement()
+            self._update_edit_actions()
             QMessageBox.warning(self, "Cannot load track geometry", str(error))
             return
+        self.viewport.clear_render_error()
         self.viewport.set_model(self.current_model, self.current_textures)
         camera = self.viewport.camera
         if camera.view == "Perspective":
@@ -582,6 +588,8 @@ class MainWindow(QMainWindow):
             self.toolbar.set_object_count(0)
             self.object_inspector.hint.setText(f"Geometry loaded; cannot load objects: {error}")
             self.statusBar().showMessage(f"Cannot load objects: {error}",10000)
+            self._update_placement()
+            self._update_edit_actions()
             return
         self.viewport.set_objects(self.current_objects,paths)
         self.object_inspector.set_objects(self.current_objects)
@@ -597,6 +605,8 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as error:
             self._clear_sprites()
             self.statusBar().showMessage(f"Objects loaded; cannot load sprites: {error}", 10000)
+            self._update_placement()
+            self._update_edit_actions()
             return
         self.viewport.set_sprites(self.current_sprites)
         self.toolbar.set_sprite_count(len(self.current_sprites))
@@ -929,7 +939,9 @@ class MainWindow(QMainWindow):
         try:
             saved = EditSession.load_project(Path(chosen), base_path=self.edit_session.rom.source_path)
             rows = compare_sessions(self.edit_session, saved)
-            ComparisonDialog(rows, saved.experiment_name or Path(chosen).name, self).exec()
+            dialog = ComparisonDialog(rows, saved.experiment_name or Path(chosen).name, self)
+            dialog.exec()
+            dialog.deleteLater()
         except (ValueError, OSError) as error:
             QMessageBox.warning(self, "Cannot compare project notes", str(error))
 
@@ -1044,8 +1056,8 @@ class MainWindow(QMainWindow):
         self._commit_editor()
         if self.edit_session is not None and self.current_model is not None:
             index = self.current_model.model_id
-            self.edit_session.revert_minimap(index)
-            self._refresh_track_model(index)
+            session = self.edit_session
+            self._guarded('Cannot revert minimap', lambda: session.revert_minimap(index), index)
 
     def _material_preview(self) -> None:
         panel = self.object_inspector.materials
@@ -1117,6 +1129,7 @@ class MainWindow(QMainWindow):
         name = self.selected_level.name if self.selected_level is not None else 'Selected track'
         dialog = TrackRebuildDialog(self.edit_session.rom, self.current_model.model_id, name, self)
         dialog.exec()
+        dialog.deleteLater()
 
     def _show_track_import(self) -> None:
         if self.edit_session is None or self.current_model is None:
@@ -1221,9 +1234,9 @@ class MainWindow(QMainWindow):
         self._commit_editor()
         if self.edit_session is not None and self.current_model is not None:
             index = self.current_model.model_id
-            self.edit_session.restore_stock_track(index)
-            self._refresh_track_model(index)
-            self.object_inspector.geometry_panel.message.setText('Original ROM track restored as one undo step.')
+            session = self.edit_session
+            if self._guarded('Cannot restore the original track', lambda: session.restore_stock_track(index), index):
+                self.object_inspector.geometry_panel.message.setText('Original ROM track restored as one undo step.')
 
     def _focus_batch(self, segment: int, batch: int) -> None:
         self._commit_editor()
@@ -1302,8 +1315,8 @@ class MainWindow(QMainWindow):
         self._commit_editor()
         if self.edit_session is not None and self.current_model is not None:
             index = self.current_model.model_id
-            self.edit_session.revert_track_geometry(index)
-            self._refresh_track_model(index)
+            session = self.edit_session
+            self._guarded('Cannot revert geometry', lambda: session.revert_track_geometry(index), index)
 
     def _focus_geometry(self) -> None:
         self._commit_editor()
@@ -1371,8 +1384,8 @@ class MainWindow(QMainWindow):
         self._commit_editor()
         if self.edit_session is not None and self.current_model is not None:
             index = self.current_model.model_id
-            self.edit_session.revert_track_materials(index)
-            self._refresh_track_model(index)
+            session = self.edit_session
+            self._guarded('Cannot revert materials', lambda: session.revert_track_materials(index), index)
 
     def _refresh_asset(self) -> None:
         if self.edit_session is not None and self.edit_session.last_asset_key is not None:
@@ -1711,6 +1724,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _undo(self) -> None:
+        self._discard_editor()
         self._commit_editor()
         self.object_inspector.materials.cancel_preview()
         if self.edit_session is not None:
@@ -1724,6 +1738,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _redo(self) -> None:
+        self._discard_editor()
         self._commit_editor()
         self.object_inspector.materials.cancel_preview()
         if self.edit_session is not None:
@@ -1741,8 +1756,51 @@ class MainWindow(QMainWindow):
         index = self.viewport.selected_object
         if self.edit_session is not None and 0 <= index < len(self.current_objects):
             key = self.current_objects[index].key
-            self.edit_session.revert_object(key)
+            try:
+                self.edit_session.revert_object(key)
+            except (ValueError, OSError) as error:
+                QMessageBox.warning(self, 'Cannot revert object', str(error))
+                self._update_edit_actions()
+                return
             self._refresh_edits(key)
+
+    def _guarded(self, title: str, action, index: int) -> bool:
+        """Run a track revert/restore; show a rejection instead of failing silently."""
+        try:
+            action()
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, title, str(error))
+            self._update_edit_actions()
+            return False
+        self._refresh_track_model(index)
+        return True
+
+    def _discard_editor(self) -> None:
+        """Drop the value typed into an open cell editor or spin box.
+
+        Menu Undo/Redo must undo the last committed edit, not first commit
+        the half-typed value and then undo that.
+        """
+        focus = QApplication.focusWidget()
+        if focus is None or focus is self.viewport or not self.isAncestorOf(focus):
+            return
+        widget = focus
+        while widget is not None and widget is not self:
+            parent = widget.parentWidget()
+            view = parent.parentWidget() if parent is not None else None
+            if isinstance(view, QAbstractItemView) and parent is view.viewport():
+                if view.state() == QAbstractItemView.State.EditingState:
+                    view.itemDelegate().closeEditor.emit(widget, QAbstractItemDelegate.EndEditHint.NoHint)
+                return
+            widget = parent
+        spin = next((w for w in (focus, focus.parentWidget()) if isinstance(w, QAbstractSpinBox)), None)
+        if spin is not None:
+            blocked = spin.blockSignals(True)
+            value = spin.value() if hasattr(spin, 'value') else None
+            spin.clearFocus()
+            if value is not None:
+                spin.setValue(value)
+            spin.blockSignals(blocked)
 
     def _commit_editor(self) -> None:
         """Commit the active cell/spinbox and its queued edit before save/history."""
@@ -1847,8 +1905,10 @@ class MainWindow(QMainWindow):
     def _show_export_report(self) -> None:
         self._commit_editor()
         if self.edit_session is not None:
-            ExportReportDialog(self.edit_session.export_report(), self, structural=audit_session(self.edit_session),
-                               runtime_source=self.edit_session.rom).exec()
+            dialog = ExportReportDialog(self.edit_session.export_report(), self, structural=audit_session(self.edit_session),
+                                        runtime_source=self.edit_session.rom)
+            dialog.exec()
+            dialog.deleteLater()
 
     @Slot()
     def _choose_save_patch(self) -> None:
@@ -1920,6 +1980,7 @@ class MainWindow(QMainWindow):
         self._gpu_label.setText("GPU: " + renderer)
         self._gpu_label.setToolTip(self.viewport.gl_description + "\nHelp → Graphics / GPU for details.")
         self._telemetry_label.setText(telemetry)
+        self._telemetry_label.setStyleSheet("")
         if self.statusBar().currentMessage() == "Initializing OpenGL 3.3 Core…":
             self.statusBar().clearMessage()
 
@@ -1941,6 +2002,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
         if settings is not None and dialog.clickedButton() == settings:
             QDesktopServices.openUrl(QUrl("ms-settings:display-advancedgraphics"))
+        dialog.deleteLater()
 
     @Slot()
     def _show_controls(self) -> None:
