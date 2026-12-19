@@ -20,6 +20,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 import struct
 
+import numpy as np
+
 from src.core.level_model import LevelModel
 from src.core.objects import LevelObject
 
@@ -40,6 +42,9 @@ class Controller:
     value: int                # Stored batchID (animator) or textureIndex (scroll).
     texture_id: int | None    # Texture it moves on the current track, if any.
     levels: tuple[str, ...]
+    # Animators: centres of the faces they move on the current track, used to
+    # find the imported batch that covers the same surface.
+    centroids: tuple[tuple[float, float, float], ...] = ()
 
     @property
     def name(self) -> str:
@@ -97,10 +102,19 @@ def controller(model: LevelModel, key: ObjectKey, behavior: int, position: tuple
         value = struct.unpack_from('>b', raw, 8)[0]
         target = animator_batch(model, position, value)
         texture = _batch_texture(model, *target) if target is not None else None
+        centroids = tuple(map(tuple, _batch_centroids(model, *target).tolist())) if target is not None else ()
     else:
         value = struct.unpack_from('>h', raw, 8)[0]
         texture = model.textures[scroll_slot(model, value)].texture_id if model.textures else None
-    return Controller(key, behavior, position, value, texture, levels)
+        centroids = ()
+    return Controller(key, behavior, position, value, texture, levels, centroids)
+
+
+def _batch_centroids(model: LevelModel, segment: int, batch: int) -> np.ndarray:
+    s = model.segments[segment]
+    end = (*s.batches[1:], s.terminal_batch)[batch]
+    faces = s.indices[s.batches[batch].faces_offset:end.faces_offset]
+    return s.vertices[faces].astype(np.float64).mean(axis=1) if len(faces) else np.zeros((0, 3))
 
 
 def find_controllers(model: LevelModel, objects: Iterable[tuple[LevelObject, tuple[str, ...]]]) -> tuple[Controller, ...]:
@@ -118,11 +132,31 @@ def drawn_slots(model: LevelModel) -> set[int]:
             if not b.flags & 0x100 and b.texture_index != 255}
 
 
-def default_choice(item: Controller, imported: LevelModel, chosen_textures: set[int]) -> Choice:
-    """Keep or retarget only onto imported geometry that deliberately uses the
-    texture the object moved before (chosen_textures: texture IDs the user's
-    materials picked by name or explicitly); otherwise remove the object.
-    """
+def _animator_scores(item: Controller, imported: LevelModel) -> tuple[int, dict[int, int]]:
+    """Segment at the animator and, per batch there with its texture, how many
+    of the faces it moved before lie nearest to that batch's faces."""
+    segment = segment_at(imported, item.position)
+    if segment == NO_SEGMENT:
+        return segment, {}
+    batches = imported.segments[segment].batches
+    same = [i for i, b in enumerate(batches) if not b.flags & 0x100 and i <= 127
+            and _batch_texture(imported, segment, i) == item.texture_id]
+    scores = dict.fromkeys(same, 0)
+    if item.centroids and same:
+        old = np.asarray(item.centroids, np.float64)
+        parts = [_batch_centroids(imported, segment, i) for i in same]
+        owners = np.concatenate([np.full(len(p), i) for i, p in zip(same, parts)])
+        new = np.concatenate(parts)
+        if len(new):
+            nearest = ((old[:, None, :]-new[None, :, :])**2).sum(axis=2).argmin(axis=1)
+            for owner in owners[nearest]:
+                scores[int(owner)] += 1
+    return segment, scores
+
+
+def _texture_choice(item: Controller, imported: LevelModel, chosen_textures: set[int]) -> Choice | None:
+    """REMOVE/KEEP/RETARGET decided without looking at other controllers, or
+    None for an animator that has candidate batches."""
     if item.texture_id is None:
         return Choice(REMOVE, reason='It moves nothing on the current track.')
     if item.texture_id not in chosen_textures:
@@ -136,19 +170,64 @@ def default_choice(item: Controller, imported: LevelModel, chosen_textures: set[
         if slot in same and slot == item.value:
             return Choice(KEEP, reason='Imported faces still use this slot and its texture.')
         return Choice(RETARGET, same[0], f'The texture it scrolled is now slot {same[0]}.')
-    segment = segment_at(imported, item.position)
+    segment, scores = _animator_scores(item, imported)
     if segment == NO_SEGMENT:
         return Choice(REMOVE, reason='Its position is outside every imported segment.')
-    batches = imported.segments[segment].batches
-    same = [i for i, b in enumerate(batches) if not b.flags & 0x100 and i <= 127
-            and _batch_texture(imported, segment, i) == item.texture_id]
-    if not same:
+    if not scores:
         return Choice(REMOVE, reason=f'Segment {segment} at its position has no batch with the texture it animated.')
-    extra = len(same) - 1
-    note = f' {extra} more batch(es) with that texture in this segment are not animated.' if extra else ''
-    if same[0] == item.value:
-        return Choice(KEEP, reason='Batch already matches.' + note)
-    return Choice(RETARGET, same[0], f'Animates batch {same[0]} of segment {segment}.' + note)
+    return None
+
+
+def _animator_choice(item: Controller, segment: int, scores: dict[int, int], batch: int) -> Choice:
+    covered = f' It covers {scores[batch]} of the {len(item.centroids)} face(s) it moved before.' if item.centroids else ''
+    extra = len(scores) - 1
+    note = f' {extra} more batch(es) with that texture in this segment are not animated by it.' if extra else ''
+    if batch == item.value:
+        return Choice(KEEP, reason='Batch already matches.' + covered + note)
+    return Choice(RETARGET, batch, f'Animates batch {batch} of segment {segment}.' + covered + note)
+
+
+def default_choice(item: Controller, imported: LevelModel, chosen_textures: set[int]) -> Choice:
+    """Default for one controller on its own; see default_choices."""
+    return default_choices((item,), imported, chosen_textures)[0]
+
+
+def default_choices(items: Sequence[Controller], imported: LevelModel, chosen_textures: set[int]) -> tuple[Choice, ...]:
+    """Keep or retarget only onto imported geometry that deliberately uses the
+    texture the object moved before (chosen_textures: texture IDs the user's
+    materials picked by name or explicitly); otherwise remove the object.
+
+    Animators are matched to batches jointly: each imported batch (with the
+    texture, in the segment at the animator) goes to the animator whose old
+    faces it covers most, judged by face centres. One batch is never given to
+    two animators, since that would scroll it twice as fast; an animator left
+    without a batch of its own is removed, because the surface it moved is
+    already animated by another one.
+    """
+    choices: list[Choice | None] = [_texture_choice(item, imported, chosen_textures) for item in items]
+    pending = {k: _animator_scores(item, imported) for k, item in enumerate(items) if choices[k] is None}
+    taken: dict[tuple[int, int], int] = {}
+    while pending:
+        k, batch = max(((k, batch) for k, (segment, scores) in pending.items() for batch in scores
+                        if (segment, batch) not in taken),
+                       key=lambda pair: (pending[pair[0]][1][pair[1]], -pair[0], -pair[1]), default=(None, None))
+        if k is None:
+            break
+        segment, scores = pending.pop(k)
+        if scores[batch] == 0 and items[k].centroids:
+            pending[k] = (segment, scores)
+            break
+        taken[segment, batch] = k
+        choices[k] = _animator_choice(items[k], segment, scores, batch)
+    for k, (segment, scores) in pending.items():
+        best = max(scores, key=lambda i: (scores[i], -i))
+        owner = taken.get((segment, best))
+        if owner is None:
+            choices[k] = _animator_choice(items[k], segment, scores, best)
+        else:
+            choices[k] = Choice(REMOVE, reason=f'The faces it moved are now in batch {best} of segment {segment}, which '
+                                f'{items[owner].label.split(" · ")[0]} already animates; two animators would scroll it twice as fast.')
+    return tuple(choice for choice in choices if choice is not None)
 
 
 def retarget_entry(raw: bytes, kind: int, value: int) -> bytes:

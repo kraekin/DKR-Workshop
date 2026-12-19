@@ -504,3 +504,22 @@ def test_dense_layouts_may_exceed_6000_triangles_within_track_memory(source: Edi
     # Track memory, not the triangle bound, refuses heavier layouts; Automatic moves on.
     with pytest.raises(ValueError, match='535,040'):
         compile_segmented_obj(*_stock_mesh(source, 1), cell_size=2048)
+
+
+def test_animators_get_distinct_batches_after_a_dense_reimport(source: EditSession) -> None:
+    from src.core.track_controllers import default_choices
+    result = compile_segmented_obj(*_stock_mesh(source, 11))
+    imported = LevelModel.from_bytes(result.raw)
+    items = source.track_controllers(11)
+    choices = default_choices(items, imported, {item.texture_id for item in items})
+    targets = [(segment_at(imported, item.position), item.value if c.action == KEEP else c.value)
+               for item, c in zip(items, choices) if c.action != REMOVE]
+    # Three old water batches now fit in two: one batch each, never shared.
+    assert len(targets) == len(set(targets)) == 2
+    removed = [c for c in choices if c.action == REMOVE]
+    assert len(removed) == 1 and 'twice as fast' in removed[0].reason
+    for segment, batch in targets:
+        slot = imported.segments[segment].batches[batch].texture_index
+        assert imported.textures[slot].texture_id == items[0].texture_id
+    # An unchanged layout keeps every animator on its own batch.
+    assert {c.action for c in default_choices(items, source.track_model(11), {items[0].texture_id})} == {KEEP}

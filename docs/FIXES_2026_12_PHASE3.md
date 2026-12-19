@@ -18,6 +18,14 @@ gets a choice:
 - **Remove**: the default when no imported material deliberately uses that
   texture (materials that fell back to slot 0 don't count).
 
+Animators are matched to batches jointly. Each imported batch goes to the
+animator whose old faces it covers most, judged by face centres, and no batch
+gets two animators (that would scroll it twice as fast). An animator left
+without a batch of its own is removed. Known limitation: the importer groups
+faces by texture slot, so separately animated pieces with the same texture can
+end up in one batch and then scroll together. Keeping them apart needs
+material-naming conventions in the exporter and importer (Phase 11).
+
 Any choice can be changed by hand. The import and these object changes are one
 undo step. Undo and redo also refresh the object lists. Core logic lives in
 `src/core/track_controllers.py`.

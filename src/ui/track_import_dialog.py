@@ -23,7 +23,7 @@ from src.core.textures import Texture, load_texture, TextureFormat
 from src.core.track_artwork import (ObjMaterial, MaterialImage, TextureOptions, SIZES,
     FORMATS, ALPHA_MODES, read_obj_materials, read_png, default_options, build_texture, stage_artwork,
     exported_texture, shows_texture)
-from src.core.track_controllers import Controller, controller_edits, default_choice
+from src.core.track_controllers import Controller, controller_edits, default_choices
 from src.core.track_controllers import options as controller_options
 from src.core.track_import import (CompiledTrack, ImportOptions, ObjMesh,
     compile_obj, default_materials, matched_materials, read_obj)
@@ -341,12 +341,12 @@ class TrackImportDialog(QDialog):
         self._controller_combos.clear()
         chosen = self.chosen_textures()
         lines = []
-        for item in self.controllers:
+        defaults = default_choices(self.controllers, model, chosen)
+        for item, default in zip(self.controllers, defaults):
             row = QTreeWidgetItem([item.label, ', '.join(item.levels), ''])
             self.controller_tree.addTopLevelItem(row)
             combo = QComboBox(self.controller_tree)
             combo.setAccessibleName(f'After import: {item.label}')
-            default = default_choice(item, model, chosen)
             for text, choice in controller_options(item, model, self._texture_label):
                 combo.addItem(text, choice)
             match = next((i for i in range(combo.count())
