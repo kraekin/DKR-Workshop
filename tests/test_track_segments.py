@@ -201,7 +201,7 @@ def test_density_input_and_coordinate_limits_refuse(source: EditSession) -> None
     dense=road_obj(25,25)
     mesh=parse_obj(dense,max_faces=6000)
     from src.core.track_import import ImportOptions
-    with pytest.raises(ValueError,match='local collision'):
+    with pytest.raises(ValueError,match='collision query'):
         compile_segmented_obj(mesh,source.original_asset(AssetType.LEVEL_MODELS,5),source.material_references,
             {'slot_6':6},ImportOptions(.1))
     with pytest.raises(ValueError,match='cell size'):

@@ -21,7 +21,7 @@ from src.core.model_editing import MODEL_ASSETS
 from src.core.object_structure import MAX_IDENTITY, state_document, state_from_document, validate_capacity
 from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.track_artwork import MAX_CUSTOM_TEXTURES
-from src.core.track_import import validate_compiled_track
+from src.core.track_import import COMPILER_VERSION, validate_compiled_track
 
 
 def project_document(session: EditSession, selected_level: int = 0) -> dict[str, Any]:
@@ -76,7 +76,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     if session._track_imports:
         document['track_imports'] = [{'index':index,
             'base_asset_sha1':hashlib.sha1(session.original_asset(AssetType.LEVEL_MODELS,index), usedforsecurity=False).hexdigest(),
-            'baseline':baseline.hex(),'current':session.current_asset(AssetType.LEVEL_MODELS,index).hex()}
+            'baseline':baseline.hex(),'current':session.current_asset(AssetType.LEVEL_MODELS,index).hex(),
+            'compiler':session.baseline_compiler(baseline)}
             for index,baseline in sorted(session._track_imports.items())]
     return document
 
@@ -232,9 +233,17 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             try:buffers.append(bytes.fromhex(value))
             except ValueError as error:raise EditError('Invalid imported track hex data') from error
         baseline,current = buffers
-        if document['version']==9:
+        # Projects before compiler versions were recorded used version 1.
+        compiler = row.get('compiler', 1)
+        if type(compiler) is not int or not 1 <= compiler <= 1000:
+            raise EditError('Invalid imported track compiler version')
+        if compiler != COMPILER_VERSION:
+            session._baseline_compilers[baseline] = compiler
+        if document['version']==9 and compiler == COMPILER_VERSION:
             validate_compiled_track(session.original_asset(*key),baseline,
                 session.material_references,session.minimap_references)
+        elif document['version']==9 and session._baseline_version(index,baseline)!=9:
+            raise EditError('Version 9 projects hold single-segment track imports only')
         session._install_track_import(index,current,baseline)
     structures = document.get('structural_maps', [])
     if not isinstance(structures, list) or len(structures) > 138:

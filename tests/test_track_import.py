@@ -17,7 +17,8 @@ from src.core.level_model import LevelModel
 from src.core.materials import MaterialEdit
 from src.core.rom import AssetType, LUT_START, LUT_END, RomImage, parse_asset_lut
 from src.core.track_import import (ImportOptions, MAX_OBJ_BYTES, compile_obj,
-    parse_obj, read_obj, default_materials, validate_compiled_track, collision_facets)
+    parse_obj, read_obj, default_materials, validate_compiled_track, collision_facets,
+    collision_topology)
 from src.core.track_rebuild import runtime_track
 
 QUAD = '''v -5500 150 -11000
@@ -148,21 +149,48 @@ def test_invalid_transforms_rejected(source: EditSession, option: ImportOptions)
     with pytest.raises(ValueError):compiled(source,options=option)
 
 
-@pytest.mark.parametrize('text', [
-    QUAD.replace('f 1/1 2/2 3/3 4/4','f 1 2 3\nf 3 2 1'),
-    QUAD.replace('f 1/1 2/2 3/3 4/4','f 1 2 3\nf 1 4 3'),
-    QUAD.replace('vt 1 0','vt 1000 0'),
-    QUAD.replace('v -4500 150 -10000','v -5500.1 150 -10000'),
+def test_uvs_beyond_s10_5_within_one_triangle_refused(source: EditSession) -> None:
+    # 1,000 repeats across one triangle cannot fit, even after removing whole repeats.
+    with pytest.raises(ValueError,match='s10.5'):compiled(source,QUAD.replace('vt 1 0','vt 1000 0'))
+
+
+@pytest.mark.parametrize('text,note', [
+    # A two-sided wall: the same corners with opposite winding.
+    (QUAD.replace('f 1/1 2/2 3/3 4/4','f 1 2 3\nf 3 2 1'), 'repeat another face'),
+    # Opposite winding across the shared edge 1-3 (one face flipped).
+    (QUAD.replace('f 1/1 2/2 3/3 4/4','f 1 2 3\nf 1 4 3'), 'opposite winding'),
+    # Rounds onto another vertex: the collapsed triangle is dropped.
+    # A tiny triangle that rounds onto one point is dropped, not refused.
+    (QUAD+'v -5000 150 -10500\nv -5000.4 150 -10500\nv -5000 150 -10500.4\nf 5 6 7\n', 'zero-area'),
 ])
-def test_invalid_quantized_topology_and_uvs_refused(source: EditSession,text: str) -> None:
-    with pytest.raises(ValueError):compiled(source,text)
+def test_relaxed_topology_compiles_with_notes(source: EditSession, text: str, note: str) -> None:
+    result = compiled(source,text)
+    validate(source,result.raw)
+    assert any(note in line for line in result.notes)
+    assert note in result.to_text()
 
 
-def test_nonmanifold_collision_edges_refused() -> None:
+def test_unlinked_collision_edges_link_to_self() -> None:
+    # Three faces on one edge (non-manifold): every face keeps that edge open.
     points = np.array([[[0,0,0],[0,0,10],[10,0,0]],
                        [[0,0,10],[0,0,0],[-10,0,0]],
                        [[0,0,0],[0,0,10],[0,10,0]]])
-    with pytest.raises(ValueError,match='Nonmanifold'):collision_facets(points)
+    topology = collision_topology(points)
+    assert topology.unlinked==1 and topology.shared==0 and topology.boundary==6
+    assert (topology.facets[:,0]==np.arange(3)).all()
+    for face in range(3):
+        assert topology.facets[face,1]==face  # Edge 0 of each face is the shared edge.
+    # A face and its opposite-winding duplicate share all edges but never link.
+    twin = np.array([[[0,0,0],[0,0,10],[10,0,0]],[[10,0,0],[0,0,10],[0,0,0]]])
+    topology = collision_topology(twin)
+    assert topology.duplicates==1 and topology.unlinked==3 and topology.shared==0
+    assert (topology.facets[:,1:]==np.arange(2)[:,None]).all()
+    # Two ordinary neighbours still link both ways.
+    pair = np.array([[[0,0,0],[0,0,10],[10,0,0]],[[0,0,10],[0,0,0],[-10,0,0]]])
+    facets,shared,boundary = collision_facets(pair)
+    assert (shared,boundary)==(1,4) and facets[0,1]==1 and facets[1,1]==0
+    with pytest.raises(ValueError,match='Collapsed'):
+        collision_topology(np.array([[[0,0,0],[0,0,0],[1,0,0]]]))
 
 
 @pytest.mark.parametrize('text',[

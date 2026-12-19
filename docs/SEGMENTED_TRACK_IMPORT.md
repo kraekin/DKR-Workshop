@@ -30,7 +30,8 @@ Texture & Sprite Browser. External MTL/PNG import is not added by this milestone
 
 The preview reports actual input, rendered and collision-guide counts, segments,
 cell size, compressed/runtime sizes, ROM budget and source query limits. Apply is
-one undo step. Existing material/minimap/interior geometry editing, project save,
+one undo step. Automatic tries the next smaller cell size when a larger one would
+put segment boxes or collision grids beyond signed16. Existing material/minimap/interior geometry editing, project save,
 ROM/OBJ export and stock restore remain available. Spatial projects use version10;
 original single-segment projects remain version9 compatible.
 
@@ -68,12 +69,14 @@ The NON_MATCHING C transcription of `compute_grid_overlap_mask` has an incorrect
 Z loop. The shipped handwritten assembly is authoritative and advances the
 lower/upper Z endpoints, just as for X. The query model follows that assembly.
 
-Each occupied cell has at most120 ordinary collidable faces. Cell boxes overlap
-their ideal boundary by one unit, and cell size is at least512 units. For raw
-query X and Z spans no greater than **cell size−56** before game padding, the
+Every 2×2 block of neighbouring cells holds at most **495** ordinary collidable
+faces in total (one cell can hold all 495). Cell boxes overlap their ideal
+boundary by one unit, and cell size is at least512 units. For raw query X and Z
+spans no greater than **cell size−56** before game padding, the
 padded/toleranced rectangle intersects at most two columns × two rows. This
-bounds selection to4 segments and4×(120+1)=484 candidate entries, below500, even
-without grid filtering. Float-to-integer truncation and inclusive endpoints are
+bounds selection to4 segments and495+4 segment markers=499 candidate entries,
+below500, even without grid filtering. (Before December 2026 each cell held at
+most120 faces, a stricter bound that refused most dense stock layouts.) Float-to-integer truncation and inclusive endpoints are
 included in the margin. A point's floor lookup intersects at most4 cells, below
 the eight-entry list's rejection threshold. Tests exercise boundary-aligned,
 negative-coordinate and random query rectangles with the source grid filter.
@@ -87,8 +90,14 @@ command bound is not a whole-scene performance or allocation guarantee.
 
 ## Generated geometry and seams
 
-The compiler quantizes the transformed input to signed16 and validates triangle
-orientation/manifold edges. It clips into a uniform XZ grid, caches rounded edge
+The compiler quantizes the transformed input to signed16. Triangles that lose
+all area in rounding are dropped and counted in the report. Two faces sharing an
+edge with opposite winding are linked as neighbours. Edges shared by three or
+more faces, by a face and its back-to-back copy (two-sided walls), by faces with
+the same winding, or by faces folded flat against each other are left unlinked:
+each face treats that edge as open, as the game does at a mesh border. The report
+lists how many edges this affected. Clipping slivers too thin to triangulate are
+dropped and reported. It clips into a uniform XZ grid, caches rounded edge
 intersections across shared geometry and interpolates UVs/colors. Convex ear
 triangulation retains boundary points, avoiding extra gaps at cell junctions.
 Each cell's batches retain24-vertex/16-face source-compatible limits and opaque-before-
@@ -109,7 +118,11 @@ these seams. Interior geometry can still be edited inside its cell/BSP envelope.
 Material and minimap edits retain their separate undo/revert paths.
 
 Every PVS row initially marks all segments potentially visible. The game still
-applies its per-segment frustum test. This conservative visibility avoids guessed
+applies its per-segment frustum test. Because every segment can be drawn at once,
+the preview and export report count every rendered batch at about8 display-list
+commands each. Above the one-player frame budget of4,500 commands the import is
+refused; above the busiest stock course (403 batches) it is a warning. A runtime
+heap above the largest stock track (313,376 B) is also a warning. This conservative visibility avoids guessed
 occlusion/popping; no occlusion optimizer is claimed. Original objects/checkpoints,
 AI/cinematic paths, minimap artwork, headers and wave settings are not retargeted.
 New animated wave geometry, new level IDs and save-slot expansion remain separate.

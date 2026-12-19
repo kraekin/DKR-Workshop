@@ -56,16 +56,31 @@ share the new surface. Standard OBJ does not carry DKR surface codes.
   vertex RGB/RGBA colors in 0..1, UVs and normals are read. Normals are recomputed
   for collision. Triangles and planar convex polygons work; triangulate concave,
   collinear or nonplanar polygons in your modeling application first.
-- Shared edges must have consistent, opposite directed winding. Degenerate,
-  duplicate and nonmanifold triangles are refused after coordinate quantization.
-  Road faces should face up. **Reverse face winding** reverses both render and
-  collision orientation. **Draw both sides** changes rendering; collision retains
-  the face’s normal/orientation.
+- Shared edges should have consistent, opposite directed winding. Triangles that
+  lose all area in coordinate rounding are dropped and counted. Edges shared by
+  more than two faces, by a face and its back-to-back copy, by faces with the same
+  winding or by faces folded flat collide as open edges; the preview reports how
+  many. Road faces should face up. **Reverse face winding** reverses both render
+  and collision orientation. **Draw both sides** changes rendering only:
+  collision stays one-sided and uses the face’s own normal. Model a wall that
+  needs collision on both sides as two faces.
+- OBJ vertex colors are imported. Vertex alpha below 1 only shows in-game after
+  **Vertex alpha** is turned on for those batches in Tools → Materials.
 - UVs use OBJ’s V convention and convert to signed s10.5 texels using the assigned
-  texture’s dimensions. Excessive tiling is refused. Missing UVs receive a local
+  texture’s dimensions. On wrapping textures, whole repeats are removed per
+  triangle, so ordinary tiling (U from 0 to 100) fits. A single triangle spanning
+  more than about 2,000 texels, or tiling a clamped texture, is refused. Missing UVs receive a local
   dominant-axis projection per triangle; supply UVs for intentional artwork.
 - `usemtl` names map to existing ROM texture slots. `slot_N` and the exporter’s
-  `texture_ID_frame_N` names get suggested mappings. Review every mapping.
+  `texture_ID_frame_N` names get suggested mappings. Review every mapping. When an
+  exported `texture_ID_frame_N` material keeps its unchanged PNG (white Kd, d 1),
+  the original texture is reused instead of re-encoded, and an edited PNG keeps
+  the original slot’s driving surface.
+- Animator and texture-scroll objects in levels using the track pick faces by
+  batch number or texture slot. The **Controllers** tab lists them after Build
+  preview: each is kept, retargeted onto faces with the texture it moved before,
+  or removed (the default when nothing matches). The import and these object
+  changes are one undo step.
   External MTL/PNG files are not imported here. Use the Texture & Sprite Browser
   to replace ROM artwork, and Tools → Materials for surfaces, UVs and colors.
   Group/object/smoothing names do not create segments.

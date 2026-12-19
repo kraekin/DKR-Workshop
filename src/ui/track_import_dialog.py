@@ -21,9 +21,12 @@ from src.core.obj_units import GAME_UNITS_PER_OBJ_UNIT
 from src.core.rom import AssetType
 from src.core.textures import Texture, load_texture, TextureFormat
 from src.core.track_artwork import (ObjMaterial, MaterialImage, TextureOptions, SIZES,
-    FORMATS, ALPHA_MODES, read_obj_materials, read_png, default_options, build_texture, stage_artwork)
+    FORMATS, ALPHA_MODES, read_obj_materials, read_png, default_options, build_texture, stage_artwork,
+    exported_texture, shows_texture)
+from src.core.track_controllers import Controller, controller_edits, default_choice
+from src.core.track_controllers import options as controller_options
 from src.core.track_import import (CompiledTrack, ImportOptions, ObjMesh,
-    compile_obj, default_materials, read_obj)
+    compile_obj, default_materials, matched_materials, read_obj)
 from src.core.track_segments import CELL_SIZES, MAX_INPUT_FACES, SegmentedTrack, compile_segmented_obj
 from src.core.materials import SURFACES, TextureReference
 from src.renderer.viewport import Viewport
@@ -88,6 +91,13 @@ class TrackImportDialog(QDialog):
         self.sidecar_warnings: tuple[str,...]=()
         self.textures: dict[int, Texture] = {}
         self.current = session.track_model(model_id)
+        # Materials whose slot was neither matched by name nor picked by the
+        # user (the slot-0 fallback). Their texture does not count as chosen
+        # when deciding what happens to animators and texture scrollers.
+        self._fallback: set[str] = set()
+        self.controllers: tuple[Controller, ...] = session.track_controllers(model_id)
+        self._controller_combos: list[tuple[Controller, QComboBox]] = []
+        self.objects_changed = False
         layout = QVBoxLayout(self)
         uses = ', '.join(f'{level.name} (level {level.index})' for level in session._catalog.levels
                          if level.header.geometry_id == model_id)
@@ -98,7 +108,9 @@ class TrackImportDialog(QDialog):
         description = QLabel('Import a static replacement track. Automatic keeps small models in one segment and partitions larger meshes into spatial cells. '
             f'Y is up; 1 OBJ unit = {GAME_UNITS_PER_OBJ_UNIT:g} game units. Leave Blender import/export Scale at 1. '
             'MTL diffuse PNGs/colors become dedicated texture assets; '
-            'review their N64 conversion on Materials, or choose an existing ROM slot.', self)
+            'review their N64 conversion on Materials, or choose an existing ROM slot. '
+            'Textures exported by this editor (texture_N_frame_M) keep their original slot when the PNG is unchanged. '
+            'Vertex colours are imported; vertex alpha only shows after you turn on Vertex alpha for that batch in Materials.', self)
         description.setWordWrap(True)
         layout.addWidget(description)
         row = QHBoxLayout()
@@ -159,6 +171,9 @@ class TrackImportDialog(QDialog):
         geometry_layout.addWidget(self.cell_size)
         self.reverse = QCheckBox('Reverse face winding', self)
         self.double_sided = QCheckBox('Draw both sides', self)
+        self.double_sided.setToolTip('Draws every face from both sides (face flag 0x40). This affects rendering only: '
+            'collision stays one-sided, so racers only collide with the front of each face. '
+            'Model two-sided walls as two faces if both sides need collision.')
         for box in (self.reverse, self.double_sided):
             box.toggled.connect(self.invalidate)
             geometry_layout.addWidget(box)
@@ -169,6 +184,19 @@ class TrackImportDialog(QDialog):
         self.materials.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.materials.currentItemChanged.connect(self._material_selected)
         material_layout.addWidget(self.materials,1)
+        controller_page=QWidget(pages);controller_layout=QVBoxLayout(controller_page)
+        pages.addTab(controller_page,f'Controllers ({len(self.controllers)})')
+        self.controller_note=QLabel(controller_page);self.controller_note.setWordWrap(True)
+        controller_layout.addWidget(self.controller_note)
+        self.controller_tree=QTreeWidget(controller_page)
+        self.controller_tree.setObjectName('trackImportControllers')
+        self.controller_tree.setHeaderLabels(('Object','Levels','After import'))
+        self.controller_tree.setRootIsDecorated(False)
+        self.controller_tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.controller_tree.header().setStretchLastSection(True)
+        controller_layout.addWidget(self.controller_tree,1)
+        self._controller_message()
+        self._clear_controllers()
         art=QGroupBox('Selected material — PNG / MTL color',self)
         material_layout.addWidget(art)
         form=QGridLayout(art)
@@ -270,8 +298,67 @@ class TrackImportDialog(QDialog):
         self.compiled = None
         self.additions=()
         self.apply.setEnabled(False)
+        self._clear_controllers()
         if self.mesh is not None:
             self.message.setText('Settings changed. Build preview again before applying.')
+
+    def _controller_message(self) -> None:
+        if not self.controllers:
+            self.controller_note.setText('No animator or texture-scroll objects use this track model.')
+        else:
+            self.controller_note.setText(
+                'Animators and texture scrollers move the UVs of track faces chosen by batch or texture slot. '
+                'After an import those numbers point at different faces, so each object is kept, retargeted '
+                'onto faces with the texture it moved before, or removed. Build a preview to choose.')
+
+    def _clear_controllers(self) -> None:
+        self._controller_combos.clear()
+        self.controller_tree.clear()
+        for item in self.controllers:
+            row = QTreeWidgetItem([item.label, ', '.join(item.levels), 'Build preview first'])
+            self.controller_tree.addTopLevelItem(row)
+
+    def _texture_label(self, texture_id: int) -> str:
+        refs = self.session.material_references
+        return refs[texture_id].label if 0 <= texture_id < len(refs) else f'texture {texture_id}'
+
+    def chosen_textures(self) -> set[int]:
+        """Texture IDs the materials picked deliberately (by name, unchanged PNG or by hand)."""
+        result: set[int] = set()
+        for name, combo in self.slots.items():
+            data = combo.currentData()
+            if not isinstance(data, int):
+                continue
+            if data <= -2:
+                result.add(-2-data)
+            elif data >= 0 and name not in self._fallback:
+                result.add(self.current.textures[data].texture_id)
+        return result
+
+    def _show_controllers(self, model: LevelModel) -> str:
+        """Fill the Controllers tab for a built preview; returns report lines."""
+        self.controller_tree.clear()
+        self._controller_combos.clear()
+        chosen = self.chosen_textures()
+        lines = []
+        for item in self.controllers:
+            row = QTreeWidgetItem([item.label, ', '.join(item.levels), ''])
+            self.controller_tree.addTopLevelItem(row)
+            combo = QComboBox(self.controller_tree)
+            combo.setAccessibleName(f'After import: {item.label}')
+            default = default_choice(item, model, chosen)
+            for text, choice in controller_options(item, model, self._texture_label):
+                combo.addItem(text, choice)
+            match = next((i for i in range(combo.count())
+                          if combo.itemData(i).action == default.action and combo.itemData(i).value == default.value), 0)
+            combo.setCurrentIndex(match)
+            combo.setToolTip(default.reason)
+            self.controller_tree.setItemWidget(row, 2, combo)
+            self._controller_combos.append((item, combo))
+            lines.append(f'{item.label}: {combo.currentText()}. {default.reason}')
+        if lines:
+            return '\nTrack controllers (change on the Controllers tab):\n' + '\n'.join(lines) + '\n'
+        return ''
 
     def _choose(self) -> None:
         chosen, _ = QFileDialog.getOpenFileName(self, 'Import track OBJ', self.path.text() or str(Path.cwd()), 'Wavefront OBJ (*.obj)')
@@ -294,6 +381,8 @@ class TrackImportDialog(QDialog):
                 raise ValueError('The import editor supports at most 255 named materials')
             sidecars,self.sidecar_warnings=read_obj_materials(path)
             defaults = default_materials(mesh, self.current)
+            matched = matched_materials(mesh, self.current)
+            self._fallback = {name for name in mesh.materials if name not in matched}
             pixel_count=0
             for name in mesh.materials:
                 item = QTreeWidgetItem([name, ''])
@@ -317,8 +406,25 @@ class TrackImportDialog(QDialog):
                         p=np.full((1,1,4),255,np.uint8)
                         material=replace(material,problems=material.problems+(str(error),))
                 self.image_specs[name]=MaterialImage(material,p,default_options(p,material),0)
-                if name in sidecars:combo.setCurrentIndex(combo.findData(-1))
+                reused = self._reused_texture(material,p) if name in sidecars else None
+                carried_surface = None
+                if reused is not None:
+                    # An unchanged exported texture keeps its slot (or the ROM asset).
+                    slot = next((i for i,t in enumerate(self.current.textures) if t.texture_id==reused),None)
+                    if slot is None:
+                        combo.addItem(f'Existing texture {reused}: {self._texture_label(reused)}',-2-reused)
+                        combo.setCurrentIndex(combo.count()-1)
+                    else:
+                        combo.setCurrentIndex(combo.findData(slot))
+                    self._fallback.discard(name)
+                elif name in sidecars and not (name in matched and (material.image is None or material.problems)):
+                    combo.setCurrentIndex(combo.findData(-1))
+                    named = exported_texture(material)
+                    if named is not None:
+                        # Edited export: new artwork, but keep the original slot's driving surface.
+                        carried_surface = next((t.surface_type for t in self.current.textures if t.texture_id==named[0]),None)
                 combo.currentIndexChanged.connect(self.invalidate)
+                combo.currentIndexChanged.connect(lambda _,key=name:self._fallback.discard(key))
                 combo.currentIndexChanged.connect(lambda _,row=item:self.materials.setCurrentItem(row))
                 combo.currentIndexChanged.connect(self._material_selected)
                 self.materials.setItemWidget(item, 1, combo)
@@ -326,19 +432,33 @@ class TrackImportDialog(QDialog):
                 surface=QComboBox(self.materials)
                 surface.setMinimumContentsLength(5)
                 surface.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                surface.addItem('Default / road' if combo.currentData()==-1 else 'From slot',None)
+                surface.addItem('Default / road' if combo.currentData()<0 else 'From slot',None)
                 for i,label in enumerate(SURFACES):surface.addItem(label,i)
+                if carried_surface is not None and surface.findData(carried_surface)>=0:
+                    surface.setCurrentIndex(surface.findData(carried_surface))
                 surface.currentIndexChanged.connect(self.invalidate)
                 surface.currentIndexChanged.connect(lambda _,row=item:self.materials.setCurrentItem(row))
                 self.materials.setItemWidget(item,2,surface)
                 self.surfaces[name]=surface
             self.mesh = mesh
+            self.vertex_alpha = any(c[3] < 1 for c in mesh.colors)
             self.materials.setCurrentItem(self.materials.topLevelItem(0))
             if sidecars:self.pages.setCurrentIndex(1)
             self.build.setEnabled(True)
             self.build_preview()
         except (ValueError, OSError) as error:
             self._failure(error)
+
+    def _reused_texture(self, material: ObjMaterial, pixels: np.ndarray) -> int | None:
+        """Texture ID when an exported texture_N_frame_M PNG is unchanged."""
+        named = exported_texture(material)
+        if named is None or not 0 <= named[0] < len(self.session.material_references):
+            return None
+        try:
+            texture = self.session.image_texture(AssetType.TEXTURES_3D, named[0])
+        except (ValueError, OSError):
+            return None
+        return named[0] if shows_texture(material, pixels, texture, named[1]) else None
 
     def _failure(self, error: Exception) -> None:
         self.compiled = None
@@ -354,8 +474,14 @@ class TrackImportDialog(QDialog):
             return
         options = ImportOptions(self.scale.value(), tuple(s.value() for s in self.offset),
                                 self.reverse.isChecked(), self.double_sided.isChecked())
-        images={name:replace(spec,surface=self.surfaces[name].currentData() if self.surfaces[name].currentData() is not None else 0)
-            for name,spec in self.image_specs.items() if self.slots[name].currentData()==-1}
+        images={}
+        for name,spec in self.image_specs.items():
+            data=self.slots[name].currentData()
+            surface=self.surfaces[name].currentData()
+            if data==-1:
+                images[name]=replace(spec,surface=surface if surface is not None else 0)
+            elif data<=-2:  # Existing texture reused unchanged, in a new slot.
+                images[name]=replace(spec,surface=surface if surface is not None else 0,texture_id=-2-data)
         self.worker=TrackCompileWorker(self.mesh,self.session.original_asset(AssetType.LEVEL_MODELS,self.model_id),
             self.current.raw_data,self.session.material_references,{name:c.currentData() for name,c in self.slots.items()},
             {name:c.currentData() for name,c in self.surfaces.items() if c.currentData() is not None},options,
@@ -387,6 +513,9 @@ class TrackImportDialog(QDialog):
             memory=sum(len(raw)+96 for raw in additions)
             artwork=f'\nDedicated artwork: {len(additions)} new asset(s), {sum(map(len,additions)):,} ROM bytes + table growth; {memory:,} B texture allocations if all new assets load.\n'
             artwork+='Dedicated artwork uses additional ROM and runtime memory. The 700-entry texture cache and scene heap are shared with objects and effects.\n'
+            if getattr(self,'vertex_alpha',False):
+                artwork+='The OBJ has vertex alpha below 1. It only shows in-game after you turn on Vertex alpha for those batches in Materials.\n'
+            artwork+=self._show_controllers(model)
             self.report.setPlainText(result.to_text()+artwork+'\n'.join(self.sidecar_warnings)+'\n\n'+report.to_text())
             self.message.setText('Preview ready. RMB + WASD to inspect, F to fit. Apply stores one undo step.')
             self.compiled = result
@@ -399,7 +528,10 @@ class TrackImportDialog(QDialog):
         if self.compiled is None:
             return
         try:
-            self.session.import_track(self.model_id, self.compiled.raw,textures=self.additions)
+            entries,remove = controller_edits(((item,combo.currentData()) for item,combo in self._controller_combos),
+                lambda key:self.session.object(key).raw_data or b'')
+            self.session.import_track(self.model_id, self.compiled.raw,textures=self.additions,entries=entries,remove=remove)
+            self.objects_changed = bool(entries or remove)
             self.accept()
         except (ValueError, OSError) as error:
             self._failure(error)
@@ -412,7 +544,7 @@ class TrackImportDialog(QDialog):
         name=self._selected_name()
         if name not in self.image_specs:return
         spec=self.image_specs[name];opt=spec.options
-        self.surfaces[name].setItemText(0,'Default / road' if self.slots[name].currentData()==-1 else 'From slot')
+        self.surfaces[name].setItemText(0,'Default / road' if self.slots[name].currentData()<0 else 'From slot')
         self._material_loading=True
         for widget,value in ((self.art_width,opt.width),(self.art_height,opt.height),(self.art_format,int(opt.format))):
             widget.setCurrentIndex(widget.findData(value))
@@ -446,7 +578,9 @@ class TrackImportDialog(QDialog):
             if spec.material.problems:raise ValueError('; '.join(spec.material.problems))
             raw=build_texture(spec.pixels,spec.options,diffuse=spec.material.diffuse,opacity=spec.material.opacity)
             show(self.converted_image,Texture.from_bytes(raw).frames[0].pixels)
-            status='New dedicated asset' if self.slots[name].currentData()==-1 else 'Existing ROM slot selected; PNG options are not applied'
+            data=self.slots[name].currentData()
+            status=('New dedicated asset' if data==-1 else 'Existing texture reused unchanged; PNG options are not applied'
+                    if data<=-2 else 'Existing ROM slot selected; PNG options are not applied')
             self.art_details.setText(f'{status}. {len(raw):,} ROM bytes; {len(raw)+96:,} B texture allocation. Kd/opacity baked into PNG; nearest-neighbor resize.')
         except ValueError as error:self.art_details.setText(str(error))
 

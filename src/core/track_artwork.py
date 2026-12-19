@@ -20,7 +20,7 @@ from src.core.image_assets import encode_pixels
 from src.core.level_model import LevelModel, TextureInfo
 from src.core.materials import SURFACES, TextureReference
 from src.core.textures import Texture, TextureFormat, TextureHeader, Pixels
-from src.core.track_import import ImportError
+from src.core.track_import import ImportError, texture_name
 
 MAX_CUSTOM_TEXTURES = 128  # Editor project bound, not a game-wide texture limit.
 MAX_SIDECAR_BYTES = 1024 * 1024
@@ -270,6 +270,28 @@ class MaterialImage:
     pixels: Pixels
     options: TextureOptions
     surface: int
+    # Reuse this existing texture (ROM or dedicated) instead of building one.
+    texture_id: int | None = None
+
+
+def exported_texture(material: ObjMaterial) -> tuple[int, int] | None:
+    """Texture ID and frame named by the material or its PNG (texture_N_frame_M)."""
+    named = texture_name(material.name)
+    if named is None and material.image is not None:
+        named = texture_name(material.image.stem)
+    return named
+
+
+def shows_texture(material: ObjMaterial, pixels: Pixels, texture: Texture, frame: int) -> bool:
+    """True when the material is that texture frame unchanged (PNG pixels, Kd 1, d 1).
+
+    Re-imported exports then keep the original asset instead of a lossy copy.
+    """
+    if (material.problems or material.image is None or tuple(material.diffuse) != (1., 1., 1.)
+            or material.opacity != 1 or not 0 <= frame < len(texture.frames)):
+        return False
+    expected = texture.frames[frame].pixels
+    return pixels.shape == expected.shape and bool(np.array_equal(pixels, expected))
 
 
 def stage_artwork(appearance: bytes, refs: tuple[TextureReference,...], materials: Mapping[str,int],
@@ -279,6 +301,11 @@ def stage_artwork(appearance: bytes, refs: tuple[TextureReference,...], material
     lookup = {raw:index for index,raw in existing.items()}
     assignments: dict[str,tuple[int,int]] = {}
     for name,image in images.items():
+        if image.texture_id is not None:
+            if type(image.texture_id) is not int or not 0 <= image.texture_id < len(refs):
+                raise ImportError(f'{name}: reused texture is outside the texture table')
+            assignments[name] = image.texture_id,image.surface
+            continue
         if image.material.problems:
             raise ImportError(name+': '+'; '.join(image.material.problems))
         raw = build_texture(image.pixels,image.options,diffuse=image.material.diffuse,opacity=image.material.opacity)

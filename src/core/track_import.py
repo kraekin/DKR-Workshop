@@ -8,7 +8,7 @@ segment needs no BSP, and its visibility row contains just the self bit.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -28,6 +28,11 @@ from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED
 MAX_OBJ_BYTES = 4*1024*1024
 MAX_OBJ_VERTICES = 20000
 MAX_FACES = 499  # collision.h:500 slots, including the segment marker.
+# Bump when compiler output changes. Projects record the version that made each
+# imported baseline; older baselines that are no longer canonical are then
+# checked structurally instead of byte-for-byte (see track_segments).
+# 2: whole-repeat UV wrapping, relaxed collision topology, dropped degenerate faces.
+COMPILER_VERSION = 2
 
 
 class ImportError(ValueError):
@@ -52,6 +57,7 @@ class ObjMesh:
     colors: tuple[tuple[float, float, float, float], ...]
     uvs: tuple[tuple[float, float], ...]
     faces: tuple[ObjFace, ...]
+    skipped_faces: int = 0  # Zero-area polygons dropped while parsing.
 
     @property
     def materials(self) -> tuple[str, ...]:
@@ -78,13 +84,19 @@ class CompiledTrack:
     boundary_edges: int
     runtime_bytes: int
     packed_bytes: int
+    # Non-blocking compiler findings (dropped faces, unlinked edges, ...).
+    notes: tuple[str, ...] = field(default=(), kw_only=True)
+
+    def notes_text(self) -> str:
+        return ''.join(f'\nNote: {note}' for note in self.notes)
 
     def to_text(self) -> str:
         return (f'{self.faces} triangles · {self.vertices} stored vertices · {self.batches} batches\n'
                 f'{self.shared_edges} shared collision edges · {self.boundary_edges} boundary edges\n'
                 f'One visible segment; BSP is empty. Collision candidates: {self.faces+1}/500.\n'
                 f'Track heap: {self.runtime_bytes:,}/{TRACK_HEAP:,} B · compressed: {self.packed_bytes:,} B\n'
-                'Existing objects, checkpoints, minimap artwork and level settings are retained.')
+                'Existing objects, checkpoints, minimap artwork and level settings are retained.'
+                + self.notes_text())
 
 
 def _numbers(values: Sequence[str], line: int) -> tuple[float, ...]:
@@ -105,6 +117,7 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
     uvs: list[tuple[float, float]] = []
     normals = 0
     faces: list[ObjFace] = []
+    skipped = 0
     material = '(default)'
 
     def index(value: str, count: int, line: int) -> int:
@@ -170,8 +183,13 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
             extent = float(np.max(np.ptp(points,axis=0)))
             normal = np.cross(points,np.roll(points,-1,axis=0)).sum(axis=0)
             magnitude = float(np.linalg.norm(normal))
-            if not math.isfinite(magnitude) or magnitude <= max(extent*extent,1)*1e-12:
+            if not math.isfinite(magnitude):
                 raise ImportError(f'Line {line}: degenerate face')
+            if magnitude <= max(extent*extent,1)*1e-12:
+                # Zero-area faces draw nothing and have no collision plane. Stock
+                # tracks contain some; drop them instead of refusing the mesh.
+                skipped += 1
+                continue
             if len(corners)>3:
                 n = normal/magnitude
                 if np.max(np.abs((points-points[0])@n)) > max(extent,1)*1e-6:
@@ -189,8 +207,8 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
         elif kind not in ('o','g','s','mtllib'):
             raise ImportError(f'Line {line}: unsupported OBJ statement {kind!r}')
     if not faces:
-        raise ImportError('OBJ has no triangle faces')
-    return ObjMesh(tuple(vertices),tuple(colors),tuple(uvs),tuple(faces))
+        raise ImportError('OBJ has no triangle faces' + (f' ({skipped} zero-area face(s) dropped)' if skipped else ''))
+    return ObjMesh(tuple(vertices),tuple(colors),tuple(uvs),tuple(faces),skipped)
 
 
 def read_obj(path: Path, *, max_faces: int = MAX_FACES) -> ObjMesh:
@@ -206,47 +224,154 @@ def read_obj(path: Path, *, max_faces: int = MAX_FACES) -> ObjMesh:
         raise ImportError('OBJ must be UTF-8 text') from error
 
 
-def default_materials(mesh: ObjMesh, model: LevelModel) -> dict[str,int]:
+TEXTURE_NAME = re.compile(r'texture_(\d+)_frame_(\d+)')
+
+
+def texture_name(name: str) -> tuple[int, int] | None:
+    """Texture ID and frame from the exporter's texture_N_frame_M names."""
+    match = TEXTURE_NAME.fullmatch(name)
+    return (int(match[1]), int(match[2])) if match else None
+
+
+def matched_materials(mesh: ObjMesh, model: LevelModel) -> dict[str,int]:
+    """Materials whose names name an existing slot (slot_N, texture_N_frame_M)."""
     result: dict[str,int] = {}
     for name in mesh.materials:
         slot = re.fullmatch(r'(?:texture_)?slot_(\d+)',name)
-        texture = re.fullmatch(r'texture_(\d+)_frame_\d+',name)
-        value = int(slot[1]) if slot and int(slot[1]) < len(model.textures) else 0
-        if texture:
-            value = next((i for i,t in enumerate(model.textures) if t.texture_id == int(texture[1])),0)
-        result[name] = value
+        texture = texture_name(name)
+        if slot and int(slot[1]) < len(model.textures):
+            result[name] = int(slot[1])
+        elif texture:
+            found = next((i for i,t in enumerate(model.textures) if t.texture_id == texture[0]),None)
+            if found is not None:
+                result[name] = found
     return result
 
 
-def collision_facets(points: np.ndarray) -> tuple[np.ndarray,int,int]:
-    """Generate a manifold face-neighbor graph using welded integer XYZ edges."""
+def default_materials(mesh: ObjMesh, model: LevelModel) -> dict[str,int]:
+    """Matched slots, with slot 0 for any material that names no slot."""
+    matched = matched_materials(mesh, model)
+    return {name: matched.get(name, 0) for name in mesh.materials}
+
+
+@dataclass(frozen=True)
+class CollisionTopology:
+    facets: np.ndarray
+    shared: int      # Edges linked to exactly one neighbour.
+    boundary: int    # Open edges (one face).
+    unlinked: int    # Shared edges left without a neighbour (see collision_topology).
+    duplicates: int  # Faces repeating another face's three corners.
+
+    def notes(self) -> tuple[str, ...]:
+        result = []
+        if self.duplicates:
+            result.append(f'{self.duplicates} face(s) repeat another face’s corners (for example a two-sided wall); '
+                          'they keep their own collision but are not linked to each other.')
+        if self.unlinked:
+            result.append(f'{self.unlinked} edge(s) are shared by more than two faces, by duplicate faces, by faces '
+                          'with opposite winding or by faces folded flat against each other. Those edges collide as '
+                          'open edges. Check face orientation if a wall or road edge feels wrong in-game.')
+        return tuple(result)
+
+
+def collision_topology(points: np.ndarray) -> CollisionTopology:
+    """Face-neighbour graph from welded integer XYZ edges.
+
+    The game needs at most one neighbour per edge (tracks.c:3135 onwards builds
+    an edge plane from the two face normals). An edge is linked only when exactly
+    two different faces share it with opposite directions. Edges shared by three
+    or more faces, by a face and its duplicate, by two faces with the same
+    direction (inconsistent winding) or by two faces folded flat against each
+    other (back-to-back) link each face to itself, as open edges do; linking
+    them would give degenerate or arbitrary edge planes.
+    """
     count = len(points)
     facets = np.repeat(np.arange(count,dtype=np.uint16)[:,None],4,axis=1)
     edges: dict[tuple, list[tuple[int,int,tuple,tuple]]] = {}
-    triangles: set[tuple] = set()
+    keys: list[tuple] = []
+    seen: set[tuple] = set()
+    duplicates = 0
     for face, tri in enumerate(points):
         vertices = [tuple(map(int,p)) for p in tri]
+        if len(set(vertices)) != 3:
+            raise ImportError('Collapsed triangle after coordinate quantization')
         key = tuple(sorted(vertices))
-        if len(set(vertices)) != 3 or key in triangles:
-            raise ImportError('Duplicate or collapsed triangles after coordinate quantization')
-        triangles.add(key)
+        duplicates += key in seen
+        seen.add(key)
+        keys.append(key)
         for i,a in enumerate(vertices):
             b = vertices[(i+1)%3]
             edges.setdefault(tuple(sorted((a,b))),[]).append((face,i,a,b))
-    shared = boundary = 0
+    boundary = unlinked = 0
+    pairs = []
     for rows in edges.values():
-        if len(rows)>2:
-            raise ImportError('Nonmanifold collision edge: more than two faces share an edge')
         if len(rows)==1:
             boundary += 1
             continue
-        a,b = rows
-        if a[2] != b[3] or a[3] != b[2]:
-            raise ImportError('Inconsistent face winding at a shared edge')
+        if len(rows)==2:
+            a,b = rows
+            if a[2] == b[3] and a[3] == b[2] and keys[a[0]] != keys[b[0]]:
+                pairs.append((a,b))
+                continue
+        unlinked += 1
+    if pairs:
+        # The runtime builds one edge plane per linked pair from the
+        # lower-numbered face's edge and the sum of both face normals
+        # (track_rebuild.runtime_track, tracks.c). Faces folded flat give
+        # no plane, so they stay unlinked.
+        base = collision_base_planes(points)
+        first = np.asarray([p[0][2] for p in pairs],np.float32)
+        second = np.asarray([p[0][3] for p in pairs],np.float32)
+        normal = base[[p[0][0] for p in pairs],:3]+base[[p[1][0] for p in pairs],:3]
+        third = normal*np.float32(10)+first
+        planes = collision_base_planes(np.stack((first,second,third),axis=1))
+        usable = np.linalg.norm(planes[:,:3],axis=1) >= .5
+    shared = 0
+    for (a,b),ok in zip(pairs,usable if pairs else ()):
+        if not ok:
+            unlinked += 1
+            continue
         facets[a[0],a[1]+1] = b[0]
         facets[b[0],b[1]+1] = a[0]
         shared += 1
-    return facets,shared,boundary
+    return CollisionTopology(facets,shared,boundary,unlinked,duplicates)
+
+
+def collision_facets(points: np.ndarray) -> tuple[np.ndarray,int,int]:
+    """Facet rows, linked edges and open edges (unlinked shared edges count as open)."""
+    topology = collision_topology(points)
+    return topology.facets,topology.shared,topology.boundary+topology.unlinked
+
+
+def collapsed_faces(points: np.ndarray) -> np.ndarray:
+    """Mask of triangles with no area after signed16 rounding."""
+    if not len(points):
+        return np.zeros(0,bool)
+    return np.linalg.norm(collision_base_planes(points)[:,:3],axis=1) < .5
+
+
+def wrap_uvs(texels: Sequence[tuple[float,float]], width: int, height: int,
+             clamp_u: bool, clamp_v: bool) -> list[int]:
+    """s10.5 UVs for one triangle, minus whole texture repeats on wrapping axes.
+
+    Corners are texel coordinates (u*width, (1-v)*height). Wrapping textures
+    repeat every width/height texels, so subtracting whole repeats keeps the
+    image but lets ordinary tiling (u 0→100) fit signed s10.5 storage.
+    A triangle that already fits is stored unchanged; otherwise it moves to
+    start in the first repeat or, for very wide spans, to centre on zero.
+    Clamped axes keep absolute values.
+    """
+    def axis(values: list[int], period: int, clamp: bool) -> list[int]:
+        if clamp or period <= 0 or (min(values) >= -32768 and max(values) <= 32767):
+            return values
+        low,high = min(values),max(values)
+        for k in (low//period, round((low+high)/2/period)):
+            if low-k*period >= -32768 and high-k*period <= 32767:
+                return [v-k*period for v in values]
+        return values  # Too wide for any shift; the caller refuses it.
+    us = axis([int(round(u*32)) for u,_ in texels], width*32, clamp_u)
+    vs = axis([int(round(v*32)) for _,v in texels], height*32, clamp_v)
+    return [value for pair in zip(us,vs) for value in pair]
 
 
 def _assemble(template: bytes, textures: tuple[TextureInfo,...], vertices: Sequence[tuple[int,...]],
@@ -310,6 +435,7 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     if not np.isfinite(positions).all() or np.any(positions < -32768) or np.any(positions > 32767):
         raise ImportError('Transformed OBJ coordinates exceed signed16 storage')
     records: list[tuple[int,int,tuple[int,...],tuple[int,...]]] = []
+    collapsed = 0
     for face in mesh.faces:
         slot = materials.get(face.material)
         if type(slot) is not int or not 0 <= slot < len(model.textures):
@@ -320,12 +446,15 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
         h = refs[info.texture_id].header
         corners = tuple(reversed(face.corners)) if options.reverse_winding else face.corners
         face_points = positions[[c.vertex for c in corners]]
+        if collapsed_faces(face_points[None])[0]:
+            collapsed += 1  # Smaller than one game unit after rounding.
+            continue
         face_normal = np.cross(face_points[1]-face_points[0],face_points[2]-face_points[0])
         axes = [i for i in range(3) if i != int(np.argmax(np.abs(face_normal)))]
         uv_lower = face_points[:,axes].min(axis=0)
         uv_extent = np.maximum(np.ptp(face_points[:,axes],axis=0),1)
         verts: list[tuple[int,...]] = []
-        uv: list[int] = []
+        texels: list[tuple[float,float]] = []
         for c in corners:
             color = tuple(int(round(v*255)) for v in mesh.colors[c.vertex])
             if color[:2] == (1,1):
@@ -333,10 +462,15 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
             point = tuple(map(int,positions[c.vertex]))
             verts.append((*point,*color))
             pair = mesh.uvs[c.uv] if c.uv is not None else tuple((np.asarray(point)[axes]-uv_lower)/uv_extent)
-            uv.extend((int(round(pair[0]*h.width*32)),int(round((1-pair[1])*h.height*32))))
+            texels.append((pair[0]*h.width,(1-pair[1])*h.height))
+        uv = wrap_uvs(texels,h.width,h.height,h.clamp_u,h.clamp_v)
         if any(v < -32768 or v > 32767 for v in uv):
-            raise ImportError('UVs exceed signed s10.5 storage; reduce UV tiling before import')
+            raise ImportError('UVs exceed signed s10.5 storage. Whole texture repeats are already removed for '
+                              'wrapping textures, so one triangle spans too many repeats (or uses a clamped '
+                              'texture far outside 0..1). Split large faces or reduce UV tiling.')
         records.append((int(refs[info.texture_id].translucent),slot,tuple(verts),tuple(uv)))
+    if not records:
+        raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     records.sort(key=lambda r:(r[0],r[1]))
     vertices: list[tuple[int,...]] = []
     triangles: list[tuple[int,...]] = []
@@ -362,10 +496,11 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
             indices.append(batch_vertices[v])
         triangles.append((0x40 if options.double_sided else 0,*indices,*uv))
     points = np.asarray([tuple(v[:3] for v in r[2]) for r in records],np.int32)
-    normals = collision_base_planes(points)
-    if np.any(np.linalg.norm(normals[:,:3],axis=1) < .5):
-        raise ImportError('Triangle collapses after signed16 coordinate quantization')
-    facets,shared,boundary = collision_facets(points)
+    topology = collision_topology(points)
+    facets,shared,boundary = topology.facets,topology.shared,topology.boundary+topology.unlinked
+    notes = topology.notes()
+    if collapsed or mesh.skipped_faces:
+        notes = (f'{collapsed+mesh.skipped_faces} zero-area face(s) were dropped; they draw nothing and have no collision.',)+notes
     bounds = _bounds(model,points)
     if opaque > 255:
         raise ImportError('Imported opaque batches exceed the game’s 255-batch field')
@@ -378,7 +513,7 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     packed = compress_asset(raw)
     if not _staging:
         verify_geometry_stream(raw,packed)
-    return CompiledTrack(raw,len(triangles),len(vertices),len(batches),shared,boundary,runtime.byte_size,len(packed))
+    return CompiledTrack(raw,len(triangles),len(vertices),len(batches),shared,boundary,runtime.byte_size,len(packed),notes=notes)
 
 
 def validate_import_runtime(model: LevelModel) -> RuntimeTrack:

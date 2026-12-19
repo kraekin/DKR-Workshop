@@ -15,25 +15,71 @@ import struct
 
 import numpy as np
 
-from src.core.geometry import TRACK_HEAP, collision_base_planes, verify_geometry_stream
+from src.core.geometry import TRACK_HEAP, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
 from src.core.materials import SURFACES, TextureReference
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
 from src.core.track_import import (CompiledTrack, ImportError, ImportOptions, ObjCorner,
-    ObjFace, ObjMesh, _bounds, collision_facets, compile_obj, validate_compiled_track,
-    validate_import_runtime)
+    ObjFace, ObjMesh, _bounds, collapsed_faces, collision_facets, collision_topology, compile_obj,
+    validate_compiled_track, validate_import_runtime)
 
 MAX_INPUT_FACES = 6000
 MAX_OUTPUT_FACES = 6000
 MAX_SEGMENTS = 127  # objectsVisible[128] also writes index numberOfSegments.
-MAX_CELL_FACES = 120
+# A query within the local envelope sees at most a 2x2 block of cells, so it
+# needs at most 4 segments + the block's faces entries; the game truncates at
+# 500 (collision.h). Any 2x2 block may hold 495 faces; cells alone likewise.
+MAX_QUERY_FACES = 495
+MAX_CELL_FACES = MAX_QUERY_FACES
 CELL_SIZES = (4096,3072,2048,1536,1280,1024,768,512)
 # For a raw query span <= cell_size-56: +20 each side, +5 boxes, +1 box
 # margin => < one cell width. At most2 columns ×2 rows, <=4*(120+1)=484
 # candidates, below500. A point's +4 floor margin hits at most4 cells (<8).
 QUERY_MARGIN = 56
+
+# Display-list budget. render_level_segment (tracks.c:1882) emits an env colour,
+# material_set's texture/mode commands, one vertex DMA and one polygon command
+# per drawn batch; 8 commands is the editor's worst case per batch.
+DRAW_COMMANDS_PER_BATCH = 8
+# gNumF3dCmdsPerPlayer (thread3_main.c:85): whole-frame pools for 1-4 players.
+# The game never checks for overflow.
+FRAME_COMMANDS = (4500, 7000, 11000, 11000)
+# Busiest stock view: model 9 draws 403 batches from one segment's visibility row.
+STOCK_MAX_VISIBLE_BATCHES = 403
+# Largest stock runtime track allocation (model 1, runtime_track().byte_size).
+STOCK_MAX_TRACK_HEAP = 313_376
+
+
+def drawn_batches(model: LevelModel) -> int:
+    """Batches the renderer can draw: every non-hidden batch (helpers are hidden)."""
+    return sum(1 for s in model.segments for b in s.batches if not b.flags & 0x100)
+
+
+def track_budget_issues(model: LevelModel, runtime_bytes: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Errors and warnings for imported tracks, whose segments are all mutually visible.
+
+    Every segment in the camera's view is drawn, so the worst case is all of them.
+    """
+    batches = drawn_batches(model)
+    commands = batches*DRAW_COMMANDS_PER_BATCH
+    errors: list[str] = []
+    warnings: list[str] = []
+    if commands > FRAME_COMMANDS[0]:
+        errors.append(f'Up to {batches:,} draw batches (≈{commands:,} display-list commands) can be visible at once, '
+                      f'more than the whole one-player frame budget of {FRAME_COMMANDS[0]:,}. The game does not check '
+                      'this and would overwrite memory. Use fewer materials, larger faces or a smaller mesh.')
+    elif batches > STOCK_MAX_VISIBLE_BATCHES:
+        warnings.append(f'Up to {batches:,} draw batches (≈{commands:,} commands) can be visible at once; the busiest '
+                        f'stock course draws at most {STOCK_MAX_VISIBLE_BATCHES}. Objects and HUD share the '
+                        f'{FRAME_COMMANDS[0]:,}-command one-player frame, and 2-4 player splits share '
+                        f'{FRAME_COMMANDS[1]:,}/{FRAME_COMMANDS[3]:,} commands between all views. Test multiplayer.')
+    if runtime_bytes > STOCK_MAX_TRACK_HEAP:
+        warnings.append(f'The track needs {runtime_bytes:,} B of main memory, {runtime_bytes-STOCK_MAX_TRACK_HEAP:,} B '
+                        f'more than the largest stock track ({STOCK_MAX_TRACK_HEAP:,} B). Objects, textures and '
+                        'effects share that memory; test busy areas and multiplayer.')
+    return tuple(errors), tuple(warnings)
 
 
 @dataclass(frozen=True)
@@ -43,8 +89,10 @@ class SegmentedTrack(CompiledTrack):
     cell_size: int
     seam_edges: int
     rendered_faces: int
+    drawn_batches: int = 0
 
     def to_text(self) -> str:
+        commands = self.drawn_batches*DRAW_COMMANDS_PER_BATCH
         return (f'{self.input_faces:,} input → {self.rendered_faces:,} rendered + {self.faces-self.rendered_faces:,} collision-helper triangles · '
                 f'{self.vertices:,} stored vertices · {self.batches} batches\n'
                 f'{self.segment_count} spatial segments · {self.cell_size} unit cells · {self.seam_edges} seam edges\n'
@@ -52,9 +100,13 @@ class SegmentedTrack(CompiledTrack):
                 f'Within that envelope: ≤4 segments / ≤484 of 500 candidates. Floor point overlap ≤4 of 7 usable slots.\n'
                 'Longer camera/movement sweeps can reach the game’s 10-segment/500-candidate truncation; test your course.\n'
                 'BSP order is rebuilt; all segments remain potentially visible, then game frustum culling applies.\n'
-                f'Worst-case static track commands: ≤{self.batches*8:,} of the one-player 4,500-command frame pool (objects/HUD need the remainder).\n'
-                f'Track heap: {self.runtime_bytes:,}/{TRACK_HEAP:,} B · compressed: {self.packed_bytes:,} B\n'
-                'Objects, checkpoint/AI paths and minimap artwork retain their current placements.')
+                f'Worst-case drawn batches: {self.drawn_batches:,} (≈{commands:,} of the one-player {FRAME_COMMANDS[0]:,}-command '
+                f'frame; objects/HUD need the remainder; busiest stock view {STOCK_MAX_VISIBLE_BATCHES}).\n'
+                f'Track heap: {self.runtime_bytes:,}/{TRACK_HEAP:,} B (largest stock track {STOCK_MAX_TRACK_HEAP:,} B; '
+                'the rest of the main pool holds objects and textures) · '
+                f'compressed: {self.packed_bytes:,} B\n'
+                'Objects, checkpoint/AI paths and minimap artwork retain their current placements.'
+                + self.notes_text())
 
 
 @dataclass(frozen=True)
@@ -80,7 +132,7 @@ class _Segment:
     facets: np.ndarray
 
 
-def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,int]) -> list[_Face]:
+def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,int]) -> tuple[list[_Face],tuple[str,...]]:
     if not 1 <= len(mesh.faces) <= MAX_INPUT_FACES:
         raise ImportError(f'Segmented import needs 1..{MAX_INPUT_FACES:,} input triangles')
     if (not math.isfinite(options.scale) or options.scale<=0 or len(options.offset)!=3
@@ -90,9 +142,13 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
     if not np.isfinite(positions).all() or np.any(positions < -32768) or np.any(positions > 32767):
         raise ImportError('Transformed OBJ coordinates exceed signed16 storage')
     faces: list[_Face] = []
+    collapsed = 0
     for face in mesh.faces:
         corners = tuple(reversed(face.corners)) if options.reverse_winding else face.corners
         points = positions[[c.vertex for c in corners]]
+        if collapsed_faces(points[None])[0]:
+            collapsed += 1  # Smaller than one game unit after rounding.
+            continue
         normal = np.cross(points[1]-points[0],points[2]-points[0])
         axes = [i for i in range(3) if i!=int(np.argmax(np.abs(normal)))]
         lower,extent = points[:,axes].min(axis=0),np.maximum(np.ptp(points[:,axes],axis=0),1)
@@ -102,11 +158,13 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
         if type(slot) is not int:
             raise ImportError(f'Choose a texture slot for {face.material!r}')
         faces.append(_Face(data,slot))
+    if not faces:
+        raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     points = np.asarray([[c.position for c in f.corners] for f in faces],np.int32)
-    if np.any(np.linalg.norm(collision_base_planes(points)[:,:3],axis=1)<.5):
-        raise ImportError('An input triangle collapses after coordinate quantization')
-    collision_facets(points)
-    return faces
+    notes = collision_topology(points).notes()
+    if collapsed or mesh.skipped_faces:
+        notes = (f'{collapsed+mesh.skipped_faces} zero-area face(s) were dropped; they draw nothing and have no collision.',)+notes
+    return faces,notes
 
 
 def _appearance(template: bytes, appearance: bytes, refs: Sequence[TextureReference],
@@ -190,7 +248,9 @@ def _triangulate(poly: list[_Corner], normal: np.ndarray) -> list[tuple[_Corner,
             result.append((a,b,c));poly=remaining
             break
         else:
-            raise ImportError('A clipped polygon collapsed or folded after signed16 rounding')
+            # Folded after rounding: the rest is thinner than one game unit.
+            # The caller reports it as a dropped sliver.
+            return result
     if len(poly)==3:
         p = np.array([c.position for c in poly],np.float64)
         if float(np.cross(p[1]-p[0],p[2]-p[0])@normal)>1e-6:
@@ -198,10 +258,17 @@ def _triangulate(poly: list[_Corner], normal: np.ndarray) -> list[tuple[_Corner,
     return result
 
 
-def _partition(faces: Sequence[_Face], size: int) -> tuple[dict[tuple[int,int],list[_Face]],tuple[int,int]]:
+def _partition(faces: Sequence[_Face], size: int) -> tuple[dict[tuple[int,int],list[_Face]],tuple[int,int],tuple[int,...]]:
+    """Clip faces into cells. Also returns the extents of dropped slivers.
+
+    A sliver is a clipped piece with three or more distinct corners whose area
+    rounds away (thinner than one game unit), so fewer than corners-2 triangles
+    survive triangulation.
+    """
     origin = _origin(faces,size)
     cells: dict[tuple[int,int],list[_Face]] = {}
     cache: dict[tuple,tuple[int,int,int]] = {}
+    slivers: list[int] = []
     total = 0
     for face in faces:
         p = np.array([c.position for c in face.corners],np.int32)
@@ -220,16 +287,31 @@ def _partition(faces: Sequence[_Face], size: int) -> tuple[dict[tuple[int,int],l
                 if len(poly)<3:
                     continue
                 tris = _triangulate(poly,normal)
+                if len(tris) < len(poly)-2:
+                    slivers.append(int(np.ptp(np.array([c.position for c in poly]),axis=0).max()))
                 if not tris:
                     continue
                 data = cells.setdefault((x,z),[])
                 data.extend(_Face(t,face.slot) for t in tris)
                 total += len(tris)
                 if len(data)>MAX_CELL_FACES:
-                    raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; local collision budget permits {MAX_CELL_FACES}. Try smaller cells or reduce dense detail.')
+                    raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; one collision query permits {MAX_QUERY_FACES}. Try smaller cells or reduce dense detail.')
                 if len(cells)>MAX_SEGMENTS or total>MAX_OUTPUT_FACES:
                     raise ImportError('Segmented mesh exceeds the 127-segment / 6,000 compiled-face envelope')
-    return cells,origin
+    _check_query_windows({cell:len(data) for cell,data in cells.items()})
+    return cells,origin,tuple(slivers)
+
+
+def _check_query_windows(counts: Mapping[tuple[int,int],int]) -> None:
+    """Every 2x2 block of cells must fit one collision query (MAX_QUERY_FACES)."""
+    for x,z in counts:
+        for ox in (x-1,x):
+            for oz in (z-1,z):
+                total = sum(counts.get((ox+dx,oz+dz),0) for dx in (0,1) for dz in (0,1))
+                if total>MAX_QUERY_FACES:
+                    raise ImportError(f'Cells ({ox},{oz}) to ({ox+1},{oz+1}) hold {total} faces; one collision query '
+                                      f'across them permits {MAX_QUERY_FACES} (the game keeps 500 entries). '
+                                      'Try smaller cells or reduce dense detail.')
 
 
 def _bsp(cells: Sequence[tuple[int,int]], origin: tuple[int,int], size: int
@@ -356,21 +438,28 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                           appearance: bytes | None = None, surfaces: Mapping[str,int] | None = None,
                           cell_size: int = 0) -> SegmentedTrack:
     appearance,mapping = _appearance(template,appearance or template,refs,materials,surfaces or {})
-    faces = _source_faces(mesh,options,mapping)
+    faces,notes = _source_faces(mesh,options,mapping)
     errors: list[str] = []
     if cell_size and cell_size not in CELL_SIZES:
         raise ImportError('Choose an available cell size or Automatic')
+    all_points = np.array([[c.position for c in f.corners] for f in faces])
+    envelope = _bounds(LevelModel.from_bytes(template),all_points)
     for size in ((cell_size,) if cell_size else CELL_SIZES):
         try:
-            cells,origin = _partition(faces,size)
+            cells,origin,slivers = _partition(faces,size)
+            # Larger cells reach further past the mesh; Automatic moves on to a
+            # smaller size when a cell box or its collision grid overflows.
+            boxes = {cell:_cell_bounds(cell,origin,size,envelope) for cell in cells}
             break
         except ImportError as error:
             errors.append(f'{size}: {error}')
     else:
         raise ImportError('Cannot fit this mesh into the spatial collision envelope.\n'+'\n'.join(errors))
+    if slivers:
+        notes += (f'{len(slivers)} clipped sliver(s) thinner than one game unit were dropped at cell borders '
+                  f'(longest {max(slivers):,} units). If a gap shows up near a cell border, move or '
+                  'thicken geometry there.',)
     ordered,nodes = _bsp(tuple(cells),origin,size)
-    all_points = np.array([[c.position for c in f.corners] for f in faces])
-    envelope = _bounds(LevelModel.from_bytes(template),all_points)
     segments: list[_Segment] = []
     for x,z in ordered:
         data = cells[x,z]
@@ -382,11 +471,7 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
         # Partitioned vertices are already transformed and rounded game coordinates.
         compiled = compile_obj(local,appearance,refs,{str(f.slot):f.slot for f in data},
                                ImportOptions(scale=1.0,double_sided=options.double_sided),_staging=True)
-        bounds = (origin[0]+x*size-1,envelope[1],origin[1]+z*size-1,
-                  origin[0]+(x+1)*size+1,envelope[4],origin[1]+(z+1)*size+1)
-        if any(v < -32768 or v > 32767 for v in bounds):
-            raise ImportError('Spatial cell bounds exceed signed16; translate the mesh away from the coordinate limits')
-        segments.append(_segment(compiled.raw,bounds))
+        segments.append(_segment(compiled.raw,boxes[x,z]))
     segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
     if sum(len(s.triangles) for s in segments)>MAX_OUTPUT_FACES:
         raise ImportError('Geometry plus seam helpers exceeds 6,000 stored triangles')
@@ -395,7 +480,20 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
     runtime = validate_segmented_runtime(model)
     packed = compress_segmented_track(raw)
     return SegmentedTrack(raw,model.triangle_count,model.vertex_count,sum(len(s.batches) for s in model.segments),
-        shared,boundary,runtime.byte_size,len(packed),len(segments),len(mesh.faces),size,seams,sum(_owned_counts(model)))
+        shared,boundary,runtime.byte_size,len(packed),len(segments),len(mesh.faces),size,seams,sum(_owned_counts(model)),
+        drawn_batches(model),notes=notes)
+
+
+def _cell_bounds(cell: tuple[int,int], origin: tuple[int,int], size: int, envelope: tuple[int,...]) -> tuple[int,...]:
+    """Segment box for one cell; refuses boxes or collision grids beyond signed16."""
+    x,z = cell
+    bounds = (origin[0]+x*size-1,envelope[1],origin[1]+z*size-1,
+              origin[0]+(x+1)*size+1,envelope[4],origin[1]+(z+1)*size+1)
+    if any(v < -32768 or v > 32767 for v in bounds):
+        raise ImportError('Spatial cell bounds exceed signed16; translate the mesh away from the coordinate limits')
+    if any(bounds[a]+8*(((bounds[a+3]-bounds[a])>>3)+1) > 32767 for a in (0,2)):
+        raise ImportError('Spatial collision grid overflows signed16; translate the mesh away from the coordinate limits')
+    return bounds
 
 
 def compress_segmented_track(raw: bytes) -> bytes:
@@ -513,6 +611,7 @@ def _grid_parameters(model: LevelModel, baseline: LevelModel | None = None) -> t
         cells.append(((b[0]+1-origin[0])//size,(b[2]+1-origin[1])//size))
     if len(set(cells))!=len(cells):
         raise ImportError('Duplicate spatial cells exceed overlap guarantees')
+    _check_query_windows(dict(zip(cells,_owned_counts(baseline or model))))
     return size,origin,tuple(cells)
 
 
@@ -580,12 +679,72 @@ def validate_segmented_track(original: bytes, raw: bytes, refs: tuple[TextureRef
     return model
 
 
+@lru_cache(maxsize=32)
+def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[TextureReference,...],
+                                sprites: tuple[SpriteReference,...]) -> LevelModel:
+    """Layout-independent checks for a baseline made by another compiler version.
+
+    The canonical validators rebuild the exact bytes today's compiler would
+    write, so any compiler change would make older projects unloadable. This
+    keeps every game-facing check (sizes, texture slots, batch and face limits,
+    collision graph and planes, both runtime track builds, BSP via the parser,
+    the in-place inflater) without requiring today's exact layout.
+    """
+    base,model = LevelModel.from_bytes(original),LevelModel.from_bytes(raw)
+    if (len(raw)>TRACK_HEAP or model.byte_size!=len(raw) or not 1<=len(model.segments)<=MAX_SEGMENTS
+            or model.triangle_count>MAX_OUTPUT_FACES or not len(base.textures)<=len(model.textures)<=255):
+        raise ImportError('Imported track size, segment count or texture slots are outside the import envelope')
+    minimap = bytearray(original)
+    for f in MINIMAP_FIELDS:
+        minimap[f.offset:f.offset+f.size] = raw[f.offset:f.offset+f.size]
+    validate_minimap_edit(original,bytes(minimap),sprites)
+    # Header bytes the compiler copies from the stock model (all but pointers,
+    # counts, bounds and size) must still match it, minimap fields aside.
+    if raw[0x1C:0x20]!=bytes(4) or raw[0x20:0x3C]!=bytes(minimap[0x20:0x3C]):
+        raise ImportError('Imported track header no longer matches its stock model')
+    for i,t in enumerate(model.textures):
+        if not 0<=t.texture_id<len(refs) or not (0<=t.surface_type<len(SURFACES) or (i<len(base.textures) and t.surface_type==base.textures[i].surface_type)):
+            raise ImportError('Invalid imported material reference/surface')
+        h = refs[t.texture_id].header
+        permitted = {(h.width,h.height,h.raw[2])}
+        permitted.update((b.width,b.height,b.format) for b in base.textures if b.texture_id==t.texture_id)
+        if (t.width,t.height,t.format) not in permitted:
+            raise ImportError('Invalid imported texture metadata')
+    for s in model.segments:
+        for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
+            if (b.texture_index==255 or b.texture_index>=len(model.textures) or b.vertex_override or b.texture_offset
+                    or b.flags not in (0,0x300) or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES
+                    or not 1<=e.faces_offset-b.faces_offset<=MAX_BATCH_FACES):
+                raise ImportError('Imported batch exceeds the static microcode envelope')
+        if any(int(f) not in (0,0x40) for f in s.triangle_flags):
+            raise ImportError('Imported face flags must use the supported collision form')
+        if len(s.indices) and np.any(collapsed_faces(s.vertices[s.indices])):
+            raise ImportError('Degenerate imported triangle')
+    validate_import_runtime(model)
+    from src.core.track_rebuild import runtime_track
+    runtime_track(model,cutscene=True)
+    compress_segmented_track(raw)
+    return model
+
+
 @lru_cache(maxsize=64)
 def import_project_version(original: bytes, raw: bytes, refs: tuple[TextureReference,...],
-                           sprites: tuple[SpriteReference,...]) -> int:
+                           sprites: tuple[SpriteReference,...], structural: bool = False) -> int:
+    """9 (one segment) or 10 (segmented) for a valid imported baseline.
+
+    structural=True accepts baselines that today's compiler would lay out
+    differently (made by an older compiler version) after structural checks.
+    """
     try:
         validate_compiled_track(original,raw,refs,sprites)
         return 9
     except ValueError:
-        validate_segmented_track(original,raw,refs,sprites)
-        return 10
+        try:
+            validate_segmented_track(original,raw,refs,sprites)
+            return 10
+        except ValueError:
+            if not structural:
+                raise
+    model = validate_imported_structure(original,raw,refs,sprites)
+    helpers = any(b.flags==0x300 for s in model.segments for b in s.batches)
+    return 10 if len(model.segments)>1 or helpers else 9

@@ -1143,6 +1143,8 @@ class MainWindow(QMainWindow):
         dialog = TrackImportDialog(session, index, self.current_objects, self, paths=self.viewport.paths)
         if dialog.exec():
             self._refresh_track_model(index)
+            if dialog.objects_changed:
+                self._refresh_edits(None)
             self.object_inspector.geometry_panel.message.setText('Track imported. Align the objects, start grid and checkpoints with the new course before exporting.')
         dialog.deleteLater()
 
@@ -1731,6 +1733,8 @@ class MainWindow(QMainWindow):
             key = self.edit_session.undo()
             if self.edit_session.last_asset_key is not None:
                 self._refresh_asset()
+                if self.edit_session.last_maps_changed:
+                    self._refresh_edits(None)
             else:
                 self._refresh_edits(key)
                 self._select_object_keys(self.edit_session.last_keys)
@@ -1745,6 +1749,8 @@ class MainWindow(QMainWindow):
             key = self.edit_session.redo()
             if self.edit_session.last_asset_key is not None:
                 self._refresh_asset()
+                if self.edit_session.last_maps_changed:
+                    self._refresh_edits(None)
             else:
                 self._refresh_edits(key)
                 self._select_object_keys(self.edit_session.last_keys)

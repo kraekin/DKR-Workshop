@@ -42,9 +42,11 @@ from src.core.textures import Texture, Pixels
 from src.core.object_structure import (ObjectTemplate, EntryIdentity, MapState, StructureChange,
     MAX_IDENTITY, base_identities, identify, rebuild, validate_state, validate_capacity,
     catalog as object_catalog, diagnostics as structural_diagnostics)
-from src.core.track_import import validate_import_runtime
+from src.core.track_import import COMPILER_VERSION, validate_import_runtime
+from src.core.track_controllers import Controller, find_controllers
 from src.core import entry_limits
-from src.core.track_segments import import_project_version, validate_segmented_runtime, compress_segmented_track
+from src.core.track_segments import (import_project_version, validate_segmented_runtime, compress_segmented_track,
+    track_budget_issues)
 from src.core.track_artwork import texture_pool_refs, validate_custom_texture
 from src.core.course import CoursePlan, preview_course_plan, validate_plan_current
 from src.core.course_names import (NameFont, NamePlan, NameRecord, EDITABLE_LANGUAGES,
@@ -207,6 +209,13 @@ class TrackImportChange:
 
 
 @dataclass(frozen=True)
+class CompoundChange:
+    """Several recorded changes undone and redone as one step (first change leads)."""
+    changes: tuple[object, ...]
+    label: str
+
+
+@dataclass(frozen=True)
 class GroupChange:
     keys: tuple[ObjectKey, ...]
     before: tuple[tuple[int, bytes], ...]
@@ -267,6 +276,10 @@ class EditSession:
         self._modified: dict[int, bytes] = {}
         self._assets: dict[AssetKey, bytes] = {}
         self._track_imports: dict[int, bytes] = {}
+        # Compiler version of imported baselines made by another compiler
+        # version (from projects). Missing entries are COMPILER_VERSION.
+        self._baseline_compilers: dict[bytes, int] = {}
+        self._track_budget_cache: dict[bytes, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         self._custom_textures: tuple[bytes, ...] = ()
         self._custom_refs: tuple[TextureReference, ...] = ()
         self._model_originals: dict[int, bytes] = {}
@@ -287,7 +300,7 @@ class EditSession:
         self._object_resources: ObjectResources | None = None
         self.structure_warnings: tuple[str, ...] = ()
         self.experiment_name = ""
-        self._history: list[EditChange | AssetChange | AssetGroupChange | TrackImportChange | GroupChange | ResearchChange | StructureChange] = []
+        self._history: list[EditChange | AssetChange | AssetGroupChange | TrackImportChange | CompoundChange | GroupChange | ResearchChange | StructureChange] = []
         self._cursor = 0
         self.history_budget = HISTORY_BUDGET
         self._move: MovePreview | None = None
@@ -296,6 +309,8 @@ class EditSession:
         self.last_key: ObjectKey | None = None
         self.last_asset_key: AssetKey | None = None
         self.last_keys: tuple[ObjectKey, ...] = ()
+        # True after undo/redo of a step that changed both a track and object maps.
+        self.last_maps_changed = False
         self.project_path: Path | None = None
         self.selected_level = 0
         self._report_cache: tuple[str, tuple[bytes, ...], ExportReport] | None = None
@@ -583,8 +598,42 @@ class EditSession:
 
     def track_import_version(self, index: int) -> int:
         baseline = self._track_imports.get(index)
+        return self._baseline_version(index, baseline) if baseline is not None else 0
+
+    def track_controllers(self, index: int) -> tuple[Controller, ...]:
+        """Animators and texture scrollers in every level that uses this track model."""
+        maps: dict[int, list[str]] = {}
+        for level in self._catalog.levels:
+            header = self.level_header(level.index)
+            if header.geometry_id != index:
+                continue
+            for map_id in dict.fromkeys((header.object_map_id, header.secondary_object_map_id)):
+                if map_id >= 0:
+                    maps.setdefault(map_id, []).append(f'{level.index}: {level.name}')
+        objects = [(obj, tuple(levels)) for map_id, levels in sorted(maps.items())
+                   for obj in self.current_map(map_id).objects]
+        return find_controllers(self.track_model(index), objects)
+
+    def baseline_compiler(self, baseline: bytes) -> int:
+        """Compiler version that produced an imported baseline."""
+        return self._baseline_compilers.get(baseline, COMPILER_VERSION)
+
+    def _baseline_version(self, index: int, baseline: bytes) -> int:
+        # Baselines from another compiler version are checked structurally
+        # when they are no longer byte-identical to today's compiler output.
         return import_project_version(self.original_asset(AssetType.LEVEL_MODELS,index),baseline,
-            self.material_references,self.minimap_references) if baseline is not None else 0
+            self.material_references,self.minimap_references,self.baseline_compiler(baseline)!=COMPILER_VERSION)
+
+    def track_budget(self, raw: bytes) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Draw-command and main-memory errors/warnings for an imported track."""
+        cached = self._track_budget_cache.get(raw)
+        if cached is None:
+            model = LevelModel.from_bytes(raw)
+            cached = track_budget_issues(model, validate_import_runtime(model).byte_size)
+            if len(self._track_budget_cache) > 8:
+                self._track_budget_cache.clear()
+            self._track_budget_cache[raw] = cached
+        return cached
 
     def preview_track_import(self, index: int, raw: bytes, *, textures: tuple[bytes, ...] = ()) -> ExportReport:
         self._require_idle()
@@ -598,8 +647,7 @@ class EditSession:
                 return replace(report,assets=tuple(replace(d,levels=uses) if d.section==2 and d.index>=first else d for d in report.assets))
             finally:
                 self._set_texture_pool(previous)
-        version=import_project_version(self.original_asset(AssetType.LEVEL_MODELS,index),raw,
-                                self.material_references,self.minimap_references)
+        version=self._baseline_version(index,raw)
         from src.core.render_batches import rebatch_track
         raw = rebatch_track(raw, segmented=version == 10)
         sections,current_report = self._prepare_export()
@@ -625,7 +673,15 @@ class EditSession:
                          len(original),len(packed),uses,(f'Replacement with {len(LevelModel.from_bytes(raw).segments)} segment(s), generated collision and visibility.',))
         report = make_export_report(self.rom,tuple(sections),
             tuple(d for d in current_report.assets if (d.section,d.index)!=(27,index))+(diff,))
+        # This model's budget checks describe the track being replaced: drop
+        # them from the current report and check the candidate instead.
+        label = f'Track model {index}: '
+        current_report = replace(current_report, errors=tuple(e for e in current_report.errors if not e.startswith(label)),
+            warnings=tuple(w for w in current_report.warnings if not w.startswith(label)))
         report = report.retain_validation_errors(current_report, previous_layout_errors)
+        track_errors, track_warnings = self.track_budget(raw)
+        report = replace(report, errors=report.errors+tuple(label+e for e in track_errors),
+            warnings=tuple(dict.fromkeys((*report.warnings,*current_report.warnings,*(label+w for w in track_warnings)))))
         if not report.can_export:
             raise EditError('; '.join(report.errors))
         return report
@@ -633,8 +689,7 @@ class EditSession:
     def _install_track_import(self, index: int, raw: bytes, baseline: bytes | None) -> None:
         previous = self._track_imports.get(index)
         if baseline is not None:
-            import_project_version(self.original_asset(AssetType.LEVEL_MODELS,index),baseline,
-                                    self.material_references,self.minimap_references)
+            self._baseline_version(index, baseline)
             self._track_imports[index] = baseline
         else:
             self._track_imports.pop(index,None)
@@ -647,23 +702,50 @@ class EditSession:
         self._image_uses = None
         self._definition_uses = None
 
-    def import_track(self, index: int, raw: bytes, *, textures: tuple[bytes, ...] = ()) -> bool:
+    def import_track(self, index: int, raw: bytes, *, textures: tuple[bytes, ...] = (),
+                     entries: dict[ObjectKey, bytes] | None = None, remove: tuple[ObjectKey, ...] = ()) -> bool:
+        """Install an imported track; optionally retarget (entries) and delete (remove)
+        objects that drive track geometry, all as one undo step."""
         self.preview_track_import(index,raw,textures=textures)
         before = self.current_asset(AssetType.LEVEL_MODELS,index)
         baseline = self._track_imports.get(index)
-        if before==raw and baseline==raw and not textures:
+        track_changed = not (before==raw and baseline==raw and not textures)
+        if not track_changed and not entries and not remove:
             return False
-        previous = self._custom_textures
+        pushed = 0
+        if track_changed:
+            previous = self._custom_textures
+            try:
+                if textures:self._set_texture_pool(previous+textures)
+                self._install_track_import(index,raw,raw)
+            except ValueError:
+                self._set_texture_pool(previous)
+                raise
+            self._history[self._cursor:] = [TrackImportChange(index,before,baseline,raw,raw,'Import custom track and artwork' if textures else 'Import custom track',
+                previous if textures else None,self._custom_textures if textures else None)]
+            self._push_done()
+            pushed += 1
         try:
-            if textures:self._set_texture_pool(previous+textures)
-            self._install_track_import(index,raw,raw)
+            # Retarget before deleting: deletion renumbers later entries.
+            if entries:
+                pushed += self.apply_entries(dict(entries), 'Retarget track controllers')
+            if remove:
+                self.delete_objects(tuple(remove))
+                pushed += 1
         except ValueError:
-            self._set_texture_pool(previous)
+            for _ in range(pushed):
+                self.undo()
+            del self._history[self._cursor:]
             raise
-        self._history[self._cursor:] = [TrackImportChange(index,before,baseline,raw,raw,'Import custom track and artwork' if textures else 'Import custom track',
-            previous if textures else None,self._custom_textures if textures else None)]
-        self._push_done()
+        pushed = min(pushed, self._cursor)
+        if pushed > 1:
+            changes = tuple(self._history[self._cursor-pushed:self._cursor])
+            count = len(dict.fromkeys((*(entries or {}), *remove)))
+            label = f'{changes[0].label} and update {count} track controller(s)' if track_changed else changes[0].label
+            self._history[self._cursor-pushed:self._cursor] = [CompoundChange(changes, label)]
+            self._cursor -= pushed-1
         self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,index),None,()
+        self.last_maps_changed = bool(entries or remove)
         return True
 
     def restore_stock_track(self, index: int) -> bool:
@@ -1304,12 +1386,11 @@ class EditSession:
         assert original.raw_data is not None
         return self._replace_entry(key, original.raw_data, "Revert object")
 
-    def undo(self) -> ObjectKey | None:
-        self._require_idle()
-        if not self.can_undo:
-            return None
-        change = self._history[self._cursor - 1]
-        if isinstance(change, TrackImportChange):
+    def _undo_change(self, change: object) -> None:
+        if isinstance(change, CompoundChange):
+            for item in reversed(change.changes):
+                self._undo_change(item)
+        elif isinstance(change, TrackImportChange):
             if change.before_textures is not None:self._set_texture_pool(change.before_textures)
             self._install_track_import(change.index,change.before,change.before_base)
             for key, raw in change.removed_texture_edits:
@@ -1326,26 +1407,16 @@ class EditSession:
                 self._install_asset(key, raw)
         elif isinstance(change, AssetChange):
             self._install_asset(change.key, change.before)
-        else:
+        elif isinstance(change, EditChange):
             self._install(change.key[0], change.before)
-        self._cursor -= 1
-        if isinstance(change,TrackImportChange):
-            self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,change.index),None,()
-            return None
-        if isinstance(change, StructureChange):
-            self.last_keys, self.last_key, self.last_asset_key = change.selection_before, next(iter(change.selection_before), None), None
-            return self.last_key
-        self.last_asset_key = change.key if isinstance(change, AssetChange) else change.keys[0] if isinstance(change, AssetGroupChange) else None
-        self.last_key = change.key if isinstance(change, (EditChange, ResearchChange)) else change.keys[0] if isinstance(change, GroupChange) else None
-        self.last_keys = change.keys if isinstance(change, GroupChange) else (change.key,) if isinstance(change, EditChange) else ()
-        return self.last_key
+        else:
+            raise EditError(f'Unknown history entry {type(change).__name__}')
 
-    def redo(self) -> ObjectKey | None:
-        self._require_idle()
-        if not self.can_redo:
-            return None
-        change = self._history[self._cursor]
-        if isinstance(change, TrackImportChange):
+    def _redo_change(self, change: object) -> None:
+        if isinstance(change, CompoundChange):
+            for item in change.changes:
+                self._redo_change(item)
+        elif isinstance(change, TrackImportChange):
             for key, _ in change.removed_texture_edits:
                 self._assets.pop(key, None)
             if change.after_textures is not None:self._set_texture_pool(change.after_textures)
@@ -1362,19 +1433,48 @@ class EditSession:
                 self._install_asset(key, raw)
         elif isinstance(change, AssetChange):
             self._install_asset(change.key, change.after)
-        else:
+        elif isinstance(change, EditChange):
             self._install(change.key[0], change.after)
-        self._cursor += 1
+        else:
+            raise EditError(f'Unknown history entry {type(change).__name__}')
+
+    def _focus_history(self, change: object, *, undone: bool) -> ObjectKey | None:
+        """Set last_key/last_keys/last_asset_key for the step just undone or redone."""
+        self.last_maps_changed = False
+        if isinstance(change, CompoundChange):
+            maps = any(not isinstance(item, TrackImportChange) for item in change.changes)
+            result = self._focus_history(change.changes[0], undone=undone)
+            self.last_maps_changed = maps and self.last_asset_key is not None
+            return result
         if isinstance(change,TrackImportChange):
             self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,change.index),None,()
             return None
         if isinstance(change, StructureChange):
-            self.last_keys, self.last_key, self.last_asset_key = change.selection_after, next(iter(change.selection_after), None), None
+            selection = change.selection_before if undone else change.selection_after
+            self.last_keys, self.last_key, self.last_asset_key = selection, next(iter(selection), None), None
             return self.last_key
         self.last_asset_key = change.key if isinstance(change, AssetChange) else change.keys[0] if isinstance(change, AssetGroupChange) else None
         self.last_key = change.key if isinstance(change, (EditChange, ResearchChange)) else change.keys[0] if isinstance(change, GroupChange) else None
         self.last_keys = change.keys if isinstance(change, GroupChange) else (change.key,) if isinstance(change, EditChange) else ()
         return self.last_key
+
+    def undo(self) -> ObjectKey | None:
+        self._require_idle()
+        if not self.can_undo:
+            return None
+        change = self._history[self._cursor - 1]
+        self._undo_change(change)
+        self._cursor -= 1
+        return self._focus_history(change, undone=True)
+
+    def redo(self) -> ObjectKey | None:
+        self._require_idle()
+        if not self.can_redo:
+            return None
+        change = self._history[self._cursor]
+        self._redo_change(change)
+        self._cursor += 1
+        return self._focus_history(change, undone=False)
 
     def project_document(self, selected_level: int = 0) -> dict[str, Any]:
         from src.core.project_io import project_document
@@ -1594,6 +1694,10 @@ class EditSession:
             except ValueError as error:
                 report = replace(report, errors=report.errors+(str(error),))
         level_errors, level_warnings = self._level_checks()
+        for index in sorted(self._track_imports):
+            track_errors, track_warnings = self.track_budget(self.current_asset(AssetType.LEVEL_MODELS, index))
+            level_errors += tuple(f'Track model {index}: {e}' for e in track_errors)
+            level_warnings += tuple(f'Track model {index}: {w}' for w in track_warnings)
         if level_errors or level_warnings:
             report = replace(report, errors=report.errors+level_errors, warnings=report.warnings+level_warnings)
         self._report_cache = signature, prepared, report

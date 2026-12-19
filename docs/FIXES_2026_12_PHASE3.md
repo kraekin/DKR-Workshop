@@ -1,0 +1,81 @@
+# Phase 3 fixes: track import (2026-12)
+
+Fixes from `DKR_Workshop_Review.md` (medium M5–M8, low L11, L12, L14–L16).
+The compiler version is now 2 (`track_import.COMPILER_VERSION`).
+
+## Animators and texture scrollers (M5)
+Animator objects (behaviour 4) scroll one batch, picked by batch number in the
+segment under the object (`tracks.c:2079`, `object_functions.c:1653`). Texture
+scrollers (behaviour 29) scroll every batch using one texture slot. After an
+import, those numbers point at unrelated faces.
+
+The import dialog has a new **Controllers** tab listing every animator and
+texture scroller in levels that use the track model. After Build preview each
+gets a choice:
+- **Keep**: the imported faces still use the same slot or batch and texture.
+- **Retarget**: another slot, or another batch in the segment at the object's
+  position, with the texture the object moved before.
+- **Remove**: the default when no imported material deliberately uses that
+  texture (materials that fell back to slot 0 don't count).
+
+Any choice can be changed by hand. The import and these object changes are one
+undo step. Undo and redo also refresh the object lists. Core logic lives in
+`src/core/track_controllers.py`.
+
+## Draw-command and memory budgets (M6)
+Imported tracks mark every segment visible, so all rendered batches can be
+drawn at once. At about 8 commands per batch (`render_level_segment`) against
+the 4,500-command one-player frame (`thread3_main.c:85`):
+- above 4,500 commands: **error** (the game does not check this);
+- above 403 batches (the busiest stock view, measured on the ROM): **warning**;
+- runtime track memory above 313,376 B (the largest stock track): **warning**.
+
+These checks run in the preview and in the export report. The preview text
+shows the worst-case batches and commands, and the memory compared with stock.
+
+## Texture reuse on re-import (M7)
+Materials named `texture_N_frame_M` (as the exporter writes them) map to the
+slot holding texture N. When the PNG is unchanged (exact pixels, white Kd,
+opacity 1), the dialog keeps that slot instead of building a new texture. If the
+texture isn't one of this track's slots, it offers "Existing texture N" and
+reuses the ROM asset. An edited PNG becomes a new texture but keeps the original
+slot's driving surface.
+
+## Tiled UVs (M8)
+On wrapping textures, whole texture repeats are removed per triangle before the
+s10.5 range check. Ordinary tiling (U 0→100) now fits. Triangles that already
+fit are stored unchanged, so baselines from older projects stay byte-identical.
+
+## Smaller fixes
+- **Cell-size retry (L11).** Automatic tries the next smaller cell size when a
+  larger one puts segment boxes or collision grids beyond signed16.
+- **Dropped faces (L12).** Triangles that collapse in coordinate rounding are
+  dropped and counted. Clipping slivers too thin to triangulate are reported.
+- **Notes (L14).** "Draw both sides" has a tooltip and doc note: it affects
+  rendering only and collision stays one-sided. The preview reports OBJ vertex
+  alpha, which needs Vertex alpha turned on in Materials.
+- **Topology (L15).** Non-manifold edges, two-sided walls (duplicate faces with
+  opposite winding), inconsistent winding and faces folded flat no longer refuse
+  the import. Those edges collide as open edges (each face linked to itself),
+  and the preview says how many.
+  - The old 120-faces-per-cell limit is replaced by the exact collision-query
+    bound: any 2×2 block of cells holds at most 495 faces (+4 segment markers
+    ≤ 500 candidates).
+  - Stock round trip (export each of the 55 stock tracks and re-import): see
+    the counts in STATUS.md.
+- **Compiler version (L16).** Project files record each import's compiler
+  version (older projects: 1). Baselines from another compiler version get
+  layout-independent checks instead of byte equality with today's output:
+  - sizes and texture slots;
+  - the protected header;
+  - the batch, face and degenerate-face envelope;
+  - both runtime builds;
+  - the in-place inflater.
+
+  Version 9 projects still hold single-segment imports only.
+
+## Tests
+`tests/test_track_import_phase3.py`. Updated:
+- `test_track_import.py`: non-manifold, duplicate and opposite-winding inputs
+  now compile with notes.
+- `test_track_segments.py`: the window-rule message.

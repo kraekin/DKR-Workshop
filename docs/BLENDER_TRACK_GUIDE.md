@@ -142,8 +142,9 @@ then add walls, banks or scenery after the basic road works.
   avoid overlapping strips, duplicate faces and T-junctions. An edge joining
   two faces should be used in opposite directions by those faces.
 - Open road/terrain boundaries are allowed. The entire level does **not** have
-  to be a sealed, watertight solid. Edges shared by more than two triangles,
-  duplicate triangles and zero-area triangles are refused.
+  to be a sealed, watertight solid. Zero-area triangles are dropped. Edges shared
+  by more than two triangles or by duplicate triangles import, but collide as
+  open edges (the preview counts them); avoid them on driving surfaces.
 - Several mesh objects are fine; joining everything is optional. Naming
   objects `segment_0`, etc. does not control DKR segmentation. Automatic mode
   partitions the exported geometry spatially.
@@ -173,7 +174,9 @@ front side**, pointing toward Blender +Z. An open road can need a manual
 
 DKR collision normals come from the actual triangle winding. Shade Smooth,
 custom shading normals and the editor's **Draw both sides** option do not fix
-a road whose collision orientation is inverted. The editor's **Reverse face
+a road whose collision orientation is inverted. **Draw both sides** affects
+rendering only; collision always stays one-sided. A wall that racers can hit
+from both sides needs two faces, one facing each way. The editor's **Reverse face
 winding** option reverses the whole import; fix individual incorrect patches
 in Blender.
 
@@ -257,6 +260,10 @@ problem, select that material, click **Choose PNG…**, choose the same RGBA PNG
 then set **Cutout** or **Blend** and rebuild. This clears unsupported sidecar
 map settings and uses the PNG's own alpha. Separate grayscale opacity maps
 need their alpha combined into the diffuse PNG first.
+
+Vertex colors (Color Attributes) are imported with their alpha. The game only
+uses vertex alpha on batches with **Vertex alpha** turned on in Tools →
+Materials, so turn it on there after importing if you painted transparency.
 
 Leave **Export Colors off** initially: absent vertex colors become white.
 Later, vertex colors can provide DKR-style shading, but they multiply the
@@ -344,7 +351,8 @@ for every course. A first draft comfortably below the limits is easier to edit.
 |---|---|
 | Input OBJ | 4 MiB UTF-8; 20,000 input vertices; 6,000 triangles after triangulation |
 | Compiled output | 6,000 stored triangles total, including clipping and hidden collision guides |
-| Spatial segments | Up to 127; at most 120 ordinary collidable triangles per cell |
+| Spatial segments | Up to 127; at most 495 ordinary collidable triangles in any 2×2 block of cells |
+| Draw batches | Every rendered batch can be visible at once: about 8 commands each against the 4,500-command one-player frame (refused above it; warned above the busiest stock course's 403) |
 | Track runtime heap | 535,040 bytes, including generated collision/runtime data |
 | Coordinates | Signed 16-bit integers after transform; bounds need additional margin |
 | Texture allocation | Up to 4 KiB of texels per new image; RAM/ROM budgets also apply |
