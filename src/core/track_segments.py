@@ -15,7 +15,7 @@ import struct
 
 import numpy as np
 
-from src.core.geometry import TRACK_HEAP, verify_geometry_stream
+from src.core.geometry import TRACK_HEAP, runtime_track_bytes, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
 from src.core.materials import SURFACES, TextureReference
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
@@ -26,7 +26,15 @@ from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, Compiled
     validate_compiled_track, validate_import_runtime)
 
 MAX_INPUT_FACES = 6000
-MAX_OUTPUT_FACES = 6000
+# Stored triangles including clipping and seam helpers. The game's limit is the
+# track memory (TRACK_HEAP: the model plus its collision grids and planes,
+# checked on every compile, validation and edit), which a track reaches at
+# roughly 6,000-6,500 triangles. This bound only caps the compiler's work.
+MAX_OUTPUT_FACES = 10000
+# The cell-rule pass keeps its original 6,000 bound, so it lays out every mesh
+# as before; a higher bound there would pick heavily clipped small-cell layouts
+# (more triangles and track memory) over lighter dense ones.
+CELL_RULE_OUTPUT_FACES = 6000
 MAX_SEGMENTS = 127  # objectsVisible[128] also writes index numberOfSegments.
 # A query within the local envelope sees at most a 2x2 block of cells, so it
 # needs at most 4 segments + the block's faces entries; the game truncates at
@@ -317,8 +325,9 @@ def _partition(faces: Sequence[_Face], size: int, dense: bool = False
                     raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; dense cells hold at most {MAX_DENSE_CELL_FACES:,}. '
                                       'Try smaller cells or reduce dense detail.' if dense else
                                       f'Cell ({x},{z}) needs {len(data)} faces; one collision query permits {MAX_QUERY_FACES}. Try smaller cells or reduce dense detail.')
-                if len(cells)>MAX_SEGMENTS or total>MAX_OUTPUT_FACES:
-                    raise ImportError('Segmented mesh exceeds the 127-segment / 6,000 compiled-face envelope')
+                if len(cells)>MAX_SEGMENTS or total>(MAX_OUTPUT_FACES if dense else CELL_RULE_OUTPUT_FACES):
+                    raise ImportError(f'Segmented mesh exceeds the {MAX_SEGMENTS}-segment / '
+                                      f'{MAX_OUTPUT_FACES if dense else CELL_RULE_OUTPUT_FACES:,} compiled-face envelope')
     if not dense:
         _check_query_windows({cell:len(data) for cell,data in cells.items()})
     return cells,origin,tuple(slivers)
@@ -578,8 +587,15 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                                        ImportOptions(scale=1.0,double_sided=options.double_sided),_staging=True)
                 segments.append(_segment(compiled.raw,boxes[x,z]))
             segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
-            if sum(len(s.triangles) for s in segments)>MAX_OUTPUT_FACES:
-                raise CapacityError('Geometry plus seam helpers exceeds 6,000 stored triangles')
+            limit = MAX_OUTPUT_FACES if dense else CELL_RULE_OUTPUT_FACES
+            if sum(len(s.triangles) for s in segments)>limit:
+                raise CapacityError(f'Geometry plus seam helpers exceeds {limit:,} stored triangles')
+            raw = _assemble(appearance,textures,segments,nodes,_global_bounds(LevelModel.from_bytes(template),segments))
+            model = LevelModel.from_bytes(raw)
+            try:
+                runtime_track_bytes(model)  # Raises above the game's track memory.
+            except ValueError as error:
+                raise CapacityError(str(error)) from error
         except CapacityError as error:
             errors.append(f'{label}: {error}')
             continue
@@ -594,8 +610,6 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
         notes += (f'No cell size fits the stricter cell rule, so cells hold up to {MAX_DENSE_CELL_FACES:,} faces. '
                   f'Collision queries are certified through the game’s 8×8 segment grids for spans up to {QUERY_SPAN} '
                   'units, the same envelope the stock tracks meet.',)
-    raw = _assemble(appearance,textures,segments,nodes,_global_bounds(LevelModel.from_bytes(template),segments))
-    model = LevelModel.from_bytes(raw)
     runtime = validate_segmented_runtime(model)
     packed = compress_segmented_track(raw)
     return SegmentedTrack(raw,model.triangle_count,model.vertex_count,sum(len(s.batches) for s in model.segments),

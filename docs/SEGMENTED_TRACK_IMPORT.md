@@ -146,7 +146,12 @@ New animated wave geometry, new level IDs and save-slot expansion remain separat
 ## Bounds, persistence and verification
 
 Input is bounded to6000 triangles,4 MiB and20,000 OBJ vertices; output is bounded
-to6000 stored triangles including clipping/guides and127 segments. The runtime
+to6000 stored triangles including clipping/guides and127 segments under the cell
+rule. Dense layouts may store up to10,000; the game's real limit is the
+535,040-byte track memory (model plus collision grids and planes), which a
+track reaches at roughly6,000–6,500 triangles. Automatic moves on to another
+cell size when a layout exceeds it. The cell rule keeps the6,000 bound so it
+never prefers a heavily clipped small-cell layout over a lighter dense one. The runtime
 heap, signed16 grid arithmetic, material slots, batch limits, canonical layout,
 BSP coverage, PVS offsets, collision graphs and generated planes are validated.
 Dense cells are refused even if total triangle count is modest. Automatic tries

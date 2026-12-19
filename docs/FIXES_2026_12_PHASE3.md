@@ -68,11 +68,17 @@ fit are stored unchanged, so baselines from older projects stay byte-identical.
     All 55 stock tracks meet that envelope (worst: model 37, 473 entries).
     Meshes that fit the stricter rule compile byte-for-byte as before.
     Validation and geometry edits recheck dense layouts. A cell needing more
-    than 255 opaque batches, or seam helpers past 6,000 triangles, makes
-    Automatic try another size instead of failing.
-  - Stock round trip (export each of the 55 stock tracks and re-import): 54
-    import. Model 1 still exceeds the editor's 6,000 stored-triangle cap once
-    cells and seam helpers are added.
+    than 255 opaque batches, seam helpers past the triangle bound, or a track
+    past the game's 535,040-byte track memory makes Automatic try another size
+    instead of failing.
+  - **Triangle cap.** Dense layouts may store up to 10,000 triangles; the
+    game's real limit is track memory, checked on every compile, validation
+    and edit. Nothing in the game or the editor depends on 6,000. The cell
+    rule keeps 6,000, otherwise it would prefer heavily clipped small-cell
+    layouts (model 14: 6,710 triangles, 99.7% of track memory) over lighter
+    dense ones (2,928 triangles).
+  - Stock round trip (export each of the 55 stock tracks and re-import): all
+    55 import. Every layout that compiled before still compiles byte for byte.
 - **Compiler version (L16).** Project files record each import's compiler
   version (older projects: 1). Baselines from another compiler version get
   layout-independent checks instead of byte equality with today's output:

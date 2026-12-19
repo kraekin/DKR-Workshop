@@ -491,3 +491,16 @@ def test_cell_rule_meshes_compile_as_before(source: EditSession) -> None:
     # Meshes that fit the cell-count rule never use dense cells.
     result = segmented(source, QUAD)
     assert result.query_span == 0 and 'Within that envelope: ≤4 segments' in result.to_text()
+
+
+def test_dense_layouts_may_exceed_6000_triangles_within_track_memory(source: EditSession) -> None:
+    from src.core.geometry import TRACK_HEAP
+    from src.core.track_segments import CELL_RULE_OUTPUT_FACES, MAX_OUTPUT_FACES
+    assert CELL_RULE_OUTPUT_FACES == 6000 < MAX_OUTPUT_FACES
+    result = compile_segmented_obj(*_stock_mesh(source, 1))
+    assert result.query_span and result.faces > CELL_RULE_OUTPUT_FACES and result.runtime_bytes <= TRACK_HEAP
+    assert import_project_version(source.track_base(1), result.raw, source.material_references,
+                                  source.minimap_references) == 10
+    # Track memory, not the triangle bound, refuses heavier layouts; Automatic moves on.
+    with pytest.raises(ValueError, match='535,040'):
+        compile_segmented_obj(*_stock_mesh(source, 1), cell_size=2048)
