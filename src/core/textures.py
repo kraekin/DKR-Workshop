@@ -123,6 +123,9 @@ def decode_pixels(data: bytes, width: int, height: int, format: TextureFormat | 
     return result
 
 
+WRAP_SIZES = frozenset(1 << i for i in range(7))
+
+
 @dataclass(frozen=True)
 class TextureHeader:
     width: int
@@ -154,13 +157,15 @@ class TextureHeader:
         return cls(raw[0], raw[1], format, raw[2] >> 4, flags, palette,
                    raw[18], advance, size, bool(raw[29]), raw)
 
+    # textures_sprites.c:1477 only tests powers of two from 1 to 64 for wrapping;
+    # every other size (including 128) clamps.
     @property
     def clamp_u(self) -> bool:
-        return bool(self.flags & 0x40) or self.width & (self.width - 1) != 0
+        return bool(self.flags & 0x40) or self.width not in WRAP_SIZES
 
     @property
     def clamp_v(self) -> bool:
-        return bool(self.flags & 0x80) or self.height & (self.height - 1) != 0
+        return bool(self.flags & 0x80) or self.height not in WRAP_SIZES
 
 
 @dataclass(frozen=True)

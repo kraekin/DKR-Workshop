@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import os
 import struct
 import tempfile
 from typing import Any
@@ -27,12 +28,13 @@ from src.core.level_settings import (LEVEL_FIELDS, FIELD_BY_KEY, LevelReferences
 from src.core.research import FieldNote, RESULTS, research_fields
 from src.core.level_model import LevelModel
 from src.core.geometry import (VertexKey, Position, move_vertices, copy_geometry,
-    geometry_changed, geometry_changes, verify_geometry_stream)
+    geometry_changed, geometry_changes, runtime_track_bytes, verify_geometry_stream)
 from src.core.materials import (MaterialEdit, TextureReference, texture_references,
                                 edit_materials, material_changes)
 from src.core.minimap import (SpriteReference, sprite_references, edit_minimap,
                               validate_model_edit, copy_minimap, minimap_changes)
 from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, unpack_texture, pack_texture,
+    store_uncompressed, stored_uncompressed,
     texture_from_raw, replace_frame, validate_texture_edit, validate_sprite_edit, edit_anchor,
     edit_timing, sprite_canvas, split_sprite_png)
 from src.core.image_usage import ImageUses, build_image_uses
@@ -41,6 +43,7 @@ from src.core.object_structure import (ObjectTemplate, EntryIdentity, MapState, 
     MAX_IDENTITY, base_identities, identify, rebuild, validate_state, validate_capacity,
     catalog as object_catalog, diagnostics as structural_diagnostics)
 from src.core.track_import import validate_import_runtime
+from src.core import entry_limits
 from src.core.track_segments import import_project_version, validate_segmented_runtime, compress_segmented_track
 from src.core.track_artwork import texture_pool_refs, validate_custom_texture
 from src.core.course import CoursePlan, preview_course_plan, validate_plan_current
@@ -124,6 +127,10 @@ def _assemble_rom(rom: RomImage, sections: tuple[bytes, ...], report: ExportRepo
         raise EditError("Edited assets exceed the original ROM's available padding")
     result = bytearray(rom.data)
     result[LUT_END:end] = blob
+    if end < old_end:
+        # Shrunk assets: refill the freed tail with the ROM's own padding byte.
+        fill = rom.data[old_end] if old_end < len(rom.data) else 0xFF
+        result[end:old_end] = bytes([fill]) * (old_end - end)
     relative = [0]
     for section in sections:
         relative.append(relative[-1]+len(section))
@@ -145,6 +152,9 @@ def _atomic_write(path: Path, payload: bytes, base_path: Path | None) -> Path:
         with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".dkr-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(payload)
+            # Reach the disk before the swap so a crash cannot leave a truncated file.
+            stream.flush()
+            os.fsync(stream.fileno())
         temporary.replace(destination)
         temporary = None
     finally:
@@ -220,6 +230,31 @@ class ResearchChange:
     label: str
 
 
+# Undo history keeps whole asset copies; drop the oldest steps beyond this many bytes.
+HISTORY_BUDGET = 256 * 1024 * 1024
+
+
+def _change_size(change: object) -> int:
+    """Approximate bytes held by one history entry (shared buffers counted once)."""
+    seen: set[int] = set()
+    total = 0
+    stack = [change]
+    while stack:
+        item = stack.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, (bytes, bytearray)):
+            total += len(item)
+        elif isinstance(item, (tuple, list)):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif hasattr(item, '__dataclass_fields__'):
+            stack.extend(getattr(item, name) for name in item.__dataclass_fields__)
+    return total
+
+
 class EditSession:
     """Verified base ROM, reversible existing-asset overlays and shared history."""
 
@@ -254,6 +289,7 @@ class EditSession:
         self.experiment_name = ""
         self._history: list[EditChange | AssetChange | AssetGroupChange | TrackImportChange | GroupChange | ResearchChange | StructureChange] = []
         self._cursor = 0
+        self.history_budget = HISTORY_BUDGET
         self._move: MovePreview | None = None
         self._group: GroupPreview | None = None
         self._saved_signature = self._signature()
@@ -303,6 +339,8 @@ class EditSession:
 
     def _install_states(self, states: tuple[MapState, ...]) -> None:
         models = tuple(validate_state(self, state) for state in states)
+        for state, model in zip(states, models):
+            self._validate_entry_limits(state.map_id, model)
         self._validate_map_references({state.map_id: model for state, model in zip(states, models)})
         for state, parsed in zip(states, models):
             if state.identities == base_identities(self, state.map_id):
@@ -327,7 +365,7 @@ class EditSession:
         self._notes = {key: value for key, value in self._notes.items() if key[0] not in changed_maps or key[:2] in active}
         self._history[self._cursor:] = [StructureChange(before, after, notes_before,
             tuple(sorted(self._notes.items())), selection_before, selection_after, label)]
-        self._cursor += 1
+        self._push_done()
         self.last_keys, self.last_key, self.last_asset_key = selection_after, next(iter(selection_after), None), None
 
     def add_object(self, map_id: int, template: ObjectTemplate, position: tuple[int, int, int]) -> ObjectKey:
@@ -341,9 +379,10 @@ class EditSession:
             raise EditError('Stable identity counter exhausted')
         raw = bytearray(template.raw(self))
         struct.pack_into('>3h', raw, 2, *point)
-        entry = EntryIdentity(serial, template, bytes(raw))
-        entries = tuple(obj.raw_data for obj in self.current_map(map_id).objects) + (bytes(raw),)
-        after = MapState(map_id, rebuild(self, map_id, entries), (*state.identities, entry))
+        entries = [obj.raw_data for obj in self.current_map(map_id).objects] + [bytes(raw)]
+        self._assign_free_ids(map_id, entries, [len(entries) - 1])
+        entry = EntryIdentity(serial, template, entries[-1])
+        after = MapState(map_id, rebuild(self, map_id, tuple(entries)), (*state.identities, entry))
         key = map_id, serial
         self._commit_structure((state,), (after,), (), (key,), 'Add object')
         self._next_identity[map_id] = serial + 1
@@ -384,6 +423,10 @@ class EditSession:
                 entries.append(bytes(raw))
                 created.append((state.map_id, serial))
                 counters[state.map_id] = serial + 1
+            added = list(range(len(state.identities), len(entries)))
+            self._assign_free_ids(state.map_id, entries, added)
+            for position in added:
+                identities[position] = replace(identities[position], initial=entries[position])
             after.append(MapState(state.map_id, rebuild(self, state.map_id, tuple(entries)), tuple(identities)))
         self._commit_structure(before, tuple(after), keys, tuple(created), f'Duplicate {len(keys)} object(s)')
         self._next_identity = counters
@@ -480,7 +523,7 @@ class EditSession:
             return False
         self._install_research(key, field, value)
         self._history[self._cursor:] = [ResearchChange(key, field, before, value, label)]
-        self._cursor += 1
+        self._push_done()
         self.last_key, self.last_asset_key, self.last_keys = key, None, (key,) if key is not None else ()
         return True
 
@@ -619,7 +662,7 @@ class EditSession:
             raise
         self._history[self._cursor:] = [TrackImportChange(index,before,baseline,raw,raw,'Import custom track and artwork' if textures else 'Import custom track',
             previous if textures else None,self._custom_textures if textures else None)]
-        self._cursor += 1
+        self._push_done()
         self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,index),None,()
         return True
 
@@ -658,7 +701,7 @@ class EditSession:
             raise
         self._history[self._cursor:] = [TrackImportChange(index,before,baseline,original,None,'Restore stock track',
             textures, self._custom_textures, removed)]
-        self._cursor += 1
+        self._push_done()
         self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,index),None,()
         return True
 
@@ -960,7 +1003,7 @@ class EditSession:
             return False
         self._install_asset(key, raw)
         self._history[self._cursor:] = [AssetChange(key, before, raw, label)]
-        self._cursor += 1
+        self._push_done()
         self.last_asset_key, self.last_key = key, None
         return True
 
@@ -976,17 +1019,97 @@ class EditSession:
         for key, raw in zip(keys, after):
             self._install_asset(key, raw)
         self._history[self._cursor:] = [AssetGroupChange(keys, before, after, label)]
-        self._cursor += 1
+        self._push_done()
         self.last_asset_key, self.last_key, self.last_keys = keys[0], None, ()
         return True
+
+    def _push_done(self) -> None:
+        """Advance past a newly recorded change, then keep undo history within its memory budget."""
+        self._cursor += 1
+        cache = {id(change): (change, size) for change, size in getattr(self, '_history_sizes', {}).values()}
+        sizes = [cache[id(c)][1] if id(c) in cache and cache[id(c)][0] is c else _change_size(c) for c in self._history]
+        self._history_sizes = {id(c): (c, n) for c, n in zip(self._history, sizes)}
+        total = sum(sizes)
+        dropped = 0
+        # Always keep the newest change so it can be undone.
+        while total > self.history_budget and dropped < len(self._history) - 1:
+            total -= sizes[dropped]
+            dropped += 1
+        if dropped:
+            del self._history[:dropped]
+            self._cursor -= dropped
+
+    @property
+    def history_bytes(self) -> int:
+        return sum(_change_size(change) for change in self._history)
 
     @property
     def dirty(self) -> bool:
         return self._signature() != self._saved_signature
 
+    def _validate_entry_limits(self, map_id: int, parsed: ObjectMap) -> None:
+        """Refuse changed entries the game would use to index past a fixed array.
+
+        Only entries whose bytes change are checked, so unrelated edits keep
+        preserving any original out-of-range values.
+        """
+        from collections import Counter
+        unchanged = Counter(obj.raw_data for obj in self.current_map(map_id).objects)
+        for obj in parsed.objects:
+            if unchanged[obj.raw_data] > 0:
+                unchanged[obj.raw_data] -= 1
+                continue
+            errors = entry_limits.entry_errors(obj)
+            if errors:
+                raise EditError('; '.join(errors))
+
+    def _level_maps_for(self, map_id: int) -> set[int]:
+        """Every object map loaded together with this map by some level."""
+        maps = {map_id}
+        for level in self._catalog.levels:
+            pair = (level.header.object_map_id, level.header.secondary_object_map_id)
+            if map_id in pair:
+                maps.update(m for m in pair if m >= 0)
+        return maps
+
+    def _entry_behavior(self, entry: bytes) -> int:
+        object_id = entry[0] | ((entry[1] & 0x80) << 1)
+        translation, definitions = self.database.translation, self.database.definitions
+        header_id = translation[object_id] if object_id < len(translation) else -1
+        return definitions[header_id].behavior_id if 0 <= header_id < len(definitions) else -1
+
+    def _assign_free_ids(self, map_id: int, entries: list[bytes], new: list[int]) -> None:
+        """Give newly created doors/triggers/balloons/AI nodes an unused ID.
+
+        Copies otherwise keep the source ID; a repeated door/trigger/balloon ID
+        shares the saved course flag 0x10000 << ID (object_functions.c:3576) and
+        a repeated AI node replaces the first in gAINodes (objects.c:7356).
+        Explicit -1 (automatic) is kept.
+        """
+        others = [obj.raw_data for m in self._level_maps_for(map_id) - {map_id}
+                  for obj in self.current_map(m).objects]
+        for position in new:
+            raw = bytearray(entries[position])
+            behavior = self._entry_behavior(raw)
+            pool = [e for i, e in enumerate(entries) if i != position] + others
+            if behavior in entry_limits.SHARED_SLOT_FIELDS:
+                offset = entry_limits.SHARED_SLOT_FIELDS[behavior][1]
+                if raw[offset] != 0xFF:
+                    used = [e[entry_limits.SHARED_SLOT_FIELDS[b][1]] for e in pool
+                            if (b := self._entry_behavior(e)) in entry_limits.SHARED_SLOT_FIELDS]
+                    free = entry_limits.free_value(used, entry_limits.SLOT_COUNT)
+                    raw[offset] = 0xFF if free is None else free  # -1: the game picks a free slot.
+            elif behavior == entry_limits.BHV_AINODE and raw[9] < entry_limits.AINODE_LIMIT:
+                used = [e[9] for e in pool if self._entry_behavior(e) == entry_limits.BHV_AINODE]
+                free = entry_limits.free_value(used, entry_limits.AINODE_LIMIT)
+                if free is not None:
+                    raw[9] = free
+            entries[position] = bytes(raw)
+
     def _install(self, map_id: int, raw: bytes, *, check_references: bool = True) -> None:
         parsed = ObjectMap.from_bytes(raw, self.database, map_id=map_id)
         self._validate_existing_map(map_id, parsed, raw)
+        self._validate_entry_limits(map_id, parsed)
         if check_references:
             self._validate_map_references({map_id: parsed})
         if map_id in self._structures:
@@ -1024,7 +1147,7 @@ class EditSession:
         after = before[:obj.offset] + entry + before[obj.offset + obj.byte_size:]
         self._install(key[0], after)
         self._history[self._cursor:] = [EditChange(key, before, after, label)]
-        self._cursor += 1
+        self._push_done()
         self.last_key = key
         self.last_asset_key = None
         self.last_keys = (key,)
@@ -1090,7 +1213,7 @@ class EditSession:
         if after == group.before:
             return False
         self._history[self._cursor:] = [GroupChange(group.keys, group.before, after, group.label)]
-        self._cursor += 1
+        self._push_done()
         self.last_keys, self.last_key, self.last_asset_key = group.keys, group.keys[0], None
         return True
 
@@ -1136,7 +1259,7 @@ class EditSession:
         if after == move.before:
             return False
         self._history[self._cursor:] = [EditChange(move.key, move.before, after, "Drag object")]
-        self._cursor += 1
+        self._push_done()
         self.last_key = move.key
         self.last_asset_key = None
         return True
@@ -1375,8 +1498,12 @@ class EditSession:
                     self._asset_packed_cache[key] = raw, packed
                     uses = tuple(f"{level.index}: {level.name}" for level in self._catalog.levels if level.header.geometry_id == index)
                     base = self.original_asset(*key)
-                    if imported or geometry_changed(base, raw):
+                    if raw != base:
+                        # Material flags (0x200 hidden, 0x2000 water) change the runtime
+                        # collision/water allocations; any change can move the stream.
                         verify_geometry_stream(raw, packed)
+                        if not imported:
+                            runtime_track_bytes(LevelModel.from_bytes(raw))
                     comparison = self.track_base(index)
                     changes = ((f'Imported track: {LevelModel.from_bytes(base).triangle_count} → {self.track_model(index).triangle_count} faces / {len(self.track_model(index).segments)} segment(s); generated collision and visibility.',) if imported else ())
                     changes += material_changes(LevelModel.from_bytes(comparison), self.track_model(index)) + minimap_changes(comparison, raw) + geometry_changes(LevelModel.from_bytes(comparison), self.track_model(index))
@@ -1423,6 +1550,9 @@ class EditSession:
                                        for i, (a, b) in enumerate(zip(before.frames, after.frames)) if not np.array_equal(a.pixels, b.pixels) or a.header.frame_advance != b.header.frame_advance)
                     else:
                         fields = (f"Anchor {struct.unpack_from('>2h', base, 4)} → {struct.unpack_from('>2h', raw, 4)}",)
+                    if section in TEXTURE_SECTIONS and stored_uncompressed(raw, packed):
+                        fields += ("Stored uncompressed: the recompressed image could not be inflated in place "
+                                   "safely by the game (textures_sprites.c load_texture).",)
                     if not added:
                         diffs.append(AssetDiff(int(section), index, f"{section.name} {index}", len(base), len(raw), len(chunk), len(packed), uses,
                             fields + ("Known uses (compiled HUD/menu uses may also exist): " + "; ".join(details),)))
@@ -1463,8 +1593,36 @@ class EditSession:
                 validate_capacity(self, tuple(self._map_state(m) for m in sorted(self._structures)))
             except ValueError as error:
                 report = replace(report, errors=report.errors+(str(error),))
+        level_errors, level_warnings = self._level_checks()
+        if level_errors or level_warnings:
+            report = replace(report, errors=report.errors+level_errors, warnings=report.warnings+level_warnings)
         self._report_cache = signature, prepared, report
         return prepared, report
+
+    def _level_checks(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Whole-level checks for levels whose object maps or header changed."""
+        errors: list[str] = []
+        warnings: list[str] = []
+        headers = {index for section, index in self._assets if section == AssetType.LEVEL_HEADERS}
+        field = FIELD_BY_KEY['checkpoint_sets']
+        for level in self._catalog.levels:
+            header = self.level_header(level.index)
+            maps = {m for m in (header.object_map_id, header.secondary_object_map_id) if m >= 0}
+            if not (maps & self._modified.keys()) and level.index not in headers:
+                continue
+            label = f'Level {level.index} ({level.name})'
+            level_errors, level_warnings = entry_limits.level_issues(
+                obj for m in sorted(maps) for obj in self.current_map(m).objects)
+            errors.extend(f'{label}: {e}' for e in level_errors)
+            warnings.extend(f'{label}: {w}' for w in level_warnings)
+            original = {int(obj.value('vehicleType', 0)) for m in maps for obj in self.original_map(m).objects
+                        if obj.definition.behavior_id == 13 and not obj.value('isAltCheckpoint', 0)}
+            current = set(self.level_references(level.index).checkpoint_sets)
+            for vehicle, chosen in zip(('Car', 'Hovercraft', 'Plane'), field.read(self.current_asset(AssetType.LEVEL_HEADERS, level.index))):
+                if chosen in original and chosen not in current:
+                    warnings.append(f'{label}: {vehicle} uses checkpoint set {chosen}, which no longer has any '
+                                    'main checkpoints; races on this course will not track laps or guide AI')
+        return tuple(dict.fromkeys(errors)), tuple(dict.fromkeys(warnings))
 
     def export_report(self) -> ExportReport:
         return self._prepare_export()[1]
@@ -1529,7 +1687,8 @@ class EditedRom(RomImage):
         if key in self.session._assets:
             raw = self.session._assets[key]
             if asset_type in TEXTURE_SECTIONS:
-                return pack_texture(raw)
+                # A valid stored form for previews; export recompresses when safe.
+                return store_uncompressed(raw) if raw[0x1D] else raw
             if asset_type == AssetType.LEVEL_MODELS or asset_type in MODEL_ASSETS:
                 return raw if decompress else compress_asset(raw)
             return raw

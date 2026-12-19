@@ -41,6 +41,8 @@ class ExportReport:
     sections: tuple[SectionBudget, ...]
     assets: tuple[AssetDiff, ...]
     errors: tuple[str, ...]
+    # Non-blocking findings: likely game problems the user may still choose to test.
+    warnings: tuple[str, ...] = ()
 
     @property
     def growth_bytes(self) -> int:
@@ -58,7 +60,8 @@ class ExportReport:
     def summary(self) -> str:
         return (f"{'Ready to export' if self.can_export else 'Export blocked'} · "
                 f"{len(self.assets)} changed asset(s) · growth {self.growth_bytes:+,} B · "
-                f"{self.remaining_bytes:,} B padding remaining")
+                f"{self.remaining_bytes:,} B padding remaining"
+                + (f" · {len(self.warnings)} warning(s)" if self.warnings else ""))
 
     def retain_validation_errors(self, previous: ExportReport,
                                  previous_layout_errors: tuple[str, ...]) -> ExportReport:
@@ -79,6 +82,7 @@ class ExportReport:
                  "Padding is ROM storage, not additional game RAM.",
                  "The original ROM remains read-only. Export writes a separate file."]
         lines.extend(f"BLOCKED: {error}" for error in self.errors)
+        lines.extend(f"WARNING: {warning}" for warning in self.warnings)
         if not self.assets:
             lines.extend(("", "No changes. Export is byte-identical to the original ROM."))
         for asset in self.assets:

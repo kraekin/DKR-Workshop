@@ -79,9 +79,17 @@ def test_each_writer_changes_only_verified_material_bytes(session: EditSession) 
         new = LevelModel.from_bytes(new_raw)
         assert_geometry_preserved(model, new)
         assert np.all((np.frombuffer(raw, np.uint8) ^ np.frombuffer(new_raw, np.uint8)) & ~editable_mask(model) == 0)
-    # The loader encoding is deliberately preserved and previewed, not rewritten.
-    new = LevelModel.from_bytes(edit_materials(raw, (MaterialEdit("color", (0, 0), (1, 1, 91, 255)),), session.material_references))
-    assert new.segments[0].render_colors[0].tolist() == [128, 128, 128, 91]
+    # The loader's R=G=1 vertex-alpha marker is refused when painted by accident (tracks.c:2909)...
+    with pytest.raises(ValueError, match="vertex-alpha marker"):
+        edit_materials(raw, (MaterialEdit("color", (0, 0), (1, 1, 91, 255)),), session.material_references)
+    # ...but an existing marker stays editable and is previewed, not rewritten.
+    marked = next(((m, s.index, int(i)) for m in range(55) for s in session.track_model(m).segments
+                   for i in np.flatnonzero((s.colors[:, 0] == 1) & (s.colors[:, 1] == 1))), None)
+    if marked is not None:
+        m, seg, row = marked
+        new = LevelModel.from_bytes(edit_materials(session.track_model(m).raw_data,
+            (MaterialEdit("color", (seg, row), (1, 1, 91, 255)),), session.material_references))
+        assert new.segments[seg].render_colors[row].tolist() == [128, 128, 128, 91]
 
 
 def test_reference_assignment_restores_legacy_metadata_and_pass_limits(session: EditSession) -> None:

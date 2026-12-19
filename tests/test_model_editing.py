@@ -79,7 +79,23 @@ def test_mesh_replacement_retains_topology_mapping_and_opaque_bytes(library: Obj
         model.mesh.segments[0].vertices+np.array([1, 0, 0]))
     np.testing.assert_array_equal(parsed.mesh.indices, model.mesh.indices)
     np.testing.assert_array_equal(parsed.animated_indices, model.animated_indices)
-    assert after[:0x58] == model.raw_data[:0x58]
+    # Only the collision reach (0x3C) may widen to enclose moved vertices (objects.c:4994).
+    assert after[:0x3C] == model.raw_data[:0x3C] and after[0x40:0x58] == model.raw_data[0x40:0x58]
+    reach = struct.unpack_from('>f', after, 0x3C)[0]
+    extent = float(np.linalg.norm(parsed.mesh.segments[0].vertices.astype(np.float64), axis=1).max())
+    assert reach >= struct.unpack_from('>f', model.raw_data, 0x3C)[0] and (reach >= extent or after[0x3C:0x40] == model.raw_data[0x3C:0x40])
+
+
+def test_enlarging_vertex_edit_grows_collision_reach(library: ObjectLibrary) -> None:
+    model = library.model(16)
+    vertices = model.mesh.segments[0].vertices
+    far = int(np.argmax(np.linalg.norm(vertices.astype(np.float64), axis=1)))
+    before = struct.unpack_from('>f', model.raw_data, 0x3C)[0]
+    target = tuple(int(v) for v in np.clip(vertices[far].astype(np.int64) * 4 + 4000, -32768, 32767))
+    after = edit_mesh(model.raw_data, 'vertex', far, target)
+    assert struct.unpack_from('>f', after, 0x3C)[0] >= max(before, float(np.linalg.norm(target)))
+    shrunk = edit_mesh(model.raw_data, 'vertex', far, tuple(int(v) for v in vertices[far] // 2))
+    assert shrunk[0x3C:0x40] == model.raw_data[0x3C:0x40]
 
 
 @pytest.mark.parametrize('offset', [0, 4, 8, 0xC, 0x10, 0x14, 0x18, 0x1A, 0x1C, 0x20, 0x22,

@@ -182,8 +182,12 @@ def catalog(session: EditSession) -> tuple[ObjectTemplate, ...]:
 def diagnostics(session: EditSession, objects: tuple[LevelObject, ...], *, deleting: bool = False) -> tuple[str, ...]:
     lines = ['Object additions share runtime pools, asset caches and interaction/shadow buffers with the active scene.']
     for obj in objects:
-        if obj.definition.behavior_id in (13, 16, 49):
+        if obj.definition.behavior_id in (13, 49):
             lines.append(f'{obj.definition.name}: identity/order/link fields are copied verbatim; update IDs and links manually. No automatic graph repair.')
+        elif obj.definition.behavior_id == 16:
+            lines.append(f'{obj.definition.name}: new copies get the next unused node ID; links are copied verbatim, so reconnect them manually. No automatic graph repair.')
+        elif obj.definition.behavior_id in (14, 55, 77):
+            lines.append(f'{obj.definition.name}: new copies get the next unused door/trigger/balloon ID (0-15), which selects a saved course flag; other settings are copied.')
         if deleting:
             maps = {obj.map_id}
             for level in session._catalog.levels:

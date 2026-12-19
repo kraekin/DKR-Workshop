@@ -243,7 +243,7 @@ class DecompAssets:
 
     root: Path
     manifest: JsonObject = field(repr=False)
-    _sections: dict[AssetType, JsonObject] = field(default_factory=dict, repr=False)
+    _sections: dict[str, JsonObject] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
@@ -281,24 +281,27 @@ class DecompAssets:
             raise AssetError("Manifest filename points outside the selected asset directory")
         return path
 
-    def section_manifest(self, asset_type: AssetType) -> JsonObject:
-        if asset_type not in self._sections:
+    def section_manifest(self, asset_type: AssetType | str) -> JsonObject:
+        """Section JSON by AssetType or by the extractor's ``ASSET_*`` section ID."""
+        name = asset_type if isinstance(asset_type, str) else f"ASSET_{asset_type.name}"
+        if name not in self._sections:
             try:
-                info = self.manifest["assets"]["sections"][f"ASSET_{asset_type.name}"]
+                info = self.manifest["assets"]["sections"][name]
                 path = self._path(self.root, info["filename"])
             except (KeyError, TypeError) as error:
-                raise AssetError(f"Missing section manifest for ASSET_{asset_type.name}") from error
-            self._sections[asset_type] = self.read_json(path)
-        return self._sections[asset_type]
+                raise AssetError(f"Missing section manifest for {name}") from error
+            self._sections[name] = self.read_json(path)
+        return self._sections[name]
 
-    def order(self, asset_type: AssetType) -> tuple[str, ...]:
+    def order(self, asset_type: AssetType | str) -> tuple[str, ...]:
+        name = asset_type if isinstance(asset_type, str) else f"ASSET_{asset_type.name}"
         section = self.section_manifest(asset_type)
         if "filename" in section and "files" not in section:
-            return (f"ASSET_{asset_type.name}",)
+            return (name,)
         try:
             order = section["files"]["order"]
         except (KeyError, TypeError) as error:
-            raise AssetError(f"Missing files/order for ASSET_{asset_type.name}") from error
+            raise AssetError(f"Missing files/order for {name}") from error
         if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
             raise AssetError("Manifest files/order must be an array of build IDs")
         if len(set(order)) != len(order):

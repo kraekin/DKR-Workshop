@@ -97,6 +97,10 @@ ANIMATION_PARAMETERS: dict[str, ParameterInfo] = {
 
 # object_functions.c:obj_init/loop_fish, obj_init_butterfly,
 # obj_init/loop_texscroll; objects.c:render_misc_object (fish height scale).
+# objects.c:261 and object_functions.c:3440/3576/3931.
+SHARED_ID = ('-1 picks a free slot automatically; 0-15 fixed. Doors, triggers and golden balloons share one '
+             '16-slot table and one saved course flag per ID, so keep IDs unique within a level. New copies get a free ID.')
+
 PARAMETER_LABELS: dict[int, dict[str, ParameterInfo]] = {
     3: {
         'unk8': ParameterInfo('Swim radius', 'Horizontal figure-eight path radius in game units.'),
@@ -108,8 +112,18 @@ PARAMETER_LABELS: dict[int, dict[str, ParameterInfo]] = {
         'unkF': ParameterInfo('Swim path yaw', 'Orientation of the horizontal path: 256 units per revolution.'),
     },
     13: CHECKPOINT_PARAMETERS,
-    14: {'unk10': ParameterInfo('Blocked vehicle mask', 'Vehicles prevented from opening the door: bit 0=Car, bit 1=Hovercraft, bit 2=Plane.')},
-    17: {'unk8': ParameterInfo('Unused byte (0x08)', 'The Revision 1 weapon-balloon initializer does not read this field; its original purpose is unknown.')},
+    14: {
+        'unk10': ParameterInfo('Blocked vehicle mask', 'Vehicles prevented from opening the door: bit 0=Car, bit 1=Hovercraft, bit 2=Plane.'),
+        'doorID': ParameterInfo('Door ID', SHARED_ID),
+        'keyID': ParameterInfo('Key ID', 'World key (0-15) that opens this door; -1 needs no key. Matches the key object\'s keyID.'),
+        'openRotation': ParameterInfo('Open rotation', 'Absolute open yaw in the low six bits (64 units per revolution); rotating the door turns it too.'),
+    },
+    16: {'nodeID': ParameterInfo('Node ID', 'AI node ID. IDs 0-127 are stored in a 128-entry table (objects.c:7341); duplicates replace each other. New copies get a free ID.')},
+    17: {
+        'unk8': ParameterInfo('Unused byte (0x08)', 'The Revision 1 weapon-balloon initializer does not read this field; its original purpose is unknown.'),
+        'balloonType': ParameterInfo('Balloon type', 'Weapon given, also used as the model index without a bounds check (object_functions.c:4674).',
+            ((0, 'Boost'), (1, 'Missile'), (2, 'Trap'), (3, 'Shield'), (4, 'Magnet'))),
+    },
     29: {
         'unkA': ParameterInfo('U scroll speed', 'Signed horizontal scroll rate; 128 units correspond to one texel per NTSC tick.'),
         'unkB': ParameterInfo('V scroll speed', 'Signed vertical scroll rate; 128 units correspond to one texel per NTSC tick.'),
@@ -131,10 +145,13 @@ PARAMETER_LABELS: dict[int, dict[str, ParameterInfo]] = {
     39: {'unk8': ParameterInfo('Bridge timer ID', 'Timer started by this switch when a racer is within 45 game units.')},
     49: ANIMATION_PARAMETERS,
     55: {
+        'index': ParameterInfo('Trigger ID', SHARED_ID),
         'unkB': ParameterInfo('Message ID', 'Text requested on crossing. 255 disables the message.'),
         'unkC': ParameterInfo('Release ambient actor ID', 'Values 0–127 release a waiting ambient actor. The game adds 128 and wraps to eight bits; 255 disables the request.'),
         'unkD': ParameterInfo('Excluded racer mask', 'Bit 0 excludes computer racers; bit 1 excludes human racers from activating this trigger.'),
     },
+    64: {'keyID': ParameterInfo('Key ID', 'Key bit set when collected (low four bits); doors with the same keyID open.')},
+    77: {'balloonID': ParameterInfo('Balloon ID', SHARED_ID)},
     61: {
         'unk8': ParameterInfo('Roaming / trigger radius', 'Radius used to search for nearby racers or butterfly targets; some flight states use twice this radius.'),
         'unkA': ParameterInfo('Texture variant', 'Selects the butterfly texture; variant 2 also changes flight behavior.'),

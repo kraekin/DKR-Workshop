@@ -44,9 +44,6 @@ def continuity_issues(objects: tuple[LevelObject, ...], group: int) -> tuple[Rou
         for i, obj in enumerate(route):
             other = route[(i + 1) % len(route)]
             distance = float(np.linalg.norm(np.asarray(other.position, float) - obj.position))
-            values = [obj.value(field) for field in LATERAL]
-            if values != sorted(values):
-                issues.append(RouteIssue("lane-order", f"CP {obj.value('index')}: lane offsets cross their numeric order; review intended AI lanes.", (obj.key,)))
             for lane in range(4):
                 separation = float(np.linalg.norm(np.asarray(lane_point(other, lane)) - lane_point(obj, lane)))
                 if separation > max(distance * 2, distance + 512):

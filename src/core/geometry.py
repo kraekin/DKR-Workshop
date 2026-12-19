@@ -216,7 +216,28 @@ def validate_geometry(original: bytes, updated: bytes) -> LevelModel:
         if np.any(np.einsum('ij,ij->i', source_before, source_after) <= 0):
             raise ValueError('Move degenerates or reverses a float32 collision plane')
     runtime_track_bytes(new, profile.facets)
+    _check_folded_edges(profile.model, new)
     return new
+
+
+def _check_folded_edges(before: LevelModel, after: LevelModel) -> None:
+    """Refuse moves that fold an edge flat, as imports do (track_import.validate_import_runtime).
+
+    The runtime bisector plane between two neighbouring faces degenerates when
+    they fold onto each other; stock tracks may already carry a few, so only
+    newly degenerate planes are refused.
+    """
+    from src.core.track_rebuild import RebuildError, runtime_track
+    try:
+        old = runtime_track(before)
+    except RebuildError:
+        return
+    new = runtime_track(after)
+    for a, b in zip(old.segments, new.segments):
+        weak_before = np.linalg.norm(a.planes[:, :3], axis=1) < .5
+        weak_after = np.linalg.norm(b.planes[:, :3], axis=1) < .5
+        if len(weak_before) == len(weak_after) and np.any(weak_after & ~weak_before):
+            raise ValueError('Move folds an edge flat and produces a degenerate collision bisector')
 
 
 def move_vertices(original: bytes, current: bytes, keys: Sequence[VertexKey], delta: Position) -> bytes:

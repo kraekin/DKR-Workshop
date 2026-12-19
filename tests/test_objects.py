@@ -227,3 +227,38 @@ def test_malformed_extracted_parameters_are_rejected(tmp_path: Path,field: str,v
     source=DecompAssets.from_directory(tmp_path)
     with pytest.raises(ObjectError,match='parameter'):
         load_object_map(source,0,load_object_database(source))
+
+
+def test_extracted_symbolic_hints_and_omitted_minus_one_fields(tmp_path: Path) -> None:
+    """cStructGltfHelper.cpp writes Enum/AssetId/Object hints as names and omits -1 values."""
+    documents = {
+        'assets.meta.json': {'@dkr-version': 'us.v80', 'assets': {'sections': {
+            'ASSET_OBJECTS': {'filename': 'objects.meta.json'}, 'ASSET_LEVEL_OBJECT_MAPS': {'filename': 'maps.meta.json'},
+            'ASSET_LEVEL_OBJECT_TRANSLATION_TABLE': {'filename': 'translation.meta.json'},
+            'ASSET_GAME_TEXT': {'filename': 'text.meta.json'}}}},
+        'objects.meta.json': {'files': {'order': ['OBJ_BALLOON', 'OBJ_ANIM'], 'sections': {
+            'OBJ_BALLOON': {'filename': 'balloon.json'}, 'OBJ_ANIM': {'filename': 'anim.json'}}}},
+        'maps.meta.json': {'files': {'order': ['MAP_TEST'], 'sections': {'MAP_TEST': {'filename': 'map.json'}}}},
+        'text.meta.json': {'files': {'order': ['TEXT_0', 'TEXT_1'], 'sections': {}}},
+        'translation.meta.json': {'filename': 'translation.json'},
+        'translation.json': {'type': 'LevelObjectTranslationTable', 'table': ['OBJ_BALLOON', 'OBJ_ANIM']},
+        'balloon.json': {'type': 'ObjectHeader', 'behavior': 'BHV_WEAPON_BALLOON', 'internal-name': 'balloon'},
+        'anim.json': {'type': 'ObjectHeader', 'behavior': 'BHV_ANIMATION', 'internal-name': 'anim'},
+        'map.json': {'type': 'LevelObjectMap', 'objects': 'map.gltf'},
+        'map.gltf': {'nodes': [{'name': 'objects', 'children': [1, 2, 3]},
+            {'translation': [0, 0, 0], 'extras': {'id': 'OBJ_BALLOON', 'balloonType': 'BALLOON_TYPE_SHIELD'}},
+            {'translation': [0, 0, 0], 'extras': {'id': 'OBJ_ANIM', 'messageId': 'TEXT_1', 'objectIdToSpawn': 'OBJ_BALLOON'}},
+            {'translation': [0, 0, 0], 'extras': {'id': 'OBJ_ANIM'}}]},
+    }
+    for name, document in documents.items():
+        (tmp_path / name).write_text(json.dumps(document))
+    source = DecompAssets.from_directory(tmp_path)
+    balloon, actor, empty = load_object_map(source, 0, load_object_database(source)).objects
+    assert balloon.value('balloonType') == 3
+    assert actor.value('messageId') == 1 and actor.value('objectIdToSpawn') == 0
+    assert empty.value('objectIdToSpawn') == -1 and empty.value('pauseFrameCount') == -1
+    assert empty.value('animationStartDelay') == -1
+    documents['map.gltf']['nodes'][1]['extras']['balloonType'] = 'BALLOON_TYPE_BANANA'
+    (tmp_path / 'map.gltf').write_text(json.dumps(documents['map.gltf']))
+    with pytest.raises(ObjectError, match='BALLOON_TYPE_BANANA'):
+        load_object_map(DecompAssets.from_directory(tmp_path), 0, load_object_database(source))

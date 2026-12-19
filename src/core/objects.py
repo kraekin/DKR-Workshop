@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import math
+import re
 import struct
 from typing import Any
 
@@ -433,9 +434,16 @@ class LevelObject:
     @property
     def yaw(self) -> float | None:
         value = self.value('angleY')
-        if type(value) in (int, float):
-            return float(value) * (2 * math.pi / (65536 if self.definition.behavior_id == 1 else 64))
-        return None
+        if type(value) not in (int, float):
+            return None
+        # Units per turn: the field's DivideBy hint (laser gun 256: object_functions.c:330),
+        # raw s16 angles for behaviour 1 and the lens flare (weather.c:626), and the
+        # character flag's s16 << 10 (object_functions.c:1086) matches the 64 default.
+        hint = next((field[4] for field in ENTRY_LAYOUTS[max(0, self.definition.behavior_id)][1]
+                     if field[0] == 'angleY'), '')
+        match = re.search(r'DivideBy:(\d+)', hint)
+        turn = int(match.group(1)) if match else 65536 if self.definition.behavior_id in (1, 43) else 64
+        return float(value) * (2 * math.pi / turn)
 
 
 @dataclass(frozen=True)
@@ -482,6 +490,31 @@ class ObjectMap:
         return cls(map_id, tuple(objects), size, data[:16], data[end:])
 
 
+# include/enums.h symbols named by level_object_entries.h "Enum:" hints.
+GLTF_ENUMS: dict[str, dict[str, int]] = {
+    'Vehicle': {'VEHICLE_CAR': 0, 'VEHICLE_HOVERCRAFT': 1, 'VEHICLE_PLANE': 2, 'VEHICLE_FLYING_CAR': 3,
+                'VEHICLE_LOOPDELOOP': 4, 'VEHICLE_BOSSES': 5, 'VEHICLE_TRICKY': 5, 'VEHICLE_BLUEY': 6,
+                'VEHICLE_SMOKEY': 7, 'VEHICLE_PTERODACTYL': 8, 'VEHICLE_SNOWBALL': 9, 'VEHICLE_CARPET': 10,
+                'VEHICLE_BUBBLER': 11, 'VEHICLE_WIZPIG': 12, 'VEHICLE_ROCKET': 13, 'VEHICLE_NO_OVERRIDE': -1},
+    'WarpFlag': {'WARP_FLAG_NORMAL': -1, 'WARP_FLAG_BOSS_1': 0, 'WARP_FLAG_BOSS_2': 1},
+    'BalloonType': {'BALLOON_TYPE_BOOST': 0, 'BALLOON_TYPE_MISSILE': 1, 'BALLOON_TYPE_TRAP': 2,
+                    'BALLOON_TYPE_SHIELD': 3, 'BALLOON_TYPE_MAGNET': 4},
+}
+
+
+def _gltf_symbol(source: DecompAssets, database: ObjectDatabase, hint: str, value: str, name: str) -> int:
+    """Resolve cStructGltfHelper.cpp's symbolic extras back to stored integers."""
+    try:
+        if hint.startswith('Enum:'):
+            return GLTF_ENUMS[hint.split(':', 1)[1].split(',')[0].strip()][value]
+        if hint.startswith('AssetId:'):
+            return source.order(hint.split(':', 1)[1].split(',')[0].strip()).index(value)
+        # Object: first translation-table slot naming this header build ID.
+        return database.translation.index(source.order(AssetType.OBJECTS).index(value))
+    except (KeyError, ValueError, AssetError) as error:
+        raise ObjectError(f'Unknown extracted {name} value {value!r}') from error
+
+
 def _gltf_map(source: DecompAssets, map_id: int, database: ObjectDatabase, document: dict[str, Any], path: Path) -> ObjectMap:
     if document.get('type') != 'LevelObjectMap':
         raise ObjectError('Expected LevelObjectMap JSON')
@@ -522,7 +555,14 @@ def _gltf_map(source: DecompAssets, map_id: int, database: ObjectDatabase, docum
         length, fields = ENTRY_LAYOUTS[max(0, definition.behavior_id)]
         parameters: list[ObjectParameter] = []
         for name, location, format, count, hint in fields:
-            value = extras.get(name, (0,) * count if count > 1 else 0)
+            # cStructGltfHelper.cpp omits AssetId/Object/Time fields whose value is -1.
+            missing = -1 if hint.startswith(('AssetId', 'Object', 'Time')) else 0
+            value = extras.get(name, (missing,) * count if count > 1 else missing)
+            if hint.startswith('Time') and value == -1:
+                parameters.append(ObjectParameter(name, location, format, -1))
+                continue
+            if hint.startswith(('Enum:', 'AssetId:', 'Object')) and isinstance(value, str):
+                value = _gltf_symbol(source, database, hint, value, name)
             if hint.startswith(('Angle','Scale','Time')):
                 try:
                     if type(value) not in (int,float) or not math.isfinite(value):

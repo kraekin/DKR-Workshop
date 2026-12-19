@@ -22,6 +22,7 @@ class DeferredEdits(QObject):
             self.timer.start(0)
 
     def flush(self) -> None:
+        # A nested flush (from inside a callback) leaves draining to the outer loop.
         if self.flushing:
             return
         self.timer.stop()
@@ -31,6 +32,9 @@ class DeferredEdits(QObject):
                 self.pending.popleft()()
         finally:
             self.flushing = False
+            # If a callback raised, the rest still run on the next event-loop turn.
+            if self.pending:
+                self.timer.start(0)
 
 
 def defer_edit(owner: QObject, callback: Callable[[], None]) -> None:

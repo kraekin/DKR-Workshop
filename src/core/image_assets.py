@@ -12,7 +12,7 @@ import zlib
 import numpy as np
 from PIL import Image, PngImagePlugin
 
-from src.core.compression import decompress_rare
+from src.core.compression import CompressionError, audit_inplace_rare, decompress_rare
 from src.core.rom import AssetType, RomImage, DecompAssets
 from src.core.textures import (Texture, TextureHeader, TextureFormat, SpriteAsset,
     TextureError, Pixels, BITS, image_size, decode_pixels, deinterlace, load_sprite, load_texture)
@@ -72,14 +72,55 @@ def unpack_texture(data: bytes) -> bytes:
     return data[:32] + decompress_rare(data[32:]) if outer.compressed else data
 
 
+def texture_inplace_error(packed: bytes, decoded_length: int) -> str | None:
+    """Check one compressed texture against load_texture's in-place inflate layout.
+
+    textures_sprites.c:508-521 allocates ``decoded + 32`` bytes (plus trailing
+    display lists), DMAs the asset to ``align16(tex + decoded + 32 - assetSize)``
+    and inflates the stream after the 32-byte outer header into ``tex``. A stream
+    larger than its decoded texture would be staged before the allocation;
+    a nearly incompressible one can be overwritten before it is read.
+    Allocations are 16-byte aligned (memory.c). Bytes after the stream are the
+    allocated display-list area, so bounded lookahead into them is harmless.
+    """
+    stream = packed[32:]
+    gap = decoded_length - len(stream)
+    if gap < 0:
+        return (f"compressed stream ({len(stream):,} B) is larger than the decoded texture "
+                f"({decoded_length:,} B); the game would load it before its memory block")
+    tail = 16
+    slack = 32 - gap % 16 + tail
+    try:
+        audit_inplace_rare(stream + bytes(tail), workspace=decoded_length + slack, slack=slack)
+    except CompressionError as error:
+        return str(error)
+    return None
+
+
+def store_uncompressed(raw: bytes) -> bytes:
+    """The decoded texture as a raw asset; load_texture reads it without inflating."""
+    out = bytearray(raw[32:])
+    out[0x1D] = 0  # First header's isCompressed is the only flag load_texture reads.
+    return bytes(out)
+
+
 def pack_texture(raw: bytes) -> bytes:
+    """Recompress an edited texture, or store it raw when in-place loading is unsafe."""
     outer = TextureHeader.from_bytes(raw)
     if not outer.compressed:
         return raw
     decoded = raw[32:]
     compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
     result = raw[:32] + struct.pack("<IB", len(decoded), 9) + compressor.compress(decoded) + compressor.flush()
-    return result + bytes(-len(result) % 16)
+    result += bytes(-len(result) % 16)
+    if texture_inplace_error(result, len(decoded)) is not None:
+        return store_uncompressed(raw)
+    return result
+
+
+def stored_uncompressed(raw: bytes, packed: bytes) -> bool:
+    """True when pack_texture fell back to a raw asset for a compressed texture."""
+    return TextureHeader.from_bytes(raw).compressed and not TextureHeader.from_bytes(packed).compressed
 
 
 @dataclass(frozen=True)
@@ -109,8 +150,9 @@ def frame_spans(raw: bytes) -> tuple[FrameSpan, ...]:
 
 
 def texture_from_raw(raw: bytes, texture_id: int = 0, palettes: bytes = b"") -> Texture:
-    # Decoder consumes the existing on-disk wrapping, not our editable container.
-    return Texture.from_bytes(pack_texture(raw), texture_id=texture_id, palettes=palettes)
+    # Decode the editable container directly; recompressing is only needed at export.
+    data = store_uncompressed(raw) if TextureHeader.from_bytes(raw).compressed else raw
+    return Texture.from_bytes(data, texture_id=texture_id, palettes=palettes)
 
 
 def _palette(span: FrameSpan, palettes: bytes) -> bytes | None:

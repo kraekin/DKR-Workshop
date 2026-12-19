@@ -181,6 +181,22 @@ def validate_mesh(original: bytes, raw: bytes) -> ObjectModel:
     return model
 
 
+def _grow_reach(original: bytes, result: bytearray) -> None:
+    """Widen the collision reach (ObjectModel 0x3C) when vertex edits enlarge the mesh.
+
+    objects.c:4994 and :5254 skip collision tests beyond this local radius, so
+    geometry moved outside it would never collide. Matches object_rebuild.py.
+    """
+    def extent(data: bytes) -> float:
+        vertices = ObjectModel.from_bytes(data).mesh.segments[0].vertices.astype(np.float64)
+        return float(np.linalg.norm(vertices, axis=1).max()) if len(vertices) else 0.0
+    grown = extent(bytes(result))
+    if grown <= extent(original):
+        return
+    previous = struct.unpack_from('>f', result, 0x3C)[0]
+    struct.pack_into('>f', result, 0x3C, min(100000.0, max(previous, float(math.ceil(grown)))))
+
+
 def edit_mesh(raw: bytes, kind: str, index: int, values: object) -> bytes:
     model = ObjectModel.from_bytes(raw)
     result = bytearray(raw)
@@ -192,6 +208,8 @@ def edit_mesh(raw: bytes, kind: str, index: int, values: object) -> bytes:
         targets = linked_vertices(model, index) if kind == 'vertex' else (index,)
         for i in targets:
             struct.pack_into('>3h' if kind == 'vertex' else '>4B', result, start+i*10+(0 if kind == 'vertex' else 6), *val)
+        if kind == 'vertex':
+            _grow_reach(raw, result)
     elif kind == 'uv':
         integer(index, 0, model.mesh.triangle_count-1)
         val = array(values, (6,), -32768, 32767)
@@ -330,6 +348,7 @@ def import_mesh_obj(raw: bytes, text: str) -> bytes:
     start = struct.unpack_from('>I', raw, 4)[0]
     for i, p in enumerate(positions):
         struct.pack_into('>3h', result, start+i*10, *p)
+    _grow_reach(raw, result)
     validate_mesh(raw, bytes(result))
     return bytes(result)
 

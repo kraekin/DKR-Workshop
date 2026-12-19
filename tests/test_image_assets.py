@@ -365,3 +365,51 @@ def test_image_projects_cannot_bypass_field_gates(session: EditSession, tmp_path
         doc["asset_edits"][0]["bytes"].append({"offset": 12, "value": raw[12] ^ 1})
     path = tmp_path / "bad.dkrproj"; path.write_text(json.dumps(doc))
     with pytest.raises(ValueError): EditSession.load_project(path)
+
+
+def test_incompressible_texture_edits_are_stored_raw_for_in_place_loading(tmp_path: Path) -> None:
+    """textures_sprites.c:508-521 stages compressed data at the end of its own block."""
+    from src.core.image_assets import texture_inplace_error, stored_uncompressed
+    session = EditSession(RomImage.from_file(next(Path.cwd().glob("*.z64"))))
+    rng = np.random.default_rng(7)
+    section, index = AssetType.TEXTURES_2D, None
+    for candidate in range(session.rom.count(section)):
+        base = session.original_asset(section, candidate)
+        header = TextureHeader.from_bytes(base)
+        if (header.compressed and header.format in (TextureFormat.RGBA16, TextureFormat.RGBA32)
+                and len(texture_from_raw(base).frames) == 1):
+            index = candidate
+            break
+    assert index is not None
+    frame = texture_from_raw(session.original_asset(section, index)).frames[0]
+    noise = rng.integers(0, 256, frame.pixels.shape, dtype=np.uint8)
+    assert session.import_image(section, index, 0, noise)
+    raw = session.current_asset(section, index)
+    recompressed = raw[:32] + compress_asset(raw[32:])
+    assert texture_inplace_error(recompressed, len(raw) - 32) is not None
+    packed = pack_texture(raw)
+    assert stored_uncompressed(raw, packed) and packed[0x1D] == 0
+    assert packed[:0x1D] == raw[32:32+0x1D] and packed[0x1E:] == raw[32+0x1E:]
+    report = session.export_report()
+    assert report.can_export
+    diff = next(d for d in report.assets if d.section == int(section) and d.index == index)
+    assert any('Stored uncompressed' in change for change in diff.changes)
+    data = session.build_rom()
+    rebuilt = parse_asset_lut(data, LUT_START, LUT_END)
+    table = rebuilt[int(section) + 1]
+    offsets = struct.unpack_from('>2I', data, table.start + 4 * index)
+    stored = data[rebuilt[int(section)].start + offsets[0]:rebuilt[int(section)].start + offsets[1]]
+    assert stored[0x1D] == 0
+    from src.core.textures import Texture
+    assert np.array_equal(Texture.from_bytes(stored).frames[0].pixels, texture_from_raw(raw).frames[0].pixels)
+
+
+def test_stock_texture_repacks_pass_the_in_place_model(session: EditSession) -> None:
+    from src.core.image_assets import texture_inplace_error
+    for section in TEXTURE_SECTIONS:
+        for index in range(0, session.rom.count(section), 37):
+            data = session.rom.read_asset(section, index)
+            if TextureHeader.from_bytes(data).compressed:
+                raw = unpack_texture(data)
+                assert texture_inplace_error(data, len(raw) - 32) is None
+                assert pack_texture(raw)[0x1D] == 1

@@ -58,6 +58,9 @@ def research_fields(obj: LevelObject) -> tuple[ResearchField, ...]:
     return tuple(fields)
 
 
+BYTE_ROWS = 256  # per-asset byte rows before the comparison summarises the rest
+
+
 def compare_sessions(current: EditSession, saved: EditSession) -> tuple[tuple[str, str, str, str], ...]:
     """Read-only saved/current comparison, including unclassified bytes and notes."""
     rows: list[tuple[str, str, str, str]] = []
@@ -82,11 +85,25 @@ def compare_sessions(current: EditSession, saved: EditSession) -> tuple[tuple[st
             for offset, (old, new) in enumerate(zip(a.raw_data or b"", b.raw_data or b"")):
                 if old != new:
                     rows.append((location, f"Raw byte 0x{offset:02X}", f"0x{old:02X}", f"0x{new:02X}"))
+    def asset(session: EditSession, key) -> bytes | None:
+        # Custom (appended) assets exist in only one of the sessions.
+        try:
+            return session.current_asset(*key)
+        except (ValueError, IndexError, KeyError):
+            return None
     for key in sorted(set(current._assets) | set(saved._assets)):
-        old, new = saved.current_asset(*key), current.current_asset(*key)
-        for offset, (a, b) in enumerate(zip(old, new)):
-            if a != b:
-                rows.append((f"{key[0].name} {key[1]}", f"Byte 0x{offset:02X}", f"0x{a:02X}", f"0x{b:02X}"))
+        old, new = asset(saved, key), asset(current, key)
+        location = f"{key[0].name} {key[1]}"
+        if old is None or new is None:
+            rows.append((location, "Asset", "Absent" if old is None else f"{len(old):,} B", "Absent" if new is None else f"{len(new):,} B"))
+            continue
+        if len(old) != len(new):
+            rows.append((location, "Decoded size", f"{len(old):,} B", f"{len(new):,} B"))
+        differing = [offset for offset, (a, b) in enumerate(zip(old, new)) if a != b]
+        for offset in differing[:BYTE_ROWS]:
+            rows.append((location, f"Byte 0x{offset:02X}", f"0x{old[offset]:02X}", f"0x{new[offset]:02X}"))
+        if len(differing) > BYTE_ROWS:
+            rows.append((location, "More bytes", "", f"{len(differing) - BYTE_ROWS:,} more differing bytes"))
     if current.experiment_name != saved.experiment_name:
         rows.append(("Project notes", "Label", saved.experiment_name, current.experiment_name))
     for map_id, index, field in sorted(set(current._notes) | set(saved._notes)):

@@ -187,6 +187,11 @@ def edit_materials(raw: bytes, edits: Sequence[MaterialEdit], refs: Sequence[Tex
                 offset = vertices + 10 * _index(row, s.vertex_count, "Vertex") + 6
                 if not isinstance(edit.value, tuple) or len(edit.value) != 4 or any(type(v) is not int for v in edit.value):
                     raise ValueError("RGBA requires four byte integers")
+                # tracks.c:2909-2915 turns R=1,G=1 into grey RGB with alpha=B at load.
+                # Keep existing markers editable, but do not create one by accident.
+                if edit.value[:2] == (1, 1) and tuple(raw[offset:offset + 2]) != (1, 1):
+                    raise ValueError("R=1, G=1 is the game's hidden vertex-alpha marker: the vertex would load as "
+                                     "grey (128,128,128) with alpha = B. Use another R or G value")
                 struct.pack_into(">4B", out, offset, *edit.value)
             elif edit.kind == "uv":
                 offset = faces + 16 * _index(row, s.triangle_count, "Triangle") + 4

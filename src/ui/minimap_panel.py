@@ -147,7 +147,7 @@ class MinimapPanel(QWidget):
                 control.textChanged.connect(self._draft_changed)
             else:
                 control = QSpinBox(body)
-                control.setRange(*( (0, 65535) if field.key == "rotation" else (0, 255) if field.format == ">B" else (-32768, 32767)))
+                control.setRange(*( (0, 359) if field.key == "rotation" else (0, 255) if field.format == ">B" else (-32768, 32767)))
                 control.setKeyboardTracking(False)
                 control.valueChanged.connect(self._draft_changed)
             control.setAccessibleName(field.label)

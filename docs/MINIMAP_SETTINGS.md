@@ -23,7 +23,7 @@ Offsets are relative to the complete inflated LevelModel entry. The header is
 | Offset | Format | Editor field / meaning |
 |---|---|---|
 |0x20|s32|Existing sprite index, replaced by a runtime pointer after loading|
-|0x24|u16|Marker rotation in degrees; source converts with integer `(degrees * 65535) / 360`|
+|0x24|u16|Marker rotation in degrees, 0–359; source converts with integer `(degrees * 65535) / 360` in signed 32-bit, which overflows above 32768, so the editor limits it to 0–359|
 |0x26|u16|Unknown, protected|
 |0x28, 0x2C|f32, f32|Marker X / Z scale multipliers; do not resize the image|
 |0x30, 0x32|s16, s16|Adventure 1 marker X / Y offsets in HUD units|

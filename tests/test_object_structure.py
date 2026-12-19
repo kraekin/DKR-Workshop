@@ -32,6 +32,15 @@ def session(rom: RomImage) -> EditSession:
     return EditSession(rom)
 
 
+def without_assigned_id(session: EditSession, raw: bytes) -> bytes:
+    """Entry bytes with the ID that add/duplicate reassigns (entry_limits) masked out."""
+    from src.core import entry_limits
+    behavior = session._entry_behavior(raw)
+    offset = (entry_limits.SHARED_SLOT_FIELDS[behavior][1] if behavior in entry_limits.SHARED_SLOT_FIELDS
+              else 9 if behavior == entry_limits.BHV_AINODE else None)
+    return raw if offset is None else raw[:offset] + b'?' + raw[offset + 1:]
+
+
 def test_all_304_catalog_types_add_edit_delete_and_undo_without_type_gates(session: EditSession) -> None:
     catalog = session.object_catalog
     assert len(catalog) == 304 and len({t.object_id for t in catalog}) == 304
@@ -42,7 +51,7 @@ def test_all_304_catalog_types_add_edit_delete_and_undo_without_type_gates(sessi
         key = session.add_object(5, template, (123, 45, -678))
         obj = session.object(key)
         assert obj.object_id == template.object_id and obj.position == (123, 45, -678)
-        assert obj.raw_data[8:] == template.raw(session)[8:]
+        assert without_assigned_id(session, obj.raw_data)[8:] == without_assigned_id(session, template.raw(session))[8:]
         session.set_position(key, (124, 46, -679))
         session.delete_objects((key,))
         session.undo()
@@ -113,7 +122,10 @@ def test_checkpoint_ai_and_cinematic_graphs_are_available_with_diagnostics(sessi
         key = session.add_object(5, template, (0, 0, 0))
         assert 'graph repair' in ' '.join(session.structure_warnings)
         clone = session.duplicate_objects((key,))[0]
-        assert session.object(clone).raw_data[8:] == session.object(key).raw_data[8:]
+        assert (without_assigned_id(session, session.object(clone).raw_data)[8:]
+                == without_assigned_id(session, session.object(key).raw_data)[8:])
+        if behavior == 16:
+            assert session.object(clone).value('nodeID') != session.object(key).value('nodeID')
         session.delete_objects((key, clone))
         session.undo()
         assert session.object(key) and session.object(clone)

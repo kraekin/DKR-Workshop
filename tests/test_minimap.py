@@ -37,7 +37,7 @@ def test_noop_all_models_and_existing_sprite_references(session: EditSession) ->
     assert not session.dirty and session.build_rom() is session.rom.data
 
 
-@pytest.mark.parametrize("key,value", [("sprite", 3), ("rotation", 65535), ("scale_x", -1.25),
+@pytest.mark.parametrize("key,value", [("sprite", 3), ("rotation", 359), ("scale_x", -1.25),
     ("scale_y", 0.), ("adv1_x", -32768), ("adv1_y", 32767), ("adv2_x", -37),
     ("adv2_y", 23), ("red", 10), ("green", 20), ("blue", 30)])
 def test_each_field_changes_only_its_exact_bytes(session: EditSession, key: str, value: int | float) -> None:

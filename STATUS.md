@@ -1,21 +1,18 @@
-# Nuitka toolchain update v0.28.0 — complete (2026-10-31)
+# Review fixes, Phase 1 of 15: core and export safety (2026-12-19)
 
-Official Nuitka download page and PyPI confirm stable4.3.3. Updated the exact
-compiler input4.2.1 ->4.3.3 and regenerated pylock.toml from PyPI. TOML comparison:
-only the Nuitka package/version/artifact hash changes; runtime requirements and
-all19 other locked packages are unchanged. Updated build guide/release notes.
-App version remains0.28.0; existing environments and user files/builds preserved.
+Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
+is commit e2dff74; Phase 1 is the next commit. Details:
+`docs/FIXES_2026_12_PHASE1.md`.
 
-A fresh isolated environment installed all20 locked packages successfully.
-Nuitka --version reports4.3.3; existing onefile/PySide6/MSVC options accepted.
-14 release/lock/camera checks pass in0.47s, pip check passes, build --prepare-only
-and app --help pass. No local EXE compilation performed. Ignored JUnit:
-artifacts/nuitka433-tests.xml. Owned validation environment/test fixtures cleaned;
-download cache retained. No ROM export, emulator or user editor interruption.
+Fixed: texture in-place inflate safety with an uncompressed fallback; door
+open angle follows rotation; door/trigger/golden-balloon IDs limited to
+−1..15, duplicates warned and new copies given free IDs; AI node (128) and
+weapon-balloon type limits; empty checkpoint-set warning; model collision
+reach grows with vertex edits; extracted-decomp hint names resolved; preview
+yaw for laser guns and lens flares; false lane-order warning removed; delete
+warnings for bridge timers, keys and shared IDs; material/minimap export
+checks; vertex-alpha marker guard; minimap rotation 0–359; 128 px clamping;
+folded-edge check; save fsync; deferred-edit restart; 256 MiB undo cap;
+padding refill; comparison fixes.
 
-Published compiler update2aaae9a under existing hosted-toolchain/GitHub scope.
-Prior4.2.1 run41253183235 was already cancelled; no other run was active.
-Started one fresh4.3.3 build from the updated commit:
-https://github.com/kraekin/DKR-Workshop/actions/runs/41253564511
-Verified its head and active locked-install step. Next: user downloads/tests when
-it finishes; no full-compile wait, duplicate build, tag or release requested.
+Next: user in-game test of Phase 1, then Phase 2 (UI and renderer fixes).

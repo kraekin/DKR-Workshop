@@ -26,12 +26,15 @@ class TransformSpec:
     units: int = 64
     scale: str | None = None
     minimum_scale: int = 10
+    # Absolute world angles that must turn with the yaw (field name, low-bit mask).
+    linked_yaw: tuple[tuple[str, int], ...] = ()
 
 
 TRANSFORMS: dict[int, TransformSpec] = {
     2: TransformSpec((None, "angleY", None), scale="radius"),
     13: TransformSpec((None, "angleY", None)),  # Path scale is not artwork scale.
-    14: TransformSpec((None, "closedRotation", None), scale="scale"),
+    # openRotation is an absolute target angle, (value & 0x3F) << 10 (object_functions.c:3528).
+    14: TransformSpec((None, "closedRotation", None), scale="scale", linked_yaw=(("openRotation", 0x3F),)),
     17: TransformSpec(scale="scale"),
     49: TransformSpec(("x_rotation", "y_rotation", "z_rotation"), 256, "scale", 1),
 }
@@ -121,11 +124,17 @@ def rotated_entries(objects: tuple[LevelObject, ...], axis: int, degrees: float)
         value = (int(parameter.value) + delta) % (1 << bits)
         if parameter.format.islower() and value >= 1 << (bits - 1):
             value -= 1 << bits
+        updates: dict[str, int | tuple[int, ...]] = {name: value}
+        if axis == 1:
+            for linked, mask in spec.linked_yaw:
+                current = obj.value(linked)
+                if isinstance(current, int):
+                    updates[linked] = (current & ~mask) | ((current + delta) & mask)
         vector = np.asarray(obj.position, np.float64) - pivot
         point = pivot + vector * math.cos(angle) + np.cross(direction, vector) * math.sin(angle) + direction * np.dot(direction, vector) * (1 - math.cos(angle))
         if np.any(point < -32768) or np.any(point > 32767):
             raise ValueError("Rotation exceeds signed16 coordinates")
-        result[obj.key] = patch_entry(obj, position=tuple(int(v) for v in np.rint(point)), parameters={name: value})
+        result[obj.key] = patch_entry(obj, position=tuple(int(v) for v in np.rint(point)), parameters=updates)
     return result
 
 

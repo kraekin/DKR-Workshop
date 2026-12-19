@@ -195,3 +195,21 @@ def test_malformed_research_rejected(rom: RomImage, tmp_path: Path, bad: str) ->
     path = tmp_path / "malformed.dkrproj"
     path.write_text(json.dumps(doc))
     with pytest.raises(EditError): EditSession.load_project(path)
+
+
+def test_compare_sessions_reports_size_changes_and_one_sided_assets() -> None:
+    from types import SimpleNamespace
+    from src.core.rom import AssetType
+
+    def fake(assets: dict) -> SimpleNamespace:
+        def current_asset(section, index):
+            if (section, index) not in assets:
+                raise ValueError('absent')
+            return assets[section, index]
+        return SimpleNamespace(modified_maps={}, _structures={}, _assets=dict.fromkeys(assets), _notes={},
+                               current_asset=current_asset, experiment_name='')
+    saved = fake({(AssetType.LEVEL_MODELS, 1): b'\0' * 4})
+    current = fake({(AssetType.LEVEL_MODELS, 1): b'\1' * 600, (AssetType.TEXTURES_3D, 9999): b'x'})
+    rows = compare_sessions(current, saved)
+    assert ('LEVEL_MODELS 1', 'Decoded size', '4 B', '600 B') in rows
+    assert ('TEXTURES_3D 9999', 'Asset', 'Absent', '1 B') in rows

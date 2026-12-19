@@ -147,6 +147,30 @@ def decorative_reasons(obj: LevelObject) -> tuple[str, ...]:
     return tuple(reasons)
 
 
+def _linked_by_id(obj: LevelObject, target: LevelObject) -> tuple[str, ...]:
+    """Numeric links between entries that the game resolves at runtime."""
+    a, b = target.definition.behavior_id, obj.definition.behavior_id
+    where = f'{obj.definition.name} {obj.map_id}:{obj.index}'
+    # Ramp switch unk8 starts gDrawbridgeTimers[i]; bridge unkA polls it (objects.c:8207-8224).
+    if {a, b} == {38, 39}:
+        switch, bridge = (target, obj) if a == 39 else (obj, target)
+        timer = int(switch.value('unk8', -1))
+        if 0 <= timer < 8 and timer == int(bridge.value('unkA', -2)):
+            return (f'{where} shares bridge timer {timer}',)
+    # Collecting a world key sets settings->keys bit keyID & 15; doors with that keyID open (object_functions.c:3731, 4601).
+    if {a, b} == {14, 64}:
+        key, door = (target, obj) if a == 64 else (obj, target)
+        ident = int(key.value('keyID', -1)) & 0xF
+        if int(door.value('keyID', -1)) == ident:
+            return (f'{where} uses key {ident}',)
+    # Doors, triggers and golden balloons share one 16-slot table (objects.c:261, 1028).
+    from src.core.entry_limits import shared_slot
+    slot = shared_slot(target)
+    if slot is not None and slot >= 0 and shared_slot(obj) == slot:
+        return (f'{where} shares door/trigger/balloon ID {slot}',)
+    return ()
+
+
 def known_incoming(objects: tuple[LevelObject, ...], target: LevelObject) -> tuple[str, ...]:
     """Known references are evidence for blocking, never proof of no references."""
     references: list[str] = []
@@ -157,6 +181,8 @@ def known_incoming(objects: tuple[LevelObject, ...], target: LevelObject) -> tup
             ident = int(target.value('nodeID', 255))
             if ident != 255 and ident in obj.value('adjacent', ()):
                 references.append(f'AI node {obj.map_id}:{obj.index} links to ID {ident}')
+        if obj is not target:
+            references.extend(_linked_by_id(obj, target))
         if target.definition.behavior_id == 49 and obj.definition.behavior_id == 49:
             actor = int(target.value('actorIndex', 0))
             if ((obj.value('rotateType', 0) == 3 and obj.value('nextAnim', -1) == actor)

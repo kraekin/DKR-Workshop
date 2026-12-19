@@ -120,6 +120,9 @@ def validate_minimap_edit(original: bytes, updated: bytes, refs: Sequence[Sprite
         a, b = before.values[field.key], after.values[field.key]
         if a == b:
             continue
+        if field.key == "rotation" and not 0 <= b <= 359:
+            # game_ui.c:3668 computes (u16 * 0xFFFF) / 360 in signed 32-bit, which overflows above 32768.
+            raise ValueError("Minimap marker rotation must be 0..359 degrees")
         if field.key == "sprite" and b not in {ref.sprite_id for ref in refs}:
             raise ValueError("Minimap sprite must reference an existing nonempty first frame")
         if field.format == ">f" and not math.isfinite(b):
