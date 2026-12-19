@@ -61,8 +61,18 @@ fit are stored unchanged, so baselines from older projects stay byte-identical.
   - The old 120-faces-per-cell limit is replaced by the exact collision-query
     bound: any 2×2 block of cells holds at most 495 faces (+4 segment markers
     ≤ 500 candidates).
-  - Stock round trip (export each of the 55 stock tracks and re-import): see
-    the counts in STATUS.md.
+  - **Dense cells.** When no cell size meets that rule, cells may hold up to
+    2,000 faces (the densest stock segment holds 2,061). Collision queries are
+    then checked the way the game filters them through each segment's 8×8
+    grid: every query up to 456 units across must need at most 499 entries.
+    All 55 stock tracks meet that envelope (worst: model 37, 473 entries).
+    Meshes that fit the stricter rule compile byte-for-byte as before.
+    Validation and geometry edits recheck dense layouts. A cell needing more
+    than 255 opaque batches, or seam helpers past 6,000 triangles, makes
+    Automatic try another size instead of failing.
+  - Stock round trip (export each of the 55 stock tracks and re-import): 54
+    import. Model 1 still exceeds the editor's 6,000 stored-triangle cap once
+    cells and seam helpers are added.
 - **Compiler version (L16).** Project files record each import's compiler
   version (older projects: 1). Baselines from another compiler version get
   layout-independent checks instead of byte equality with today's output:

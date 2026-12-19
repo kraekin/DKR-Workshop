@@ -19,17 +19,16 @@ Phase 3 fixed:
 - "Draw both sides" and vertex-alpha notes.
 - Non-manifold, two-sided and folded edges import as open collision edges.
 - The 120-faces-per-cell limit is replaced by the exact 495-face 2×2 query
-  window.
+  window. When no cell size fits that, dense cells (up to 2,000 faces) are
+  checked through the game's 8×8 segment collision grids for queries up to
+  456 units, the envelope every stock track meets.
 - Projects record the compiler version, so baselines from older compilers
   load after layout-independent checks.
 
-Stock round trip (export OBJ, re-import with Automatic): 24 of 55 stock
-tracks import (3 before Phase 3): models 2, 5, 8, 12, 13, 15–19, 22, 25–28,
-35, 36, 41, 43, 44, 46, 48–50. The other 31 exceed real game limits:
-- 28 have cells too dense for one 500-entry collision query, even at the
-  smallest cell size within the 127-segment cap;
-- 3 (models 7, 14, 32) exceed 6,000 stored triangles once seam helpers are
-  added.
+Stock round trip (export OBJ, re-import with Automatic): 54 of 55 stock
+tracks import (3 before Phase 3). 31 of them use dense cells. Model 1 exceeds
+the editor's 6,000 stored-triangle cap once it is cut into cells and seam
+helpers are added; that cap is the editor's own, not a game limit.
 
 Next: user in-game test of Phase 3, then Phase 4 (generic writers, ROM
 growth, schema data editor).

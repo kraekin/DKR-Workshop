@@ -28,6 +28,11 @@ from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED
 MAX_OBJ_BYTES = 4*1024*1024
 MAX_OBJ_VERTICES = 20000
 MAX_FACES = 499  # collision.h:500 slots, including the segment marker.
+# Faces one spatial cell may hold when its collision queries are checked through
+# the game's 8x8 segment grid (track_segments). The densest stock segment holds
+# 2,061 faces (model 37); per-segment loops (floor height, shadows) stay within
+# that precedent.
+MAX_DENSE_CELL_FACES = 2000
 # Bump when compiler output changes. Projects record the version that made each
 # imported baseline; older baselines that are no longer canonical are then
 # checked structurally instead of byte-for-byte (see track_segments).
@@ -37,6 +42,10 @@ COMPILER_VERSION = 2
 
 class ImportError(ValueError):
     """Invalid or unsupported small-track geometry; no project has been changed."""
+
+
+class CapacityError(ImportError):
+    """A per-segment game limit; the spatial compiler retries smaller cells."""
 
 
 @dataclass(frozen=True)
@@ -427,7 +436,8 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
         raise ImportError('Target must have 1..255 existing texture slots')
     if len(current.textures) != len(model.textures):
         raise ImportError('Appearance must retain the target texture slot count')
-    if not 1 <= len(mesh.faces) <= MAX_FACES:
+    # Staged spatial cells are checked by the spatial compiler's own rules.
+    if not 1 <= len(mesh.faces) <= (MAX_DENSE_CELL_FACES if _staging else MAX_FACES):
         raise ImportError('Small-track import needs 1..499 triangles')
     if not math.isfinite(options.scale) or options.scale <= 0 or len(options.offset)!=3 or not all(math.isfinite(v) for v in options.offset):
         raise ImportError('Scale must be positive and transforms finite')
@@ -503,7 +513,7 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
         notes = (f'{collapsed+mesh.skipped_faces} zero-area face(s) were dropped; they draw nothing and have no collision.',)+notes
     bounds = _bounds(model,points)
     if opaque > 255:
-        raise ImportError('Imported opaque batches exceed the game’s 255-batch field')
+        raise CapacityError('Imported opaque batches exceed the game’s 255-batch field')
     header = bytearray(template[:0x4C])
     for f in MINIMAP_FIELDS:
         header[f.offset:f.offset+f.size] = (appearance or template)[f.offset:f.offset+f.size]

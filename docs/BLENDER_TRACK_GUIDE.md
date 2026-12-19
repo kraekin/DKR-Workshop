@@ -351,7 +351,7 @@ for every course. A first draft comfortably below the limits is easier to edit.
 |---|---|
 | Input OBJ | 4 MiB UTF-8; 20,000 input vertices; 6,000 triangles after triangulation |
 | Compiled output | 6,000 stored triangles total, including clipping and hidden collision guides |
-| Spatial segments | Up to 127; at most 495 ordinary collidable triangles in any 2×2 block of cells |
+| Spatial segments | Up to 127; at most 495 ordinary collidable triangles in any 2×2 block of cells, or dense cells of up to 2,000 when every 456-unit collision query stays within the game's 500 entries |
 | Draw batches | Every rendered batch can be visible at once: about 8 commands each against the 4,500-command one-player frame (refused above it; warned above the busiest stock course's 403) |
 | Track runtime heap | 535,040 bytes, including generated collision/runtime data |
 | Coordinates | Signed 16-bit integers after transform; bounds need additional margin |

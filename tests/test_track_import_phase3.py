@@ -388,3 +388,106 @@ def test_import_dialog_reuses_exported_textures_and_lists_controllers(rom: RomIm
         assert s.imported_track(8) and s.undo_label.startswith('Import custom track')
     finally:
         dialog.deleteLater()
+
+
+# --- Dense cells: collision queries checked through the game's segment grids ---
+
+def test_stock_tracks_meet_the_dense_query_envelope(rom: RomImage) -> None:
+    from src.core.track_segments import MAX_QUERY_ENTRIES, QUERY_SPAN, model_query_capacity
+    worst = {}
+    for i in range(rom.count(AssetType.LEVEL_MODELS)):
+        raw = rom.read_asset(AssetType.LEVEL_MODELS, i, decompress=True)
+        if raw:
+            worst[i] = model_query_capacity(LevelModel.from_bytes(raw), QUERY_SPAN)
+    assert QUERY_SPAN == 456
+    assert max(entries for entries, _ in worst.values()) == worst[37][0] == 473 <= MAX_QUERY_ENTRIES
+    assert max(segments for _, segments in worst.values()) <= 10
+    # Wider queries overflow some stock tracks: the envelope is the game's own.
+    assert model_query_capacity(LevelModel.from_bytes(rom.read_asset(AssetType.LEVEL_MODELS, 39, decompress=True)), 600)[0] > 500
+
+
+def test_query_capacity_bounds_the_source_query(source: EditSession, tmp_path: Path) -> None:
+    from src.core.track_segments import QUERY_SPAN, collision_query, model_query_capacity
+    model = source.track_model(37)
+    exported = export_obj(model, tmp_path/'m37.obj', textures=load_model_textures(source.rom, model))
+    mesh = read_obj(exported.path, max_faces=6000)
+    result = compile_segmented_obj(mesh, source.track_base(37), source.material_references, default_materials(mesh, model))
+    assert result.query_span == QUERY_SPAN and any('8×8 segment grids' in note for note in result.notes)
+    assert max(_owned_counts_for(result.raw)) > 495
+    assert import_project_version(source.track_base(37), result.raw, source.material_references,
+                                  source.minimap_references) == 10
+    imported = LevelModel.from_bytes(result.raw)
+    entries, segments = model_query_capacity(imported)
+    assert entries <= 499 and segments <= 4
+    runtime = runtime_track(imported)
+    rng = np.random.default_rng(3)
+    lo = np.array([min(s.bounds.minimum[a] for s in imported.segments) for a in (0, 2)])
+    hi = np.array([max(s.bounds.maximum[a] for s in imported.segments) for a in (0, 2)])
+    seen = 0
+    for _ in range(400):
+        corner = rng.uniform(lo-300, hi+300)
+        span = rng.integers(0, QUERY_SPAN+1, 2)
+        a = np.array([[corner[0], 0, corner[1]]])
+        b = a+np.array([[span[0], 0, span[1]]])
+        query = collision_query(imported, a, b, runtime=runtime)
+        assert query.required_entries <= entries and query.complete
+        seen = max(seen, query.required_entries)
+    assert seen > 100
+
+
+def _owned_counts_for(raw: bytes) -> tuple[int, ...]:
+    from src.core.track_segments import _owned_counts
+    return _owned_counts(LevelModel.from_bytes(raw))
+
+
+def test_dense_layout_is_refused_when_queries_overflow(source: EditSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.core.track_segments as segments
+    # A dense road: 1,250 faces in a small area cannot be split finely enough.
+    rows = ['usemtl slot_0']
+    for z in range(26):
+        for x in range(26):
+            rows.append(f'v {x*20} 0 {z*20}')
+    for z in range(25):
+        for x in range(25):
+            a = z*26+x+1
+            rows.extend((f'f {a} {a+26} {a+27}', f'f {a} {a+27} {a+1}'))
+    with pytest.raises(ValueError, match='collision query'):
+        segmented(source, '\n'.join(rows))
+    # Validation re-checks dense layouts from their stored geometry.
+    model = source.track_model(37)
+    dense = compile_segmented_obj(*_stock_mesh(source, 37))
+    segments.validate_segmented_runtime(LevelModel.from_bytes(dense.raw))
+    monkeypatch.setattr(segments, 'MAX_QUERY_ENTRIES', 100)
+    with pytest.raises(ValueError, match='collision query'):
+        segments.validate_segmented_runtime(LevelModel.from_bytes(dense.raw))
+    assert model.raw_data == source.track_model(37).raw_data
+
+
+def _stock_mesh(session: EditSession, index: int):
+    import tempfile
+    model = session.track_model(index)
+    folder = Path(tempfile.mkdtemp())
+    exported = export_obj(model, folder/f'm{index}.obj', textures=load_model_textures(session.rom, model))
+    mesh = read_obj(exported.path, max_faces=6000)
+    return mesh, session.track_base(index), session.material_references, default_materials(mesh, model)
+
+
+def test_dense_layouts_survive_projects_and_geometry_edits(rom: RomImage, tmp_path: Path) -> None:
+    s = EditSession(rom)
+    model = s.track_model(7)
+    exported = export_obj(model, tmp_path/'m7.obj', textures=load_model_textures(rom, model))
+    mesh = read_obj(exported.path, max_faces=6000)
+    result = compile_segmented_obj(mesh, s.track_base(7), s.material_references, default_materials(mesh, model))
+    assert result.query_span and result.faces <= 6000
+    s.import_track(7, result.raw)
+    s.edit_track_geometry(7, ((0, 0),), (0, 4, 0))
+    path = tmp_path/'dense.dkrproj'
+    s.save_project(path, 7)
+    loaded = EditSession.load_project(path)
+    assert loaded.track_model(7).raw_data == s.track_model(7).raw_data and loaded.track_base(7) == result.raw
+
+
+def test_cell_rule_meshes_compile_as_before(source: EditSession) -> None:
+    # Meshes that fit the cell-count rule never use dense cells.
+    result = segmented(source, QUAD)
+    assert result.query_span == 0 and 'Within that envelope: ≤4 segments' in result.to_text()

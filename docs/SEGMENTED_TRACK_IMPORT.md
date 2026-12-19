@@ -76,7 +76,22 @@ spans no greater than **cell size−56** before game padding, the
 padded/toleranced rectangle intersects at most two columns × two rows. This
 bounds selection to4 segments and495+4 segment markers=499 candidate entries,
 below500, even without grid filtering. (Before December 2026 each cell held at
-most120 faces, a stricter bound that refused most dense stock layouts.) Float-to-integer truncation and inclusive endpoints are
+most120 faces, a stricter bound that refused most dense stock layouts.)
+
+**Dense cells.** When no cell size meets that rule, Automatic tries every size
+again with dense cells: a cell may hold up to2,000 faces (the densest stock
+segment holds2,061), and the compiler checks collision queries the way the game
+filters them. Each segment has an8×8 grid; a query only takes faces whose grid
+columns and rows it touches (`collision.s`, `generate_collision_candidates` and
+`compute_grid_overlap_mask`). The compiler computes the exact worst case over
+every query with raw X and Z spans up to **456 units** (512−56, the envelope the
+rule above gives the smallest cells). Every such query needs at most499 entries
+in at most10 segments, before surface filtering. All55 stock tracks meet this
+envelope (worst: model37, 473 entries). Some stock tracks exceed500 entries for
+600-unit queries, so the stock game relies on the same envelope. Meshes that fit
+the cell rule never use dense cells and compile exactly as before. Validation and
+geometry edits recheck dense layouts from their stored geometry, so a move that
+would crowd a query is refused. Float-to-integer truncation and inclusive endpoints are
 included in the margin. A point's floor lookup intersects at most4 cells, below
 the eight-entry list's rejection threshold. Tests exercise boundary-aligned,
 negative-coordinate and random query rectangles with the source grid filter.
@@ -101,7 +116,8 @@ dropped and reported. It clips into a uniform XZ grid, caches rounded edge
 intersections across shared geometry and interpolates UVs/colors. Convex ear
 triangulation retains boundary points, avoiding extra gaps at cell junctions.
 Each cell's batches retain24-vertex/16-face source-compatible limits and opaque-before-
-translucent ordering. A balanced X/Z BSP orders the occupied cells.
+translucent ordering. A cell needing more than255 opaque batches (the game's byte
+field) makes Automatic try the next cell size. A balanced X/Z BSP orders the occupied cells.
 
 Serialized8-byte facet records reference local base/neighbor planes. For an edge
 crossing a segment seam, the neighboring triangle is copied as a **collision

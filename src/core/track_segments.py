@@ -21,8 +21,8 @@ from src.core.materials import SURFACES, TextureReference
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
-from src.core.track_import import (CompiledTrack, ImportError, ImportOptions, ObjCorner,
-    ObjFace, ObjMesh, _bounds, collapsed_faces, collision_facets, collision_topology, compile_obj,
+from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, CompiledTrack, ImportError, ImportOptions,
+    ObjCorner, ObjFace, ObjMesh, _bounds, collapsed_faces, collision_facets, collision_topology, compile_obj,
     validate_compiled_track, validate_import_runtime)
 
 MAX_INPUT_FACES = 6000
@@ -35,9 +35,18 @@ MAX_QUERY_FACES = 495
 MAX_CELL_FACES = MAX_QUERY_FACES
 CELL_SIZES = (4096,3072,2048,1536,1280,1024,768,512)
 # For a raw query span <= cell_size-56: +20 each side, +5 boxes, +1 box
-# margin => < one cell width. At most2 columns ×2 rows, <=4*(120+1)=484
-# candidates, below500. A point's +4 floor margin hits at most4 cells (<8).
+# margin => < one cell width. At most2 columns ×2 rows, <=495+4 candidates,
+# below500. A point's +4 floor margin hits at most4 cells (<8).
 QUERY_MARGIN = 56
+# Dense layouts (tried only when no cell size fits the rule above): cells may
+# hold up to MAX_DENSE_CELL_FACES, and every query with raw X/Z spans up to
+# QUERY_SPAN must stay within MAX_QUERY_ENTRIES after the game's 8x8 segment
+# grid filter (collision.s generate_collision_candidates). QUERY_SPAN is the
+# envelope the rule above gives the smallest cells (512-56); every stock track
+# meets it (worst: model 37, 473 entries), and some stock tracks exceed 500
+# entries for 600-unit queries.
+QUERY_SPAN = CELL_SIZES[-1]-QUERY_MARGIN
+MAX_QUERY_ENTRIES = 499
 
 # Display-list budget. render_level_segment (tracks.c:1882) emits an env colour,
 # material_set's texture/mode commands, one vertex DMA and one polygon command
@@ -90,14 +99,19 @@ class SegmentedTrack(CompiledTrack):
     seam_edges: int
     rendered_faces: int
     drawn_batches: int = 0
+    # Raw X/Z query span the layout is certified for (0: cell_size-QUERY_MARGIN).
+    query_span: int = 0
 
     def to_text(self) -> str:
         commands = self.drawn_batches*DRAW_COMMANDS_PER_BATCH
         return (f'{self.input_faces:,} input → {self.rendered_faces:,} rendered + {self.faces-self.rendered_faces:,} collision-helper triangles · '
                 f'{self.vertices:,} stored vertices · {self.batches} batches\n'
                 f'{self.segment_count} spatial segments · {self.cell_size} unit cells · {self.seam_edges} seam edges\n'
-                f'Local collision envelope: X and Z spans ≤ {self.cell_size-QUERY_MARGIN} units before game padding.\n'
-                f'Within that envelope: ≤4 segments / ≤484 of 500 candidates. Floor point overlap ≤4 of 7 usable slots.\n'
+                f'Local collision envelope: X and Z spans ≤ {self.query_span or self.cell_size-QUERY_MARGIN} units before game padding.\n'
+                + (f'Within that envelope: ≤4 segments / ≤{MAX_QUERY_ENTRIES} of 500 candidates. ' if not self.query_span else
+                   f'Dense cells: within that envelope the game’s 8×8 segment grids keep every query ≤{MAX_QUERY_ENTRIES} of 500 '
+                   'candidates (the same envelope the stock tracks meet). ')
+                + 'Floor point overlap ≤4 of 7 usable slots.\n'
                 'Longer camera/movement sweeps can reach the game’s 10-segment/500-candidate truncation; test your course.\n'
                 'BSP order is rebuilt; all segments remain potentially visible, then game frustum culling applies.\n'
                 f'Worst-case drawn batches: {self.drawn_batches:,} (≈{commands:,} of the one-player {FRAME_COMMANDS[0]:,}-command '
@@ -258,8 +272,13 @@ def _triangulate(poly: list[_Corner], normal: np.ndarray) -> list[tuple[_Corner,
     return result
 
 
-def _partition(faces: Sequence[_Face], size: int) -> tuple[dict[tuple[int,int],list[_Face]],tuple[int,int],tuple[int,...]]:
+def _partition(faces: Sequence[_Face], size: int, dense: bool = False
+               ) -> tuple[dict[tuple[int,int],list[_Face]],tuple[int,int],tuple[int,...]]:
     """Clip faces into cells. Also returns the extents of dropped slivers.
+
+    dense=False applies the cell-count rule (MAX_CELL_FACES and 2x2 windows).
+    dense=True only caps cells at MAX_DENSE_CELL_FACES; the caller then checks
+    grid-filtered queries (_check_dense_queries) once the cell boxes are known.
 
     A sliver is a clipped piece with three or more distinct corners whose area
     rounds away (thinner than one game unit), so fewer than corners-2 triangles
@@ -294,12 +313,96 @@ def _partition(faces: Sequence[_Face], size: int) -> tuple[dict[tuple[int,int],l
                 data = cells.setdefault((x,z),[])
                 data.extend(_Face(t,face.slot) for t in tris)
                 total += len(tris)
-                if len(data)>MAX_CELL_FACES:
-                    raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; one collision query permits {MAX_QUERY_FACES}. Try smaller cells or reduce dense detail.')
+                if len(data)>(MAX_DENSE_CELL_FACES if dense else MAX_CELL_FACES):
+                    raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; dense cells hold at most {MAX_DENSE_CELL_FACES:,}. '
+                                      'Try smaller cells or reduce dense detail.' if dense else
+                                      f'Cell ({x},{z}) needs {len(data)} faces; one collision query permits {MAX_QUERY_FACES}. Try smaller cells or reduce dense detail.')
                 if len(cells)>MAX_SEGMENTS or total>MAX_OUTPUT_FACES:
                     raise ImportError('Segmented mesh exceeds the 127-segment / 6,000 compiled-face envelope')
-    _check_query_windows({cell:len(data) for cell,data in cells.items()})
+    if not dense:
+        _check_query_windows({cell:len(data) for cell,data in cells.items()})
     return cells,origin,tuple(slivers)
+
+
+def _grid_columns(lo: int, hi: int, low: np.ndarray, high: np.ndarray) -> tuple[np.ndarray,np.ndarray,np.ndarray]:
+    """First/last of a segment's 8 grid columns each face extent touches
+    (track_rebuild._grid, tracks.c track_init_collision); valid=False if none."""
+    delta = ((hi-lo)>>3)+1
+    starts = lo+delta*np.arange(8)
+    touched = (starts[None,:]+delta >= np.minimum(low,32000)[:,None]) & (np.maximum(high,-32000)[:,None] >= starts[None,:])
+    valid = touched.any(axis=1)
+    return valid,touched.argmax(axis=1),7-touched[:,::-1].argmax(axis=1)
+
+
+def _query_intervals(lo: int, hi: int, first: np.ndarray, last: np.ndarray, span: int
+                     ) -> tuple[tuple[int,int],np.ndarray,np.ndarray]:
+    """Raw query minimum coordinates (one axis) for which a query of raw span
+    `span` selects the segment [lo,hi], and for which it takes faces in grid
+    columns first..last. Follows generate_collision_candidates: +-20 padding,
+    +-5 box tolerance, compute_grid_overlap_mask's clipped inclusive columns."""
+    delta = ((hi-lo)>>3)+1
+    selected = (lo-5-span-20, hi+5+20)
+    left = np.where(first==0, selected[0], lo+first*delta-span-20)
+    right = np.where(hi <= lo+(last+1)*delta, selected[1], lo+(last+1)*delta+20)
+    return selected,np.maximum(left,selected[0]),np.minimum(right,selected[1])
+
+
+def query_capacity(boxes: Sequence[tuple[int,...]], extents: Sequence[np.ndarray], span: int = QUERY_SPAN) -> tuple[int,int]:
+    """Worst case over every query with raw X and Z spans <= span: (entries, segments).
+
+    boxes are segment boxes (x1,y1,z1,x2,y2,z2); extents[i] holds one row
+    (minX,maxX,minZ,maxZ) per collidable face of segment i. Entries count one
+    marker per selected segment plus every face the grid filter keeps, before
+    surface filtering, so the result bounds every vehicle. Each face is taken
+    for a rectangle of query positions; the maximum overlap of those rectangles
+    is the exact worst case (vehicle filters aside).
+    """
+    rects: list[np.ndarray] = []
+    markers: list[tuple[int,int,int,int]] = []
+    for box,faces in zip(boxes,extents):
+        vx,fx,lx = _grid_columns(box[0],box[3],faces[:,0],faces[:,1])
+        vz,fz,lz = _grid_columns(box[2],box[5],faces[:,2],faces[:,3])
+        (sx0,sx1),xl,xr = _query_intervals(box[0],box[3],fx,lx,span)
+        (sz0,sz1),zl,zr = _query_intervals(box[2],box[5],fz,lz,span)
+        markers.append((sx0,sx1,sz0,sz1))
+        keep = vx&vz&(xl<=xr)&(zl<=zr)
+        rects.append(np.stack((xl,xr,zl,zr),axis=1)[keep])
+    best = []
+    for weighted in (np.concatenate([np.array(markers,np.int64),*rects]),np.array(markers,np.int64)):
+        xs = np.unique(np.concatenate((weighted[:,0],weighted[:,1]+1)))
+        zs = np.unique(np.concatenate((weighted[:,2],weighted[:,3]+1)))
+        grid = np.zeros((len(xs)+1,len(zs)+1),np.int32)
+        x0,x1 = np.searchsorted(xs,weighted[:,0]),np.searchsorted(xs,weighted[:,1]+1)
+        z0,z1 = np.searchsorted(zs,weighted[:,2]),np.searchsorted(zs,weighted[:,3]+1)
+        np.add.at(grid,(x0,z0),1);np.add.at(grid,(x1,z0),-1);np.add.at(grid,(x0,z1),-1);np.add.at(grid,(x1,z1),1)
+        best.append(int(grid.cumsum(axis=0).cumsum(axis=1).max()))
+    return best[0],best[1]
+
+
+def _face_extents(points: np.ndarray) -> np.ndarray:
+    p = np.asarray(points,np.int64).reshape(-1,3,3)
+    return np.stack((p[:,:,0].min(axis=1),p[:,:,0].max(axis=1),p[:,:,2].min(axis=1),p[:,:,2].max(axis=1)),axis=1)
+
+
+def model_query_capacity(model: LevelModel, span: int = QUERY_SPAN) -> tuple[int,int]:
+    """query_capacity for a stored model: faces in collidable, textured batches."""
+    boxes,extents = [],[]
+    for s in model.segments:
+        keep = np.zeros(s.triangle_count,bool)
+        for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
+            if not b.flags&0x200 and b.texture_index!=255:
+                keep[b.faces_offset:e.faces_offset] = True
+        keep &= (np.asarray(s.triangle_flags)&0x80)==0
+        boxes.append(tuple(map(int,(*s.bounds.minimum,*s.bounds.maximum))))
+        extents.append(_face_extents(s.vertices[s.indices[keep]]) if keep.any() else np.zeros((0,4),np.int64))
+    return query_capacity(boxes,extents,span)
+
+
+def _check_dense_queries(capacity: tuple[int,int]) -> None:
+    entries,segments = capacity
+    if segments>10 or entries>MAX_QUERY_ENTRIES:
+        raise ImportError(f'A {QUERY_SPAN}-unit collision query can need {entries} entries in {segments} segments, even '
+                          f'after the game’s 8×8 segment grid filter; the game keeps 500. Try smaller cells or reduce dense detail.')
 
 
 def _check_query_windows(counts: Mapping[tuple[int,int],int]) -> None:
@@ -444,44 +547,60 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
         raise ImportError('Choose an available cell size or Automatic')
     all_points = np.array([[c.position for c in f.corners] for f in faces])
     envelope = _bounds(LevelModel.from_bytes(template),all_points)
-    for size in ((cell_size,) if cell_size else CELL_SIZES):
+    sizes = (cell_size,) if cell_size else CELL_SIZES
+    # Every size under the cell-count rule first, so meshes that fit it compile
+    # exactly as before; then dense cells checked through the game's grids.
+    for dense,size in [(False,s) for s in sizes]+[(True,s) for s in sizes]:
+        label = f'{size} dense' if dense else f'{size}'
         try:
-            cells,origin,slivers = _partition(faces,size)
+            cells,origin,slivers = _partition(faces,size,dense)
             # Larger cells reach further past the mesh; Automatic moves on to a
             # smaller size when a cell box or its collision grid overflows.
             boxes = {cell:_cell_bounds(cell,origin,size,envelope) for cell in cells}
-            break
+            if dense:
+                _check_dense_queries(query_capacity(list(boxes.values()),
+                    [_face_extents([[c.position for c in f.corners] for f in cells[cell]]) for cell in boxes]))
         except ImportError as error:
-            errors.append(f'{size}: {error}')
+            errors.append(f'{label}: {error}')
+            continue
+        try:
+            ordered,nodes = _bsp(tuple(cells),origin,size)
+            segments: list[_Segment] = []
+            for x,z in ordered:
+                data = cells[x,z]
+                vertices = tuple(c.position for f in data for c in f.corners)
+                colors = tuple(c.color for f in data for c in f.corners)
+                uvs = tuple(c.uv for f in data for c in f.corners)
+                parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),str(f.slot)) for i,f in enumerate(data))
+                local = ObjMesh(vertices,colors,uvs,parts)
+                # Partitioned vertices are already transformed and rounded game coordinates.
+                compiled = compile_obj(local,appearance,refs,{str(f.slot):f.slot for f in data},
+                                       ImportOptions(scale=1.0,double_sided=options.double_sided),_staging=True)
+                segments.append(_segment(compiled.raw,boxes[x,z]))
+            segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
+            if sum(len(s.triangles) for s in segments)>MAX_OUTPUT_FACES:
+                raise CapacityError('Geometry plus seam helpers exceeds 6,000 stored triangles')
+        except CapacityError as error:
+            errors.append(f'{label}: {error}')
+            continue
+        break
     else:
         raise ImportError('Cannot fit this mesh into the spatial collision envelope.\n'+'\n'.join(errors))
     if slivers:
         notes += (f'{len(slivers)} clipped sliver(s) thinner than one game unit were dropped at cell borders '
                   f'(longest {max(slivers):,} units). If a gap shows up near a cell border, move or '
                   'thicken geometry there.',)
-    ordered,nodes = _bsp(tuple(cells),origin,size)
-    segments: list[_Segment] = []
-    for x,z in ordered:
-        data = cells[x,z]
-        vertices = tuple(c.position for f in data for c in f.corners)
-        colors = tuple(c.color for f in data for c in f.corners)
-        uvs = tuple(c.uv for f in data for c in f.corners)
-        parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),str(f.slot)) for i,f in enumerate(data))
-        local = ObjMesh(vertices,colors,uvs,parts)
-        # Partitioned vertices are already transformed and rounded game coordinates.
-        compiled = compile_obj(local,appearance,refs,{str(f.slot):f.slot for f in data},
-                               ImportOptions(scale=1.0,double_sided=options.double_sided),_staging=True)
-        segments.append(_segment(compiled.raw,boxes[x,z]))
-    segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
-    if sum(len(s.triangles) for s in segments)>MAX_OUTPUT_FACES:
-        raise ImportError('Geometry plus seam helpers exceeds 6,000 stored triangles')
+    if dense:
+        notes += (f'No cell size fits the stricter cell rule, so cells hold up to {MAX_DENSE_CELL_FACES:,} faces. '
+                  f'Collision queries are certified through the game’s 8×8 segment grids for spans up to {QUERY_SPAN} '
+                  'units, the same envelope the stock tracks meet.',)
     raw = _assemble(appearance,textures,segments,nodes,_global_bounds(LevelModel.from_bytes(template),segments))
     model = LevelModel.from_bytes(raw)
     runtime = validate_segmented_runtime(model)
     packed = compress_segmented_track(raw)
     return SegmentedTrack(raw,model.triangle_count,model.vertex_count,sum(len(s.batches) for s in model.segments),
         shared,boundary,runtime.byte_size,len(packed),len(segments),len(mesh.faces),size,seams,sum(_owned_counts(model)),
-        drawn_batches(model),notes=notes)
+        drawn_batches(model),QUERY_SPAN if dense else 0,notes=notes)
 
 
 def _cell_bounds(cell: tuple[int,int], origin: tuple[int,int], size: int, envelope: tuple[int,...]) -> tuple[int,...]:
@@ -601,7 +720,7 @@ def _grid_parameters(model: LevelModel, baseline: LevelModel | None = None) -> t
     cells = []
     for b,s,count in zip(boxes,model.segments,_owned_counts(baseline or model)):
         if (b[3]-b[0]!=size+2 or b[5]-b[2]!=size+2 or (b[0]+1-origin[0])%size
-                or (b[2]+1-origin[1])%size or not 1<=count<=MAX_CELL_FACES):
+                or (b[2]+1-origin[1])%size or not 1<=count<=MAX_DENSE_CELL_FACES):
             raise ImportError('Spatial cells do not meet the local collision envelope')
         if any(b[a]+8*(((b[a+3]-b[a])>>3)+1)>32767 for a in (0,2)):
             raise ImportError('Spatial collision grid overflows signed16')
@@ -611,7 +730,15 @@ def _grid_parameters(model: LevelModel, baseline: LevelModel | None = None) -> t
         cells.append(((b[0]+1-origin[0])//size,(b[2]+1-origin[1])//size))
     if len(set(cells))!=len(cells):
         raise ImportError('Duplicate spatial cells exceed overlap guarantees')
-    _check_query_windows(dict(zip(cells,_owned_counts(baseline or model))))
+    counts = _owned_counts(baseline or model)
+    try:
+        if max(counts)>MAX_CELL_FACES:
+            raise ImportError('Dense spatial cells')
+        _check_query_windows(dict(zip(cells,counts)))
+    except ImportError:
+        # Dense layout: the geometry itself must keep queries within bounds.
+        _check_dense_queries(query_capacity(boxes,[_face_extents(s.vertices[s.indices[:count]])
+                                                   for s,count in zip(model.segments,counts)]))
     return size,origin,tuple(cells)
 
 
@@ -720,6 +847,7 @@ def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[Texture
             raise ImportError('Imported face flags must use the supported collision form')
         if len(s.indices) and np.any(collapsed_faces(s.vertices[s.indices])):
             raise ImportError('Degenerate imported triangle')
+    _check_dense_queries(model_query_capacity(model))
     validate_import_runtime(model)
     from src.core.track_rebuild import runtime_track
     runtime_track(model,cutscene=True)
