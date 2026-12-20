@@ -18,7 +18,7 @@ import numpy as np
 from src.core.geometry import TRACK_HEAP, runtime_track_bytes, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
 from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, TEX_ANIM, SURFACES, TextureReference,
-    collidable_batch, material_flags, renders_opaque)
+    TWO_SIDED, collidable_batch, material_flags, material_two_sided, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
@@ -145,6 +145,7 @@ class _Face:
     corners: tuple[_Corner,_Corner,_Corner]
     slot: int
     flags: int = 0  # Carried batch flags (materials.CARRIED_BATCH_FLAGS).
+    two_sided: bool = False  # Triangle flag BACKFACE_DRAW, from a _twosided material name.
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,7 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
         slot = materials.get(face.material)
         if type(slot) is not int:
             raise ImportError(f'Choose a texture slot for {face.material!r}')
-        faces.append(_Face(data,slot,flags))
+        faces.append(_Face(data,slot,flags,material_two_sided(face.material)))
     if not faces:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     points = np.asarray([[c.position for c in f.corners] for f in faces],np.int32)
@@ -362,7 +363,7 @@ def _partition(faces: Sequence[_Face], size: int, dense: bool = False, shift: in
                 if not tris:
                     continue
                 data = cells.setdefault((x,z),[])
-                data.extend(_Face(t,face.slot,face.flags) for t in tris)
+                data.extend(_Face(t,face.slot,face.flags,face.two_sided) for t in tris)
                 total += len(tris)
                 if len(data)>(MAX_DENSE_CELL_FACES if dense else MAX_CELL_FACES):
                     raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; dense cells hold at most {MAX_DENSE_CELL_FACES:,}. '
@@ -651,12 +652,13 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                 vertices = tuple(c.position for f in data for c in f.corners)
                 colors = tuple(c.color for f in data for c in f.corners)
                 uvs = tuple(c.uv for f in data for c in f.corners)
-                parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),f'{f.slot}:{f.flags}') for i,f in enumerate(data))
+                key = lambda f: f'{f.slot}:{f.flags}'+(TWO_SIDED if f.two_sided else '')
+                parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),key(f)) for i,f in enumerate(data))
                 local = ObjMesh(vertices,colors,uvs,parts)
                 # Partitioned vertices are already transformed and rounded game coordinates.
-                compiled = compile_obj(local,appearance,refs,{f'{f.slot}:{f.flags}':f.slot for f in data},
+                compiled = compile_obj(local,appearance,refs,{key(f):f.slot for f in data},
                                        ImportOptions(scale=1.0,double_sided=options.double_sided),
-                                       flags={f'{f.slot}:{f.flags}':f.flags for f in data},_staging=True)
+                                       flags={key(f):f.flags for f in data},_staging=True)
                 segments.append(_segment(compiled.raw,boxes[x,z]))
             segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
             voids = void_boxes(template)

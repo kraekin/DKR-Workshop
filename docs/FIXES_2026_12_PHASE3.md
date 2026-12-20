@@ -87,6 +87,13 @@ Second test ROM, three more issues traced to the import (compiler version 3):
   Imported segments now get the flag where they overlap flagged stock segments.
 - Baselines from compiler versions 1 and 2 still load (structural checks).
 
+Third test ROM (compiler version 4):
+- **Whale Bay waterfall still partly missing:** the waterfall faces are drawn
+  from both sides in the original (triangle flag 0x40); export and re-import
+  lost that flag, so the game culled them when seen from behind. The exporter
+  now names those faces `_twosided` and both compilers set the flag again. All
+  55 stock tracks keep their double-sided area (5,263 faces in total).
+
 ## Tiled UVs (M8)
 On wrapping textures, whole texture repeats are removed per triangle before the
 s10.5 range check. Ordinary tiling (U 0→100) now fits. Triangles that already

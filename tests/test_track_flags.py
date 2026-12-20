@@ -11,7 +11,7 @@ from src.core.editing import EditSession
 from src.core.exporter import export_obj
 from src.core.level_model import LevelModel
 from src.core.materials import (CARRIED_BATCH_FLAGS, HELPER_BATCH_FLAGS, describe_flags, flagged_material_name,
-    material_base_name, material_flags, renders_opaque)
+    material_base_name, material_flags, material_two_sided, renders_opaque)
 from src.core.rom import RomImage
 from src.core.textures import load_model_textures
 from src.core.track_import import (ImportOptions, compile_obj, default_materials, parse_obj, read_obj, texture_name,
@@ -277,3 +277,52 @@ def test_single_segment_reports_mixed_water_levels(source: EditSession) -> None:
     compiled = compile_obj(mesh, source.track_base(5), source.material_references,
                            default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0))
     assert any('wrong water level' in note for note in compiled.notes)
+
+
+# --- Double-sided faces (triangle flag BACKFACE_DRAW 0x40) --------------------------
+
+def test_two_sided_material_names() -> None:
+    name = flagged_material_name('texture_230_frame_0', 0x404000, True)
+    assert name == 'texture_230_frame_0_twosided_flags_404000'
+    assert flagged_material_name('untextured', 0, True) == 'untextured_twosided'
+    assert material_two_sided(name) and material_two_sided(name+'.002') and material_two_sided('untextured_twosided')
+    assert not material_two_sided('texture_230_frame_0_flags_404000') and not material_two_sided('twosided_road')
+    assert material_flags(name) == 0x404000 and material_base_name(name+'.002') == 'texture_230_frame_0'
+    assert texture_name(name) == (230, 0)
+
+
+def test_two_sided_faces_share_a_batch_in_both_compilers(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    text = strip(slot, (0, 0)).replace(f'usemtl slot_{slot}\nf 3/', f'usemtl slot_{slot}_twosided\nf 3/')
+    mesh = parse_obj(text)
+    assert mesh.materials == (f'slot_{slot}', f'slot_{slot}_twosided')
+    materials = default_materials(mesh, source.track_model(5))
+    single = LevelModel.from_bytes(compile_obj(mesh, source.track_base(5), source.material_references, materials,
+                                               ImportOptions(scale=1.0)).raw)
+    segment = single.segments[0]
+    assert len(segment.batches) == 1 and sorted(int(f) for f in segment.triangle_flags) == [0, 0, 0x40, 0x40]
+    segmented = LevelModel.from_bytes(compile_segmented_obj(mesh, source.track_base(5), source.material_references,
+                                                            materials, ImportOptions(scale=1.0)).raw)
+    flags = [int(f) for s in segmented.segments for b, e in zip(s.batches, (*s.batches[1:], s.terminal_batch))
+             if b.flags != HELPER_BATCH_FLAGS for f in s.triangle_flags[b.faces_offset:e.faces_offset]]
+    assert sorted(flags) == [0, 0, 0x40, 0x40]
+
+
+def test_stock_waterfall_stays_two_sided(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    """Whale Bay's waterfall faces are drawn from both sides; from behind they vanished."""
+    stock = source.track_model(8)
+    exported = export_obj(stock, tmp_path/'whale.obj', textures=load_model_textures(rom, stock))
+    mesh = read_obj(exported.path, max_faces=6000)
+    assert any(material_two_sided(name) for name in mesh.materials)
+    imported = LevelModel.from_bytes(compile_segmented_obj(mesh, source.track_base(8), source.material_references,
+                                                           default_materials(mesh, stock)).raw)
+
+    def area(model: LevelModel) -> float:
+        total = 0.0
+        for s, b, faces in _batches(model):
+            for f in faces:
+                if s.triangle_flags[f] & 0x40 and b.flags != HELPER_BATCH_FLAGS:
+                    p = s.vertices[s.indices[f]].astype(np.float64)
+                    total += float(np.linalg.norm(np.cross(p[1]-p[0], p[2]-p[0])))/2
+        return total
+    assert area(stock) > 3_000_000 and abs(area(imported)-area(stock)) < area(stock)*0.002

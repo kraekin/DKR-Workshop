@@ -20,7 +20,8 @@ import numpy as np
 from src.core.geometry import TRACK_HEAP, collision_base_planes, verify_geometry_stream
 from src.core.level_model import LevelModel, TextureInfo, BATCH_STRUCT
 from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, NO_COLLISION, TEX_ANIM, WATER,
-    TextureReference, SURFACES, collidable_batch, material_base_name, material_flags, renders_opaque)
+    TextureReference, SURFACES, BACKFACE_DRAW, collidable_batch, material_base_name, material_flags,
+    material_two_sided, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.obj_units import GAME_UNITS_PER_OBJ_UNIT
 from src.core.track_rebuild import RuntimeTrack, runtime_track
@@ -38,7 +39,9 @@ MAX_DENSE_CELL_FACES = 2000
 # imported baseline; older baselines that are no longer canonical are then
 # checked structurally instead of byte-for-byte (see track_segments).
 # 2: whole-repeat UV wrapping, relaxed collision topology, dropped degenerate faces.
-COMPILER_VERSION = 3
+# 3: decals last, one water level per segment, void segment flags.
+# 4: per-face double-sided flag from _twosided material names.
+COMPILER_VERSION = 4
 
 
 class ImportError(ValueError):
@@ -519,8 +522,9 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
                               'wrapping textures, so one triangle spans too many repeats (or uses a clamped '
                               'texture far outside 0..1). Split large faces or reduce UV tiling.')
         # Second-pass (non-opaque) batches follow the opaque ones (render_level_segment).
+        face_flags = BACKFACE_DRAW if options.double_sided or material_two_sided(face.material) else 0
         records.append((int(not renders_opaque(refs[info.texture_id].translucent,batch_flags)),slot,batch_flags,
-                        tuple(verts),tuple(uv)))
+                        tuple(verts),tuple(uv),face_flags))
     if not records:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     # Decals draw over surfaces already in the depth buffer, so they follow every
@@ -533,7 +537,7 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     active: tuple[int,int] = (-1,-1)
     batch_start = 0
     opaque = 0
-    for translucent,slot,batch_flags,verts,uv in records:
+    for translucent,slot,batch_flags,verts,uv,face_flags in records:
         new = {v for v in verts if v not in batch_vertices}
         if ((slot,batch_flags) != active or len(batch_vertices)+len(new)>MAX_BATCH_VERTICES
                 or len(triangles)-batch_start >= MAX_BATCH_FACES):
@@ -548,7 +552,7 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
                 batch_vertices[v] = len(batch_vertices)
                 vertices.append(v)
             indices.append(batch_vertices[v])
-        triangles.append((0x40 if options.double_sided else 0,*indices,*uv))
+        triangles.append((face_flags,*indices,*uv))
     points = np.asarray([tuple(v[:3] for v in r[3]) for r in records],np.int32)
     topology = collision_topology(points,[collidable_batch(r[2]) for r in records])
     facets,shared,boundary = topology.facets,topology.shared,topology.boundary+topology.unlinked

@@ -37,11 +37,21 @@ HIDDEN, NO_COLLISION, DECAL, WATER, TEX_ANIM = 0x100, 0x200, 0x800, 0x2000, 0x10
 # Imported collision seam helpers are exactly Hidden + No collision.
 HELPER_BATCH_FLAGS = HIDDEN | NO_COLLISION
 _FLAG_SUFFIX = re.compile(r'_flags_([0-9A-Fa-f]{1,8})$')
+# Triangle flag BACKFACE_DRAW (structs.h:595): drawn from both sides, and left
+# out of the void fill (tracks.c:778). Carried per face by a _twosided name
+# part before any _flags_ suffix: texture_230_frame_0_twosided_flags_404000.
+BACKFACE_DRAW = 0x40
+TWO_SIDED = '_twosided'
 
 
 def material_base_name(name: str) -> str:
-    """Material name without a Blender .NNN copy suffix or a _flags_<hex> suffix."""
-    return _FLAG_SUFFIX.sub('', re.sub(r'\.\d+$', '', name))
+    """Material name without a Blender .NNN copy suffix, a _flags_<hex> suffix or _twosided."""
+    return re.sub(f'{TWO_SIDED}$', '', _FLAG_SUFFIX.sub('', re.sub(r'\.\d+$', '', name)))
+
+
+def material_two_sided(name: str) -> bool:
+    """Whether a material name marks its faces as drawn from both sides."""
+    return _FLAG_SUFFIX.sub('', re.sub(r'\.\d+$', '', name)).endswith(TWO_SIDED)
 
 
 def material_flags(name: str) -> int:
@@ -50,8 +60,9 @@ def material_flags(name: str) -> int:
     return int(match[1], 16) & CARRIED_BATCH_FLAGS if match else 0
 
 
-def flagged_material_name(name: str, flags: int) -> str:
+def flagged_material_name(name: str, flags: int, two_sided: bool = False) -> str:
     carried = flags & CARRIED_BATCH_FLAGS
+    name += TWO_SIDED if two_sided else ''
     return f'{name}_flags_{carried:x}' if carried else name
 
 

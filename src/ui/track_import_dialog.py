@@ -28,7 +28,7 @@ from src.core.track_controllers import options as controller_options
 from src.core.track_import import (CompiledTrack, ImportOptions, ObjMesh,
     compile_obj, default_materials, matched_materials, read_obj)
 from src.core.track_segments import CELL_SIZES, MAX_INPUT_FACES, SegmentedTrack, compile_segmented_obj
-from src.core.materials import SURFACES, TextureReference, describe_flags, material_flags
+from src.core.materials import SURFACES, TextureReference, describe_flags, material_flags, material_two_sided
 from src.renderer.viewport import Viewport
 
 LOGGER = logging.getLogger(__name__)
@@ -389,7 +389,8 @@ class TrackImportDialog(QDialog):
                 flags = material_flags(name)
                 item.setToolTip(0, f'{name}\nDKR batch flags from the _flags_ name suffix: {describe_flags(flags)}'
                                 + ('\nHidden + No collision: the game never uses these faces, so they are dropped.'
-                                   if flags & 0x300 == 0x300 else ''))
+                                   if flags & 0x300 == 0x300 else '')
+                                + ('\n_twosided: drawn from both sides (face flag 0x40).' if material_two_sided(name) else ''))
                 self.materials.addTopLevelItem(item)
                 combo = QComboBox(self.materials)
                 combo.setMinimumContentsLength(6)

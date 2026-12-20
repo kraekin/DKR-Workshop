@@ -109,6 +109,13 @@ track keeps its invisible collision shells, decorations without collision,
 water, decals, shadows and animated textures. Faces with different flags are
 never merged into one batch. Plain material names import with no flags.
 
+Faces drawn from both sides (triangle flag `40`, `BACKFACE_DRAW`: waterfalls,
+fences, foliage) get a `_twosided` part before any flags suffix, for example
+`texture_230_frame_0_twosided_flags_404000`. It is per face, so these faces
+share batches with one-sided faces of the same texture. The game also leaves
+them out of the void fill. **Draw both sides** in the import dialog still marks
+every face.
+
 | Flag | Meaning | On import |
 |---|---|---|
 | `100` | Hidden | Not drawn; still collides (collision shells) |
