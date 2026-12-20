@@ -298,6 +298,7 @@ class ParticlePreviewWidget(QWidget):
     def _paint(self, event) -> None:
         painter = QPainter(self.canvas)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)  # the N64 filters textures too
         rect = self.canvas.rect()
         painter.fillRect(rect, QColor("#141a22"))
         cx, cy = rect.width() / 2, rect.height() * 0.6
@@ -309,9 +310,15 @@ class ParticlePreviewWidget(QWidget):
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "Nothing to preview")
             return
         kind = self.model.d["kind"]
-        floor = 100.0 if self.model.moving else 20.0
-        extent = max([floor] + [max(abs(p.x), abs(p.y)) + self._size(p, kind) / 2 for p in self.model.particles])
-        target = min(cx, cy) * 0.9 / extent
+        # Frame at least 60 game units around the emitter (100 for sweeping trails) so one particle never
+        # fills the view, and cap the zoom so the artwork is not blown up into blocks.
+        floor = 100.0 if self.model.moving else 60.0
+        reach = [(abs(p.x) + self._size(p, kind) / 2, p.y + self._size(p, kind) / 2, -p.y + self._size(p, kind) / 2)
+                 for p in self.model.particles]
+        side = max([floor] + [r[0] for r in reach])
+        up = max([floor] + [r[1] for r in reach])
+        down = max([floor * 0.6] + [r[2] for r in reach])  # less room below the emitter than above
+        target = min(0.9 * min(cx / side, cy / up, (rect.height() - cy) / down), 6.0)
         self.scale = target if target < self.scale else self.scale + (target - self.scale) * 0.05
         if kind in (particles.KIND_LINE, particles.KIND_POINT):
             self._paint_ribbon(painter, cx, cy)
@@ -466,18 +473,35 @@ class GameDataWindow(QDialog):
         records = QVBoxLayout(self.table_page)
         records.setContentsMargins(0, 0, 0, 0)
         records.setSpacing(8)
-        self.plot = CurvePlot(self.table_page)
+        # Graph or particle preview above the fields; drag the handle between them to resize.
+        self.record_split = QSplitter(Qt.Orientation.Vertical, self.table_page)
+        self.record_split.setObjectName("gameDataRecordSplit")
+        self.record_split.setChildrenCollapsible(False)
+        self.record_split.setHandleWidth(8)
+        records.addWidget(self.record_split, 1)
+        self.plot = CurvePlot(self.record_split)
         self.plot.point_moved.connect(self._plot_moved)
-        records.addWidget(self.plot)
-        self.preview = ParticlePreviewWidget(self, self.table_page)
+        self.record_split.addWidget(self.plot)
+        self.preview = ParticlePreviewWidget(self, self.record_split)
         self.preview.hide()
-        records.addWidget(self.preview)
+        self.record_split.addWidget(self.preview)
+        fields = QWidget(self.record_split)
+        field_column = QVBoxLayout(fields)
+        field_column.setContentsMargins(0, 0, 0, 0)
+        field_column.setSpacing(8)
         self.header_table = self._make_table("gameDataHeader", "Entry fields", header=True)
         self.header_table.setRowCount(1)
         self.header_table.verticalHeader().setVisible(False)
-        records.addWidget(self.header_table)
+        field_column.addWidget(self.header_table)
         self.table = self._make_table("gameDataTable", "Records")
-        records.addWidget(self.table, 1)
+        field_column.addWidget(self.table, 1)
+        self.record_split.addWidget(fields)
+        self.record_split.setStretchFactor(0, 0)
+        self.record_split.setStretchFactor(1, 0)
+        self.record_split.setStretchFactor(2, 1)
+        # Heights the user chose for the graph and the preview (Qt forgets them while a pane is hidden).
+        self._top_heights: dict[int, int] = {}
+        self.record_split.splitterMoved.connect(lambda *_: self._remember_split())
         self.pages.addWidget(self.table_page)
         self.codes_page = QWidget(self.pages)
         codes = QVBoxLayout(self.codes_page)
@@ -737,7 +761,24 @@ class GameDataWindow(QDialog):
         showing = self.schema is not None and section in (particles.DESCRIPTORS, particles.BEHAVIOURS)
         self.preview.setVisible(showing)
         if showing:
+            self._size_split()
             self.preview.show_entry(section, index)
+
+    def _remember_split(self) -> None:
+        sizes = self.record_split.sizes()
+        for pane, widget in enumerate((self.plot, self.preview)):
+            if widget.isVisibleTo(self) and sizes[pane] > 0:
+                self._top_heights[pane] = sizes[pane]
+
+    def _size_split(self) -> None:
+        """Give a shown graph or preview its remembered height (first time: 40 % / half of the page)."""
+        total = max(600, sum(self.record_split.sizes()) or self.record_split.height())
+        tops = []
+        for pane, (widget, share) in enumerate(((self.plot, 0.4), (self.preview, 0.5))):
+            shown = widget.isVisibleTo(self)
+            tops.append(self._top_heights.setdefault(pane, int(total * share)) if shown else 0)
+        rest = max(200, total - sum(tops))
+        self.record_split.setSizes(tops + [rest])
 
     def _record(self, row: int) -> int:
         return 0 if self.transposed else row
@@ -958,6 +999,7 @@ class GameDataWindow(QDialog):
                 self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 12)
         self._fit_columns(self.table)
         self.plot.setVisible(bool(schema.plot))
+        self._size_split()
         if schema.plot:
             key, shown = schema.plot[0], min(count, schema.plot_records or count)
             self.plot.set_values([float(schema.value(raw, i, key)) for i in range(shown)],

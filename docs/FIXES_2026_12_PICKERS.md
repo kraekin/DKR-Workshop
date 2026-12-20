@@ -65,6 +65,16 @@ Every choice writes the same bytes as typing the number did. All existing checks
 - **Movement.** Forward-moving particles (the leaves) now fly along their spinning heading and drift down, as in particles.c:2339. Before, they fell straight down.
 - **Lines and trails.** These are left behind a moving parent, so the preview sweeps the emitter and draws the ribbon.
 
+### Resizable preview (follow-up)
+
+- The particle preview and the MISC curve graph sit above the fields in a vertical splitter.
+  - Drag the handle between them to resize.
+  - The preview starts at half the page, the graph at 40 %.
+  - A height you set is kept while the window is open, even after visiting sections without a preview.
+- The view frames at least 60 game units around the emitter, and the zoom is capped at 6×. A single particle no longer fills the view.
+- Each direction is fitted separately, so falling particles stay inside.
+- Artwork is drawn smoothed, as the N64 filters textures.
+
 ## Tests
 
 `tests/test_pickers.py` covers:
@@ -74,6 +84,7 @@ Every choice writes the same bytes as typing the number did. All existing checks
 - the level settings and Global Object Properties pickers and lists
 - preview animation, forward movement and trails
 - the window preview using the right artwork
+- the resizable preview keeping its height
 
 ## Editor checks for the user
 

@@ -197,3 +197,23 @@ def test_window_preview_uses_the_particle_artwork(app, rom: RomImage) -> None:
     window.select_entry(DESC, 11)
     assert preview.art_key is None and preview.model.moving
     window.close()
+
+
+def test_preview_is_resizable_and_keeps_its_height(app, rom: RomImage) -> None:
+    from src.ui.data_editor import GameDataWindow
+    window = GameDataWindow(EditSession(rom))
+    window.resize(1400, 1000)
+    window.show()
+    app.processEvents()
+    window.select_entry(DESC, 4)
+    first = window.record_split.sizes()
+    assert first[0] == 0 and first[1] >= 300  # the preview starts at about half the page
+    window.record_split.setSizes([0, first[1] + 150, first[2] - 150])
+    window.record_split.splitterMoved.emit(first[1] + 150, 2)
+    window.select_entry(AssetType.HUD_ELEMENT_IDS)  # no preview here
+    app.processEvents()
+    assert window.record_split.sizes()[1] == 0
+    window.select_entry(BEH, 10)
+    app.processEvents()
+    assert window.record_split.sizes()[1] == first[1] + 150
+    window.close()
