@@ -9,7 +9,7 @@ import struct
 import numpy as np
 import pytest
 
-from src.core.editing import EditSession
+from src.core.editing import EditError, EditSession
 from src.core.exporter import export_obj
 from src.core.level_model import LevelModel
 from src.core.rom import AssetType, RomImage
@@ -483,7 +483,16 @@ def test_dense_layouts_survive_projects_and_geometry_edits(rom: RomImage, tmp_pa
     result = compile_segmented_obj(*_stock_mesh(s, 7, flags=False))
     assert result.query_span and result.faces <= 6000
     s.import_track(7, result.raw)
-    s.edit_track_geometry(7, ((0, 0),), (0, 4, 0))
+    # Vertices on a collision seam are refused by design; move the first free one.
+    model = LevelModel.from_bytes(result.raw)
+    for key in ((segment.index, vertex) for segment in model.segments for vertex in range(segment.vertex_count)):
+        try:
+            s.edit_track_geometry(7, (key,), (0, 4, 0))
+            break
+        except EditError:
+            continue
+    else:
+        pytest.fail('No movable vertex')
     path = tmp_path/'dense.dkrproj'
     s.save_project(path, 7)
     loaded = EditSession.load_project(path)

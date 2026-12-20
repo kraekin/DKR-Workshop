@@ -94,6 +94,16 @@ Third test ROM (compiler version 4):
   now names those faces `_twosided` and both compilers set the flag again. All
   55 stock tracks keep their double-sided area (5,263 faces in total).
 
+Fourth test ROM (compiler version 5):
+- **Whale Bay waterfall, the real cause:** the original draws Whale Bay's water
+  with its wave system, which in single player replaces the stored water and
+  draws after every see-through face. Imports had waves off, so the flat stored
+  water and the waterfall painted over each other by segment order, giving the
+  missing triangle (and a different water colour). Imports now keep waves on
+  the original's wave grid: 22 of the 25 wave tracks keep every wave tile that
+  has water. Whale Bay goes back to the original's 1,290-unit grid (53
+  segments, 1,835 triangles, 301 drawn batches instead of 498).
+
 ## Tiled UVs (M8)
 On wrapping textures, whole texture repeats are removed per triangle before the
 s10.5 range check. Ordinary tiling (U 0→100) now fits. Triangles that already

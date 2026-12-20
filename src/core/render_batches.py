@@ -155,7 +155,8 @@ def rebatch_track(raw: bytes, *, segmented: bool) -> bytes:
         facets = np.frombuffer(raw, '>u2', s.triangle_count*4, fp).reshape(-1, 4).copy()
         bounds = tuple(map(int, (*s.bounds.minimum, *s.bounds.maximum)))
         void = struct.unpack_from('>I', raw, segptr+s.index*0x44+0x3C)[0]  # Kept as stored.
-        segments.append(_Segment(vertices, triangles, batches[:-1], opaque, bounds, facets, void))
+        waves = raw[segptr+s.index*0x44+0x2B]  # Kept as stored.
+        segments.append(_Segment(vertices, triangles, batches[:-1], opaque, bounds, facets, void, waves))
     if not changed:
         return raw
     if segmented:

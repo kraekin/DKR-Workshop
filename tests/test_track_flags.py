@@ -326,3 +326,54 @@ def test_stock_waterfall_stays_two_sided(rom: RomImage, source: EditSession, tmp
                     total += float(np.linalg.norm(np.cross(p[1]-p[0], p[2]-p[0])))/2
         return total
     assert area(stock) > 3_000_000 and abs(area(imported)-area(stock)) < area(stock)*0.002
+
+
+# --- Waves (segment hasWaves 0x2B, waves.c) ---------------------------------------
+
+def test_whale_bay_keeps_its_waves_on_the_stock_tiles(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    """In single player the game replaces wave segments' water with its own surface,
+    drawn after every see-through face; without it the flat water and the waterfall
+    painted over each other (Whale Bay waterfall)."""
+    from src.core.track_import import HAS_WAVES, wave_grid, wave_tiles
+    from src.core.track_segments import validate_segmented_track
+    stock = source.track_model(8)
+    stock_grid = wave_grid(source.track_base(8))
+    assert stock_grid is not None and (stock_grid.size_x, len(stock_grid.tiles)) == (1290, 49)
+    mesh = read_obj(export_obj(stock, tmp_path/'whale.obj', textures=load_model_textures(rom, stock)).path, max_faces=6000)
+    result = compile_segmented_obj(mesh, source.track_base(8), source.material_references, default_materials(mesh, stock))
+    model = LevelModel.from_bytes(result.raw)
+    pointer = struct.unpack_from('>I', result.raw, 4)[0]
+    waves = [result.raw[pointer+s.index*0x44+0x2B] for s in model.segments]
+    assert result.cell_size == 1290 and set(waves) == {0, HAS_WAVES} and waves.count(HAS_WAVES) == 49
+    boxes = [tuple(int(v) for v in (*s.bounds.minimum, *s.bounds.maximum)) for s in model.segments]
+    grid, tiles = wave_tiles(boxes, [[b.flags for b in s.batches] for s in model.segments], waves)
+    # The game's tiles are the cells: one tile per segment, at the segment's cell.
+    assert (grid.size_x, grid.size_z) == (1290, 1290) and len(set(tiles)) == len(tiles)
+    assert sorted(b[3]-b[0] for b in boxes).count(1290) == 1
+    assert not any('cannot keep them' in note for note in result.notes)
+    validate_segmented_track(source.track_base(8), result.raw, source.material_references, source.minimap_references)
+    # A second one-cell box, or a wave flag where the stock tile has none, is not canonical.
+    for tamper in ('box', 'flag'):
+        raw = bytearray(result.raw)
+        if tamper == 'box':
+            index = next(i for i, b in enumerate(boxes) if b[3]-b[0] == 1292)
+            box_pointer = struct.unpack_from('>I', raw, 8)[0]+index*12
+            struct.pack_into('>6h', raw, box_pointer, boxes[index][0]+1, boxes[index][1], boxes[index][2]+1,
+                             boxes[index][3]-1, boxes[index][4], boxes[index][5]-1)
+        else:
+            raw[pointer+waves.index(0)*0x44+0x2B] = HAS_WAVES
+        with pytest.raises(ValueError):
+            validate_segmented_track(source.track_base(8), bytes(raw), source.material_references,
+                                     source.minimap_references)
+
+
+def test_tracks_without_waves_never_get_them(source: EditSession) -> None:
+    from src.core.track_import import wave_grid
+    assert wave_grid(source.track_base(5)) is None
+    slot = _opaque_slot(source)
+    result = compile_segmented_obj(parse_obj(strip(slot, (0x2000, 0x402000, 0x1402000))), source.track_base(5),
+                                   source.material_references, {f'slot_{slot}_flags_{f:x}': slot for f in (0x2000, 0x402000, 0x1402000)},
+                                   ImportOptions(scale=1.0))
+    model = LevelModel.from_bytes(result.raw)
+    pointer = struct.unpack_from('>I', result.raw, 4)[0]
+    assert all(result.raw[pointer+s.index*0x44+0x2B] == 0 for s in model.segments)

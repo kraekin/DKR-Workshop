@@ -41,7 +41,8 @@ MAX_DENSE_CELL_FACES = 2000
 # 2: whole-repeat UV wrapping, relaxed collision topology, dropped degenerate faces.
 # 3: decals last, one water level per segment, void segment flags.
 # 4: per-face double-sided flag from _twosided material names.
-COMPILER_VERSION = 4
+# 5: waves (segment hasWaves) on the stock wave grid.
+COMPILER_VERSION = 5
 
 
 class ImportError(ValueError):
@@ -415,6 +416,55 @@ def void_flag(bounds: Sequence[int], boxes: Sequence[tuple[int,int,int,int]]) ->
     flagged stock box, so void coverage is never smaller than the original's."""
     x1,_,z1,x2,_,z2 = bounds
     return VOID_SEGMENT if any(min(x2,b[2])>max(x1,b[0]) and min(z2,b[3])>max(z1,b[1]) for b in boxes) else 0
+
+
+# Waves (waves.c). In single player the game skips the Water batches of segments
+# with hasWaves (0x2B) near the camera and draws its own animated surface after
+# every other see-through face (render_level_segment, waves_render). The tile
+# size and origin come from the box of the first segment holding a Water batch
+# with WAVE_REFERENCE (func_800BBE08); each segment maps to the tile at its box
+# corner plus 8 units (func_800BBF78), at the height of its last Water batch
+# with WAVE_LEVEL. 25 stock tracks use waves.
+WAVE_REFERENCE, WAVE_LEVEL, HAS_WAVES = 0x1000000, 0x400000, 0xFF
+
+
+@dataclass(frozen=True)
+class WaveGrid:
+    size_x: int
+    size_z: int
+    origin: tuple[int,int]
+    tiles: frozenset[tuple[int,int]]  # Stock tiles whose segment has hasWaves.
+
+
+def wave_tiles(boxes: Sequence[Sequence[int]], flags: Sequence[Sequence[int]], waves: Sequence[int]
+               ) -> tuple[WaveGrid,tuple[tuple[int,int],...]] | None:
+    """The game's wave tiles: the grid, and each segment's tile (func_800BBE08/
+    func_800BBF78). None when no segment has a Water + WAVE_REFERENCE batch."""
+    mask = WAVE_REFERENCE | WATER | 0x100
+    ref = next((i for i,f in enumerate(flags) if any(b & mask == WAVE_REFERENCE | WATER for b in f)),None)
+    if ref is None:
+        return None
+    dx,dz = boxes[ref][3]-boxes[ref][0],boxes[ref][5]-boxes[ref][2]
+    if dx <= 0 or dz <= 0:
+        return None
+    px,pz = boxes[ref][0],boxes[ref][2]
+    low_x,low_z = min(b[0] for b in boxes),min(b[2] for b in boxes)
+    while low_x < px: px -= dx
+    while low_z < pz: pz -= dz
+    tiles = tuple(((b[0]-px+8)//dx,(b[2]-pz+8)//dz) for b in boxes)
+    return WaveGrid(dx,dz,(px,pz),frozenset(t for t,w in zip(tiles,waves) if w)),tiles
+
+
+def wave_grid(template: bytes) -> WaveGrid | None:
+    """The stock track's wave grid, or None when the track has no waves."""
+    model = LevelModel.from_bytes(template)
+    pointer = struct.unpack_from('>I',template,4)[0]
+    waves = [template[pointer+s.index*0x44+0x2B] for s in model.segments]
+    if not any(waves):
+        return None
+    boxes = [tuple(int(v) for v in (*s.bounds.minimum,*s.bounds.maximum)) for s in model.segments]
+    found = wave_tiles(boxes,[[b.flags for b in s.batches] for s in model.segments],waves)
+    return found[0] if found else None
 
 
 def _assemble(template: bytes, textures: tuple[TextureInfo,...], vertices: Sequence[tuple[int,...]],

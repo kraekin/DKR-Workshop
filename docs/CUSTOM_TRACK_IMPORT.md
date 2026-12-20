@@ -147,6 +147,20 @@ one-unit strip (20,000 square units in total) is tolerated where stock grid and
 stock boxes differ by a unit. Two stock tracks (models 10 and 29) mix levels in
 their own layouts; their notes report it.
 
+**Waves.** 25 stock tracks (Whale Bay, Crescent Island, the Central Area
+and others) use the game's wave system. In single player, the game skips the
+Water batches of wave segments (segment byte 0x2B, `hasWaves`) near the camera
+and draws its own animated surface after every other see-through face. Without
+it, flat water and see-through faces such as waterfalls paint over each other
+by segment order, because see-through faces do not write depth. The game maps
+each segment to one wave tile, sized from the box of the first segment holding
+a Water batch with flag `1000000`, at the height of its last Water batch with
+`400000`. Automatic therefore tries the original's wave grid first (Whale Bay:
+1,290 units). On that grid, segments whose original tile had waves and that
+hold water get `hasWaves`, and the reference segment gets a box of exactly one
+cell so the game's tiles match the cells. Two stock tracks (models 23 and 43)
+cannot keep waves; the preview says so, and their water is drawn flat.
+
 **Void segments.** Levels with `useVoid` (most of them, the hub included) fill
 whatever a slice 250 units ahead of the camera does not cross with collidable
 geometry or a segment flagged in byte 0x3C (bit 2). Stock tracks flag the

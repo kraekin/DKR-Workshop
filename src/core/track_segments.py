@@ -18,14 +18,14 @@ import numpy as np
 from src.core.geometry import TRACK_HEAP, runtime_track_bytes, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
 from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, TEX_ANIM, SURFACES, TextureReference,
-    TWO_SIDED, collidable_batch, material_flags, material_two_sided, renders_opaque)
+    TWO_SIDED, WATER, collidable_batch, material_flags, material_two_sided, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
 from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, CompiledTrack, ImportError, ImportOptions,
     ObjCorner, ObjFace, ObjMesh, _bounds, batch_collidable, collapsed_faces, collision_facets, collision_topology,
     VOID_SEGMENT, compile_obj, false_water, false_water_note, validate_compiled_track, validate_import_runtime,
-    void_boxes, void_flag)
+    void_boxes, void_flag, HAS_WAVES, WAVE_LEVEL, WAVE_REFERENCE, WaveGrid, wave_grid, wave_tiles)
 
 MAX_INPUT_FACES = 6000
 # Stored triangles including clipping and seam helpers. The game's limit is the
@@ -157,6 +157,7 @@ class _Segment:
     bounds: tuple[int,...]
     facets: np.ndarray
     void: int = 0  # Segment 0x3C (VOID_SEGMENT bit for the void renderer).
+    waves: int = 0  # Segment 0x2B hasWaves (HAS_WAVES where the stock tile has waves).
 
 
 def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,int]) -> tuple[list[_Face],tuple[str,...]]:
@@ -256,6 +257,49 @@ def template_grid(template: bytes) -> tuple[int,tuple[int,int]] | None:
     if not CELL_SIZES[-1] <= size <= CELL_SIZES[0] or counts.max() < len(model.segments)//2:
         return None
     return size,(int(min(s.bounds.minimum[0] for s in model.segments)),int(min(s.bounds.minimum[2] for s in model.segments)))
+
+
+WAVE_GRID_SLACK = 4  # Units a cell may differ from a stock wave tile.
+
+
+def _wave_flags(stock: WaveGrid | None, size: int, origin: tuple[int,int], boxes: Sequence[Sequence[int]],
+                flags: Sequence[Sequence[int]]) -> tuple[int | None,tuple[int,...]]:
+    """(wave reference segment, hasWaves per segment) for a layout on the stock wave grid.
+
+    Waves need the cells to be the stock wave tiles, give or take a few units:
+    stock tiles come from one trimmed box (Crescent Island: 2,550-unit tiles,
+    2,551-unit segments), and the reference box makes the game's tiles match
+    these cells exactly. A segment gets hasWaves when its
+    stock tile had waves and it holds a Water + WAVE_LEVEL batch (its wave
+    height). The reference segment (first with a Water + WAVE_REFERENCE batch)
+    gets a box of exactly one cell (`_cell_bounds(..., margin=0)`): the game
+    takes the tile size from that box, and a box with the usual one-unit margin
+    would drift two units per tile and map far segments to the same tile.
+    Otherwise no segment gets waves and the reference is None."""
+    none = None,(0,)*len(boxes)
+    def offset(a: int) -> int:
+        return (origin[a]-stock.origin[a]+size//2) % size - size//2
+    if (stock is None or len(boxes) < 2 or abs(stock.size_x-size) > WAVE_GRID_SLACK
+            or abs(stock.size_z-size) > WAVE_GRID_SLACK or abs(offset(0)) > 4*WAVE_GRID_SLACK
+            or abs(offset(1)) > 4*WAVE_GRID_SLACK):
+        return none
+    level = WATER | WAVE_LEVEL | 0x100
+    centres = [((b[0]+b[3])//2,(b[2]+b[5])//2) for b in boxes]
+    waves = tuple(HAS_WAVES if ((x-stock.origin[0])//stock.size_x,(z-stock.origin[1])//stock.size_z) in stock.tiles
+                  and any(f & level == WATER | WAVE_LEVEL for f in fs) else 0 for (x,z),fs in zip(centres,flags))
+    exact = [tuple(b) for b in boxes]
+    found = wave_tiles(exact,flags,waves)
+    if found is None or not any(waves):
+        return none
+    ref = next(i for i,fs in enumerate(flags) if any(f & (WAVE_REFERENCE|WATER|0x100) == WAVE_REFERENCE|WATER for f in fs))
+    b = boxes[ref]
+    exact[ref] = (b[0]+1,b[1],b[2]+1,b[3]-1,b[4],b[5]-1)
+    grid,tiles = wave_tiles(exact,flags,waves)
+    # Tile rows are u32 bit masks in D_8012A0E8[64]; every segment needs its own tile.
+    if (grid.size_x,grid.size_z) != (size,size) or len(set(tiles)) != len(tiles) or any(
+            not 0 <= a < 32 or not 0 <= c < 64 for a,c in tiles):
+        return none
+    return ref,waves
 
 
 def _origin(faces: Sequence[_Face], size: int, shift: int = 0,
@@ -584,6 +628,7 @@ def _assemble(template: bytes, textures: Sequence[TextureInfo], segments: Sequen
         struct.pack_into('>h',out,p+0x28,i*((len(segments)+7)//8))
         out[p+0x40] = s.opaque
         struct.pack_into('>I',out,p+0x3C,s.void)
+        out[p+0x2B] = s.waves
     boxes = append(b''.join(struct.pack('>6h',*s.bounds) for s in segments))
     width = (len(segments)+7)//8
     row = ((1<<len(segments))-1).to_bytes(width,'little')
@@ -627,7 +672,11 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
     fallback = None
     wet: tuple = ()
     stock_grid = template_grid(template) if not cell_size else None
+    stock_waves = wave_grid(template)
     attempts: list[tuple[bool,int,int,tuple[int,int]|None]] = [(dense,size,0,None) for dense in (False,True) for size in sizes]
+    if stock_waves is not None and not cell_size and CELL_SIZES[-1] <= stock_waves.size_x <= CELL_SIZES[0]:
+        # The stock wave grid first: only there can segments keep their waves.
+        attempts[:0] = [(dense,stock_waves.size_x,0,stock_waves.origin) for dense in (False,True)]
     while attempts:
         dense,size,shift,grid = attempts.pop(0)
         label = (f'{size} dense' if dense else f'{size}')+(f' shift {shift}/{ORIGIN_SHIFTS}' if shift else '')+(
@@ -637,6 +686,11 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
             # Larger cells reach further past the mesh; Automatic moves on to a
             # smaller size when a cell box or its collision grid overflows.
             boxes = {cell:_cell_bounds(cell,origin,size,envelope) for cell in cells}
+            ordered,nodes = _bsp(tuple(cells),origin,size)
+            reference,waves = _wave_flags(stock_waves,size,origin,[boxes[c] for c in ordered],
+                                          [{f.flags for f in cells[c]} for c in ordered])
+            if reference is not None:
+                boxes[ordered[reference]] = _cell_bounds(ordered[reference],origin,size,envelope,margin=0)
             if dense:
                 _check_dense_queries(query_capacity(list(boxes.values()),
                     [_face_extents([[c.position for c in f.corners] for f in cells[cell] if collidable_batch(f.flags)])
@@ -645,7 +699,6 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
             errors.append(f'{label}: {error}')
             continue
         try:
-            ordered,nodes = _bsp(tuple(cells),origin,size)
             segments: list[_Segment] = []
             for x,z in ordered:
                 data = cells[x,z]
@@ -662,7 +715,7 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                 segments.append(_segment(compiled.raw,boxes[x,z]))
             segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
             voids = void_boxes(template)
-            segments = tuple(replace(s,void=void_flag(s.bounds,voids)) for s in segments)
+            segments = tuple(replace(s,void=void_flag(s.bounds,voids),waves=w) for s,w in zip(segments,waves))
             limit = MAX_OUTPUT_FACES if dense else CELL_RULE_OUTPUT_FACES
             if sum(len(s.triangles) for s in segments)>limit:
                 raise CapacityError(f'Geometry plus seam helpers exceeds {limit:,} stored triangles')
@@ -692,6 +745,10 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
             raise ImportError('Cannot fit this mesh into the spatial collision envelope.\n'+'\n'.join(errors))
         dense,size,slivers,segments,shared,boundary,seams,raw,model,wet = fallback
         notes += (false_water_note(wet),)
+    if stock_waves is not None and not any(s.waves for s in segments):
+        notes += ('The original track has waves, but this layout cannot keep them (waves need the original\'s wave '
+                  f'tiles of {stock_waves.size_x:,} units, and the water must carry the wave flags). In single player '
+                  'the water is drawn flat, and see-through faces near it may draw in the wrong order.',)
     if slivers:
         notes += (f'{len(slivers)} clipped sliver(s) thinner than one game unit were dropped at cell borders '
                   f'(longest {max(slivers):,} units). If a gap shows up near a cell border, move or '
@@ -707,11 +764,12 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
         drawn_batches(model),QUERY_SPAN if dense else 0,notes=notes)
 
 
-def _cell_bounds(cell: tuple[int,int], origin: tuple[int,int], size: int, envelope: tuple[int,...]) -> tuple[int,...]:
+def _cell_bounds(cell: tuple[int,int], origin: tuple[int,int], size: int, envelope: tuple[int,...],
+                margin: int = 1) -> tuple[int,...]:
     """Segment box for one cell; refuses boxes or collision grids beyond signed16."""
     x,z = cell
-    bounds = (origin[0]+x*size-1,envelope[1],origin[1]+z*size-1,
-              origin[0]+(x+1)*size+1,envelope[4],origin[1]+(z+1)*size+1)
+    bounds = (origin[0]+x*size-margin,envelope[1],origin[1]+z*size-margin,
+              origin[0]+(x+1)*size+margin,envelope[4],origin[1]+(z+1)*size+margin)
     if any(v < -32768 or v > 32767 for v in bounds):
         raise ImportError('Spatial cell bounds exceed signed16; translate the mesh away from the coordinate limits')
     if any(bounds[a]+8*(((bounds[a+3]-bounds[a])>>3)+1) > 32767 for a in (0,2)):
@@ -819,12 +877,17 @@ def _check_helpers(model: LevelModel, baseline: LevelModel | None = None) -> Non
 
 def _grid_parameters(model: LevelModel, baseline: LevelModel | None = None) -> tuple[int,tuple[int,int],tuple[tuple[int,int],...]]:
     boxes = [tuple(map(int,(*s.bounds.minimum,*s.bounds.maximum))) for s in model.segments]
-    size = boxes[0][3]-boxes[0][0]-2
+    # One box may be exactly one cell: the wave reference (see _wave_flags).
+    size = max(b[3]-b[0] for b in boxes)-2
     if not CELL_SIZES[-1] <= size <= CELL_SIZES[0] or len(boxes)>MAX_SEGMENTS:
         raise ImportError('Unsupported spatial grid/segment count')
-    origin = min(b[0]+1 for b in boxes),min(b[2]+1 for b in boxes)
+    exact = [i for i,b in enumerate(boxes) if (b[3]-b[0],b[5]-b[2])==(size,size)]
+    if len(exact)>1 or (exact and len(boxes)<2):
+        raise ImportError('Spatial cells do not meet the local collision envelope')
+    grid_boxes = [(b[0]-1,b[1],b[2]-1,b[3]+1,b[4],b[5]+1) if i in exact else b for i,b in enumerate(boxes)]
+    origin = min(b[0]+1 for b in grid_boxes),min(b[2]+1 for b in grid_boxes)
     cells = []
-    for b,s,count in zip(boxes,model.segments,_owned_counts(baseline or model)):
+    for b,s,count in zip(grid_boxes,model.segments,_owned_counts(baseline or model)):
         if (b[3]-b[0]!=size+2 or b[5]-b[2]!=size+2 or (b[0]+1-origin[0])%size
                 or (b[2]+1-origin[1])%size or not 1<=count<=MAX_DENSE_CELL_FACES):
             raise ImportError('Spatial cells do not meet the local collision envelope')
@@ -906,6 +969,11 @@ def validate_segmented_track(original: bytes, raw: bytes, refs: tuple[TextureRef
         facets,_,_ = collision_facets(s.vertices[s.indices],batch_collidable(s,_owned_counts(model)[s.index]))
         box=tuple(map(int,(*s.bounds.minimum,*s.bounds.maximum)))
         segments.append(_Segment(vertices,triangles,batches,opaque,box,facets,void_flag(box,void_boxes(original))))
+    grid_boxes=[_cell_bounds(c,origin,size,(0,s.bounds[1],0,0,s.bounds[4],0)) for c,s in zip(cells,segments)]
+    reference,waves=_wave_flags(wave_grid(original),size,origin,grid_boxes,[{b[6] for b in s.batches} for s in segments])
+    if any((s.bounds[3]-s.bounds[0]==size)!=(i==reference) for i,s in enumerate(segments)):
+        raise ImportError('Only the wave reference segment may have a one-cell box')
+    segments=[replace(s,waves=w) for s,w in zip(segments,waves)]
     envelope=_bounds(base,np.concatenate([s.vertices[s.indices] for s in model.segments]))
     if any((s.bounds[1],s.bounds[4])!=(envelope[1],envelope[4]) for s in segments):
         raise ImportError('Segment vertical bounds do not match the generated envelope')
@@ -950,6 +1018,8 @@ def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[Texture
         if (t.width,t.height,t.format) not in permitted:
             raise ImportError('Invalid imported texture metadata')
     pointer = struct.unpack_from('>I',raw,4)[0]
+    if any(raw[pointer+s.index*0x44+0x2B] not in (0,HAS_WAVES) for s in model.segments):
+        raise ImportError('Imported segment wave flags must be 0 or 0xFF')
     if any(struct.unpack_from('>I',raw,pointer+s.index*0x44+0x3C)[0] not in (0,VOID_SEGMENT) for s in model.segments):
         raise ImportError('Imported segment void flags are invalid')
     for s in model.segments:

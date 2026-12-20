@@ -32,6 +32,8 @@ Phase 3 fixed:
   (stock grid or shifted origins when needed); void segment flags follow the
   stock ones (compiler version 3). Double-sided faces stay double-sided through
   `_twosided` material names (compiler version 4).
+- Imported tracks keep the game's waves on the original's wave grid (22 of the
+  25 wave tracks), compiler version 5.
 
 Stock round trip (export OBJ, re-import with Automatic): all 55 stock tracks
 import with their batch flags (3 before Phase 3); 28 use dense cells. Dense
