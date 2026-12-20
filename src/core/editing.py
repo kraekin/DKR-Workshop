@@ -22,6 +22,10 @@ from src.core.object_models import ObjectModel
 from src.core.object_dependencies import DefinitionUse, definition_dependencies
 from src.core.rom import INDEX_TABLES, AssetTable, AssetType, LUT_END, LUT_START, REV1_SHA1, RomImage, parse_asset_lut
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS, SectionSpec, rebuild_indexed
+from src.core.misc_tables import register_misc
+
+register_misc()  # Phase 5: the MISC tables (src/core/misc_tables.py).
+from src.core.misc_tables import set_level_names
 from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.level_header import LevelHeader, LevelNames, load_level_catalog
 from src.core.level_settings import (LEVEL_FIELDS, FIELD_BY_KEY, LevelReferences,
@@ -339,6 +343,7 @@ class EditSession:
         self._report_cache: tuple[str, tuple[bytes, ...], ExportReport] | None = None
         self._packed_cache: dict[int, tuple[bytes, bytes]] = {}
         self._catalog = load_level_catalog(rom)
+        self._share_level_names()
         self._level_references = base_references(rom, self._catalog, self.database)
         self.asset_source = EditedRom(self)
 
@@ -978,6 +983,10 @@ class EditSession:
 
     # Registered data sections (section_writer.SECTION_SPECS) ---------------
 
+    def _share_level_names(self) -> None:
+        """Level names for MISC row labels and export-report lines."""
+        set_level_names({level.index: level.name for level in self._catalog.levels})
+
     def section_spec(self, section: AssetType) -> SectionSpec:
         try:
             return SECTION_SPECS[section]
@@ -1217,6 +1226,7 @@ class EditSession:
         elif key[0]==AssetType.LEVEL_NAMES:
             self._catalog=replace(self._catalog,levels=tuple(replace(level,names=LevelNames.from_bytes(raw))
                 if level.index==key[1] else level for level in self._catalog.levels))
+            self._share_level_names()
         elif key[0] == AssetType.OBJECTS:
             from src.core.objects import ObjectDefinition
             self.database = replace(self.database, definitions=tuple(

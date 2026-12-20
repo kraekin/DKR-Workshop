@@ -8,12 +8,13 @@ data is visible before an editor for it exists.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHeaderView,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from src.core.data_schema import SECTION_DESCRIPTIONS, Schema, schema_for, section_title
+from src.core import magic_codes, misc_tables
+from src.core.data_schema import SECTION_DESCRIPTIONS, Field, Schema, schema_for, section_title
 from src.core.editing import EditSession
 from src.core.rom import INDEX_TABLES, AssetError, AssetType, RomImage
 from src.core.section_writer import SECTION_SPECS
@@ -35,22 +36,29 @@ def hex_dump(raw: bytes, limit: int = MAX_HEX_BYTES) -> str:
 
 
 class _FieldDelegate(QStyledItemDelegate):
-    """Enum fields edit with a list of their allowed names; others as text."""
+    """Enum and level fields edit with a list of their allowed names; others as text."""
 
-    def __init__(self, window: GameDataWindow) -> None:
-        super().__init__(window.table)
+    def __init__(self, window: GameDataWindow, table: QTableWidget, *, header: bool = False) -> None:
+        super().__init__(table)
         self.window = window
+        self.header = header
+
+    def _field(self, column: int) -> Field | None:
+        schema = self.window.schema
+        if schema is None:
+            return None
+        fields = schema.header if self.header else schema.fields
+        return fields[column] if column < len(fields) else None
 
     def createEditor(self, parent, option, index):  # noqa: N802 - Qt override
-        schema = self.window.schema
-        if schema is None or index.column() >= len(schema.fields):
+        field = self._field(index.column())
+        if field is None or field.read_only:
             return None
-        field = schema.fields[index.column()]
-        if field.read_only:
-            return None
-        if field.enum:
+        choices = self.window.choices(field)
+        if choices:
             combo = QComboBox(parent)
-            combo.addItems([name for _, name in field.enum])
+            combo.addItems([name for _, name in choices])
+            combo.setMaxVisibleItems(20)
             return combo
         return super().createEditor(parent, option, index)
 
@@ -62,10 +70,116 @@ class _FieldDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):  # noqa: N802 - Qt override
         text = editor.currentText() if isinstance(editor, QComboBox) else editor.text()
-        row, column = index.row(), index.column()
+        row, column, header = index.row(), index.column(), self.header
         # Rebuilding the table inside the delegate's own commit would delete the
         # item being edited; apply the value once the editor has closed.
-        QTimer.singleShot(0, lambda: self.window.commit_cell(row, column, text))
+        QTimer.singleShot(0, lambda: self.window.commit_cell(row, column, text, header=header))
+
+
+class _CodeDelegate(QStyledItemDelegate):
+    def __init__(self, window: GameDataWindow) -> None:
+        super().__init__(window.codes)
+        self.window = window
+
+    def createEditor(self, parent, option, index):  # noqa: N802 - Qt override
+        return super().createEditor(parent, option, index) if index.column() in (2, 3) else None
+
+    def setModelData(self, editor, model, index):  # noqa: N802 - Qt override
+        text, row, column = editor.text(), index.row(), index.column()
+        QTimer.singleShot(0, lambda: self.window.commit_code(row, column, text))
+
+
+class CurvePlot(QWidget):
+    """Line plot of one numeric field across records; drag a point to change it."""
+    point_moved = Signal(int, float)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("gameDataPlot")
+        self.setMinimumHeight(180)
+        self.values: list[float] = []
+        self.original: list[float] = []
+        self.dragging: int | None = None
+        self.drag_value = 0.0
+        self.setMouseTracking(True)
+
+    def set_values(self, values: list[float], original: list[float]) -> None:
+        self.values, self.original, self.dragging = list(values), list(original), None
+        self.update()
+
+    def _range(self) -> tuple[float, float]:
+        pool = self.values + self.original + [0.0]
+        low, high = min(pool), max(pool)
+        if high - low < 1e-6:
+            high = low + 1
+        pad = (high - low) * 0.15
+        return low - (pad if low < 0 else 0), high + pad
+
+    def _area(self):
+        from PySide6.QtCore import QRectF
+        return QRectF(44, 10, max(10, self.width() - 56), max(10, self.height() - 34))
+
+    def _point(self, index: int, value: float):
+        from PySide6.QtCore import QPointF
+        area, (low, high) = self._area(), self._range()
+        x = area.left() + area.width() * index / max(1, len(self.values) - 1)
+        return QPointF(x, area.bottom() - area.height() * (value - low) / (high - low))
+
+    def paintEvent(self, event):  # noqa: N802 - Qt override
+        from PySide6.QtGui import QPainter, QPen, QColor
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        area, (low, high) = self._area(), self._range()
+        painter.fillRect(self.rect(), self.palette().base())
+        grid = QPen(QColor("#303b4b"))
+        painter.setPen(grid)
+        for step in range(5):
+            y = area.top() + area.height() * step / 4
+            painter.drawLine(int(area.left()), int(y), int(area.right()), int(y))
+            painter.setPen(self.palette().text().color())
+            painter.drawText(2, int(y) + 4, f"{high - (high - low) * step / 4:.2f}")
+            painter.setPen(grid)
+        painter.setPen(self.palette().text().color())
+        for index in range(len(self.values)):
+            x = self._point(index, low).x()
+            painter.drawText(int(x) - 6, int(area.bottom()) + 16, str(index))
+        values = list(self.values)
+        if self.dragging is not None:
+            values[self.dragging] = self.drag_value
+        if self.original and self.original != values:
+            painter.setPen(QPen(QColor("#697789"), 1, Qt.PenStyle.DashLine))
+            for i in range(len(self.original) - 1):
+                painter.drawLine(self._point(i, self.original[i]), self._point(i + 1, self.original[i + 1]))
+        painter.setPen(QPen(QColor("#5c9ad6"), 2))
+        for i in range(len(values) - 1):
+            painter.drawLine(self._point(i, values[i]), self._point(i + 1, values[i + 1]))
+        painter.setBrush(QColor("#5c9ad6"))
+        for i, value in enumerate(values):
+            painter.drawEllipse(self._point(i, value), 4, 4)
+
+    def mousePressEvent(self, event):  # noqa: N802 - Qt override
+        pos = event.position()
+        for i, value in enumerate(self.values):
+            point = self._point(i, value)
+            if abs(point.x() - pos.x()) <= 8 and abs(point.y() - pos.y()) <= 8:
+                self.dragging, self.drag_value = i, value
+                return
+
+    def mouseMoveEvent(self, event):  # noqa: N802 - Qt override
+        if self.dragging is None:
+            return
+        area, (low, high) = self._area(), self._range()
+        y = min(max(event.position().y(), area.top()), area.bottom())
+        self.drag_value = round(low + (area.bottom() - y) / area.height() * (high - low), 3)
+        self.update()
+
+    def mouseReleaseEvent(self, event):  # noqa: N802 - Qt override
+        if self.dragging is not None:
+            index, value = self.dragging, self.drag_value
+            self.dragging = None
+            if value != self.values[index]:
+                self.point_moved.emit(index, value)
+            self.update()
 
 
 class GameDataWindow(QDialog):
@@ -93,6 +207,7 @@ class GameDataWindow(QDialog):
         layout.addWidget(split, 1)
         split.addWidget(self._build_sections(split))
         split.addWidget(self._build_detail(split))
+        split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([380, 800])
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
@@ -109,6 +224,7 @@ class GameDataWindow(QDialog):
 
     def _build_sections(self, parent: QWidget) -> QWidget:
         panel = QWidget(parent)
+        panel.setMinimumWidth(250)
         column = QVBoxLayout(panel)
         column.setContentsMargins(0, 0, 4, 0)
         column.setSpacing(8)
@@ -142,18 +258,39 @@ class GameDataWindow(QDialog):
         self.caption.setTextFormat(Qt.TextFormat.PlainText)
         column.addWidget(self.caption)
         self.pages = QStackedWidget(panel)
-        self.table = QTableWidget(self.pages)
-        self.table.setObjectName("gameDataTable")
-        self.table.setAccessibleName("Records")
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
-                                   | QAbstractItemView.EditTrigger.EditKeyPressed
-                                   | QAbstractItemView.EditTrigger.AnyKeyPressed)
-        self.table.setItemDelegate(_FieldDelegate(self))
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.pages.addWidget(self.table)
+        self.table_page = QWidget(self.pages)
+        records = QVBoxLayout(self.table_page)
+        records.setContentsMargins(0, 0, 0, 0)
+        records.setSpacing(8)
+        self.plot = CurvePlot(self.table_page)
+        self.plot.point_moved.connect(self._plot_moved)
+        records.addWidget(self.plot)
+        self.header_table = self._make_table("gameDataHeader", "Entry fields", header=True)
+        self.header_table.setRowCount(1)
+        self.header_table.verticalHeader().setVisible(False)
+        records.addWidget(self.header_table)
+        self.table = self._make_table("gameDataTable", "Records")
+        records.addWidget(self.table, 1)
+        self.pages.addWidget(self.table_page)
+        self.codes_page = QWidget(self.pages)
+        codes = QVBoxLayout(self.codes_page)
+        codes.setContentsMargins(0, 0, 0, 0)
+        codes.setSpacing(8)
+        self.codes = QTableWidget(self.codes_page)
+        self.codes.setObjectName("gameDataCodes")
+        self.codes.setAccessibleName("Magic codes")
+        self.codes.setColumnCount(4)
+        self.codes.setHorizontalHeaderLabels(("Slot", "Effect (fixed by the game)", "Code", "Name in menu"))
+        self.codes.verticalHeader().setVisible(False)
+        self.codes.setAlternatingRowColors(True)
+        self.codes.setItemDelegate(_CodeDelegate(self))
+        self.codes.horizontalHeader().setStretchLastSection(True)
+        self.codes.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        codes.addWidget(self.codes, 1)
+        self.codes_space = QLabel(self.codes_page)
+        self.codes_space.setWordWrap(True)
+        codes.addWidget(self.codes_space)
+        self.pages.addWidget(self.codes_page)
         self.hex = QPlainTextEdit(self.pages)
         self.hex.setObjectName("gameDataHex")
         self.hex.setAccessibleName("Entry bytes")
@@ -176,6 +313,20 @@ class GameDataWindow(QDialog):
         self.revert.setToolTip("Restore this entry's original bytes (one undoable step)")
         self.revert.clicked.connect(self._revert)
         return panel
+
+    def _make_table(self, name: str, accessible: str, *, header: bool = False) -> QTableWidget:
+        table = QTableWidget(self.table_page)
+        table.setObjectName(name)
+        table.setAccessibleName(accessible)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                              | QAbstractItemView.EditTrigger.EditKeyPressed
+                              | QAbstractItemView.EditTrigger.AnyKeyPressed)
+        table.setItemDelegate(_FieldDelegate(self, table, header=header))
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        table.setAlternatingRowColors(not header)
+        table.horizontalHeader().setStretchLastSection(True)
+        return table
 
     # Section list ---------------------------------------------------------
 
@@ -214,7 +365,18 @@ class GameDataWindow(QDialog):
             return ""
         if index is None:
             return "Editable"
+        if self._is_codes(section, index):
+            return "Codes"
         return "Table" if schema_for(section, index) is not None else ""
+
+    @staticmethod
+    def _is_codes(section: AssetType | None, index: int | None) -> bool:
+        return section == AssetType.MISC and index == magic_codes.ENTRY and section in SECTION_SPECS
+
+    def _entry_name(self, section: AssetType, entry: int) -> str:
+        schema = schema_for(section, entry)
+        title = schema.title if schema is not None else misc_tables.TITLES.get(entry, "") if section == AssetType.MISC else ""
+        return f"{entry}" + (f"  {title}" if title else "")
 
     def _expand(self, item: QTreeWidgetItem) -> None:
         section, index = item.data(0, ROLE)
@@ -222,8 +384,7 @@ class GameDataWindow(QDialog):
             return
         section = AssetType(section)
         for entry in range(self._entry_count(section) or 0):
-            schema = schema_for(section, entry)
-            name = f"{entry}" + (f"  {schema.title}" if schema is not None else "")
+            name = self._entry_name(section, entry)
             try:
                 size = f"{len(self._current(section, entry)):,} B"
             except (AssetError, ValueError):
@@ -304,7 +465,8 @@ class GameDataWindow(QDialog):
         editable = section in SECTION_SPECS
         self.schema = schema_for(section, index) if editable else None
         title = f"{int(section):02d} {section_title(section)}" + ("" if self._entry_count(section) is None else f" · entry {index}")
-        details = [title + (f" · {self.schema.title}" if self.schema else ""), f"{len(raw):,} B"]
+        name = self.schema.title if self.schema else misc_tables.TITLES.get(index, "") if self._is_codes(section, index) else ""
+        details = [title + (f" · {name}" if name else ""), f"{len(raw):,} B"]
         if editable:
             spec = SECTION_SPECS[section]
             details.append(f"Read by {spec.source}" if spec.source else "")
@@ -314,69 +476,205 @@ class GameDataWindow(QDialog):
             details.append("View only")
         self.caption.setText(" · ".join(d for d in details if d))
         self.status.setText("\n".join(self.schema.notes) if self.schema else "")
-        if self.schema is not None:
+        if self._is_codes(section, index):
+            self._fill_codes(raw)
+            self.pages.setCurrentWidget(self.codes_page)
+        elif self.schema is not None:
             self._fill_table(raw)
-            self.pages.setCurrentWidget(self.table)
+            self.pages.setCurrentWidget(self.table_page)
         else:
             self.hex.setPlainText(hex_dump(raw))
             self.pages.setCurrentWidget(self.hex)
         appended = editable and SECTION_SPECS[section].kind != "record" and index >= self.session.rom.count(section)
         self.revert.setEnabled(editable and not appended and raw != self.session.original_asset(section, index))
 
+    def choices(self, field: Field) -> list[tuple[int, str]]:
+        """Values a field may take, for a pick list (empty: type a value)."""
+        if field.enum:
+            return list(field.enum)
+        if field.reference == "level":
+            low, high = field.stored_range
+            names = {level.index: level.name for level in self.session._catalog.levels}
+            out = [(-1, "-1: None")] if low <= -1 else []
+            out += [(i, f"{i}: {names[i]}") for i in sorted(names) if low <= i <= high]
+            return out
+        return []
+
+    def _cell_text(self, field: Field, raw: bytes, base: int) -> str:
+        if field.reference == "level":
+            value = int(field.read_stored(raw, base))
+            return "-1: None" if value == -1 else misc_tables.level_label(value)
+        return field.text(raw, base)
+
+    def _fill_row(self, table: QTableWidget, row: int, fields: tuple[Field, ...], raw: bytes,
+                  original: bytes | None, base: int, swatches: tuple[tuple[str, str, str], ...] = ()) -> None:
+        bold = QFont(table.font())
+        bold.setBold(True)
+        for column, field in enumerate(fields):
+            cell = QTableWidgetItem(self._cell_text(field, raw, base))
+            flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+            if not field.read_only:
+                flags |= Qt.ItemFlag.ItemIsEditable
+            cell.setFlags(flags)
+            cell.setToolTip(cell.text())
+            if original is not None and len(original) == len(raw) and field.read_stored(raw, base) != field.read_stored(original, base):
+                cell.setFont(bold)
+                cell.setToolTip(f"Original: {self._cell_text(field, original, base)}")
+            table.setItem(row, column, cell)
+        for offset, triple in enumerate(swatches):
+            schema = self.schema
+            assert schema is not None
+            rgb = [int(schema.field(key).read_stored(raw, base)) for key in triple]
+            swatch = QTableWidgetItem("")
+            swatch.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            swatch.setBackground(QColor(*rgb))
+            swatch.setToolTip(f"RGB {rgb[0]}, {rgb[1]}, {rgb[2]}")
+            table.setItem(row, len(fields) + offset, swatch)
+
+    def _set_headers(self, table: QTableWidget, fields: tuple[Field, ...], extra: int = 0) -> None:
+        table.setColumnCount(len(fields) + extra)
+        for column, field in enumerate(fields):
+            header = QTableWidgetItem(field.label + (f" ({field.unit})" if field.unit else ""))
+            low, high = field.shown_range
+            tip = [field.note, f"Offset 0x{field.offset:X}, {field.kind}"
+                   + ("" if field.enum or field.is_float or field.display or field.reference == "level"
+                      else f", {low:g}..{high:g}"),
+                   f"Read by {field.source}" if field.source else "", "Read-only" if field.read_only else ""]
+            header.setToolTip("\n".join(t for t in tip if t))
+            table.setHorizontalHeaderItem(column, header)
+        for offset in range(extra):
+            table.setHorizontalHeaderItem(len(fields) + offset, QTableWidgetItem("Colour"))
+
+    def _fit_columns(self, table: QTableWidget) -> None:
+        table.resizeColumnsToContents()
+        header = table.horizontalHeader()
+        last = table.columnCount() - 1
+        for column in range(table.columnCount()):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch if column == last
+                                        else QHeaderView.ResizeMode.Interactive)
+
+    def _original(self) -> bytes | None:
+        assert self.section is not None and self.index is not None
+        appended = SECTION_SPECS[self.section].kind != "record" and self.index >= self.session.rom.count(self.section)
+        return None if appended else self.session.original_asset(self.section, self.index)
+
     def _fill_table(self, raw: bytes) -> None:
         schema = self.schema
         assert schema is not None and self.section is not None and self.index is not None
-        appended = SECTION_SPECS[self.section].kind != "record" and self.index >= self.session.rom.count(self.section)
-        original = None if appended else self.session.original_asset(self.section, self.index)
+        if self.section == AssetType.MISC:
+            misc_tables.set_level_names({level.index: level.name for level in self.session._catalog.levels})
+        original = self._original()
         self._loading = True
         try:
             count = schema.records(raw)
         except ValueError as error:
             self.status.setText(str(error))
             count = 0
+        self.header_table.setVisible(bool(schema.header))
+        if schema.header:
+            self.header_table.clear()
+            self._set_headers(self.header_table, schema.header)
+            self._fill_row(self.header_table, 0, schema.header, raw, original, 0)
+            self._fit_columns(self.header_table)
+            self.header_table.setFixedHeight(self.header_table.horizontalHeader().height()
+                                             + self.header_table.rowHeight(0) + 2 * self.header_table.frameWidth())
         self.table.clear()
-        self.table.setColumnCount(len(schema.fields))
+        self._set_headers(self.table, schema.fields, len(schema.colours))
         self.table.setRowCount(count)
-        for column, field in enumerate(schema.fields):
-            header = QTableWidgetItem(field.label + (f" ({field.unit})" if field.unit else ""))
-            low, high = field.shown_range
-            tip = [field.note, f"Offset 0x{field.offset:X}, {field.kind}"
-                   + ("" if field.enum or field.is_float else f", {low:g}..{high:g}"),
-                   f"Read by {field.source}" if field.source else "", "Read-only" if field.read_only else ""]
-            header.setToolTip("\n".join(t for t in tip if t))
-            self.table.setHorizontalHeaderItem(column, header)
-        bold = QFont(self.table.font())
-        bold.setBold(True)
         for row in range(count):
-            self.table.setVerticalHeaderItem(row, QTableWidgetItem(schema.label(row)))
-            base = schema.base(row)
-            for column, field in enumerate(schema.fields):
-                cell = QTableWidgetItem(field.text(raw, base))
-                flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
-                if not field.read_only:
-                    flags |= Qt.ItemFlag.ItemIsEditable
-                cell.setFlags(flags)
-                if original is not None and len(original) == len(raw) and field.read_stored(raw, base) != field.read_stored(original, base):
-                    cell.setFont(bold)
-                    cell.setToolTip(f"Original: {field.text(original, base)}")
-                self.table.setItem(row, column, cell)
-        self.table.resizeColumnsToContents()
-        header = self.table.horizontalHeader()
-        for column in range(len(schema.fields)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch if column == len(schema.fields) - 1
-                                        else QHeaderView.ResizeMode.Interactive)
+            self.table.setVerticalHeaderItem(row, QTableWidgetItem(schema.label(row, raw)))
+            self._fill_row(self.table, row, schema.fields, raw, original, schema.base(row, raw), schema.colours)
+        self._fit_columns(self.table)
+        self.plot.setVisible(bool(schema.plot))
+        if schema.plot:
+            key, shown = schema.plot[0], min(count, schema.plot_records or count)
+            self.plot.set_values([float(schema.value(raw, i, key)) for i in range(shown)],
+                                 [float(schema.value(original, i, key)) for i in range(shown)] if original else [])
         self._loading = False
 
-    def commit_cell(self, row: int, column: int, text: str) -> bool:
+    def _fill_codes(self, raw: bytes) -> None:
+        try:
+            codes = magic_codes.parse(raw)
+            original = magic_codes.parse(self._original() or raw)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        self._loading = True
+        self.codes.setRowCount(len(codes))
+        bold = QFont(self.codes.font())
+        bold.setBold(True)
+        for row, item in enumerate(codes):
+            effect = magic_codes.EFFECTS[row] if row < len(magic_codes.EFFECTS) else ""
+            cells = (str(row), effect, item.code.decode("ascii", "replace"), item.description.decode("ascii", "replace"))
+            for column, text in enumerate(cells):
+                cell = QTableWidgetItem(text)
+                flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+                if column in (2, 3):
+                    flags |= Qt.ItemFlag.ItemIsEditable
+                cell.setFlags(flags)
+                before = (original[row].code, original[row].description)[column - 2] if column in (2, 3) and row < len(original) else None
+                if before is not None and before.decode("ascii", "replace") != text:
+                    cell.setFont(bold)
+                    cell.setToolTip(f"Original: {before.decode('ascii', 'replace')}")
+                if column == 2 and not item.code.isalpha():
+                    cell.setToolTip("The in-game keyboard only types A-Z, so this original code cannot be entered.")
+                self.codes.setItem(row, column, cell)
+        self.codes.resizeColumnsToContents()
+        used = magic_codes.used_bytes(codes)
+        self.codes_space.setText(f"Space: {used:,} of {len(raw):,} B used. Codes are 1-{magic_codes.MAX_CODE} letters "
+                                 f"A-Z; names are up to {magic_codes.MAX_DESCRIPTION} characters. Each slot's effect "
+                                 "is fixed in the game code, so only its code and name change.")
+        self._loading = False
+
+    def commit_code(self, row: int, column: int, text: str) -> bool:
+        """Change one magic code (column 2) or its menu name (column 3)."""
+        if self._loading or not self._is_codes(self.section, self.index):
+            return False
+        raw = self.session.current_asset(AssetType.MISC, magic_codes.ENTRY)
+        try:
+            updated = magic_codes.with_text(raw, row, **({"code": text} if column == 2 else {"description": text}))
+            found = magic_codes.problems(self.session.original_asset(AssetType.MISC, magic_codes.ENTRY), updated)
+            if found:
+                raise ValueError(found[0])
+            changed = self.session.set_section_entry(AssetType.MISC, magic_codes.ENTRY, updated,
+                f"Edit magic code {row} {'code' if column == 2 else 'name'}")
+        except ValueError as error:
+            self._show_entry()
+            self.status.setText(f"Not changed: {error}")
+            return False
+        self._after_change()
+        return changed
+
+    def _plot_moved(self, record: int, value: float) -> None:
+        if self.schema is not None and self.schema.plot:
+            column = [f.key for f in self.schema.fields].index(self.schema.plot[0])
+            self.commit_cell(record, column, f"{value:g}")
+
+    def commit_cell(self, row: int, column: int, text: str, *, header: bool = False) -> bool:
         """Write one typed or picked value; returns True when the entry changed."""
         if self._loading or self.schema is None or self.section is None or self.index is None:
             return False
-        field = self.schema.fields[column]
+        fields = self.schema.header if header else self.schema.fields
+        if column >= len(fields):
+            return False
+        field = fields[column]
+        if field.read_only:
+            return False
         raw = self.session.current_asset(self.section, self.index)
+        if field.reference == "level" and ":" in text:
+            text = text.split(":", 1)[0]
         try:
-            updated = self.schema.with_value(raw, row, field.key, text)
+            if header:
+                updated = self.schema.with_header(raw, field.key, text)
+                where = field.label
+            else:
+                updated = self.schema.with_value(raw, row, field.key, text)
+                where = f"{self.schema.label(row, raw)} {field.label}"
+            problems = self.schema.problems(updated, self._original())
+            if problems:
+                raise ValueError(problems[0])
             changed = self.session.set_section_entry(self.section, self.index, updated,
-                f"Edit {section_title(self.section)} {self.index}: {self.schema.label(row)} {field.label}")
+                f"Edit {self.schema.title}: {where}")
         except ValueError as error:
             self._show_entry()  # Puts the stored value back in the cell.
             self.status.setText(f"Not changed: {error}")
@@ -411,7 +709,7 @@ class GameDataWindow(QDialog):
                 item.removeChild(item.child(item.childCount() - 1))
             for entry in range(count):
                 if entry >= item.childCount():
-                    child = QTreeWidgetItem((str(entry), "", self._editor_label(section, entry)))
+                    child = QTreeWidgetItem((self._entry_name(section, entry), "", self._editor_label(section, entry)))
                     child.setData(0, ROLE, (int(section), entry))
                     item.addChild(child)
                 item.child(entry).setText(1, f"{len(self._current(section, entry)):,} B")

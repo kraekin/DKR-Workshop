@@ -63,6 +63,9 @@ class Field:
     little_endian: bool = False
     scale: float = 1.0
     read_only: bool = False
+    bias: int = 0  # shown = stored * scale + bias (e.g. fog distances stored minus 900)
+    # "time": frames at 60 Hz shown as M:SS.hh; "initials": three letters packed 5 bits each.
+    display: str = ""
 
     def __post_init__(self) -> None:
         if self.kind not in FIELD_KINDS:
@@ -71,7 +74,9 @@ class Field:
             raise ValueError(f"{self.key}: negative offset")
         if self.reference not in REFERENCE_KINDS:
             raise ValueError(f"{self.key}: unknown reference kind {self.reference!r}")
-        if self.scale <= 0 or (self.scale != 1 and self.is_float):
+        if self.display not in ("", "time", "initials") or (self.display and (self.is_float or self.enum or self.scale != 1)):
+            raise ValueError(f"{self.key}: invalid display {self.display!r}")
+        if self.scale <= 0 or ((self.scale != 1 or self.bias) and self.is_float):
             raise ValueError(f"{self.key}: invalid scale")
         low, high = _limits(self.kind)
         for value, _ in self.enum:
@@ -96,9 +101,9 @@ class Field:
     def stored_range(self) -> tuple[Value, Value]:
         low, high = _limits(self.kind)
         if self.minimum is not None:
-            low = max(low, self.minimum if self.is_float else math.ceil(self.minimum / self.scale - 1e-9))
+            low = max(low, self.minimum if self.is_float else math.ceil((self.minimum - self.bias) / self.scale - 1e-9))
         if self.maximum is not None:
-            high = min(high, self.maximum if self.is_float else math.floor(self.maximum / self.scale + 1e-9))
+            high = min(high, self.maximum if self.is_float else math.floor((self.maximum - self.bias) / self.scale + 1e-9))
         return low, high
 
     @property
@@ -107,9 +112,11 @@ class Field:
         return self._shown(low), self._shown(high)
 
     def _shown(self, stored: Value) -> Value:
-        if self.is_float or self.scale == 1 or math.isinf(stored):
+        if self.is_float or math.isinf(stored):
             return stored
-        return stored * self.scale
+        if self.scale == 1:
+            return stored + self.bias
+        return stored * self.scale + self.bias
 
     def read_stored(self, raw: bytes, base: int = 0) -> Value:
         return struct.unpack_from(self.format, raw, base + self.offset)[0]
@@ -122,6 +129,10 @@ class Field:
 
     def text(self, raw: bytes, base: int = 0) -> str:
         stored = self.read_stored(raw, base)
+        if self.display == "time":
+            return format_time(int(stored))
+        if self.display == "initials":
+            return format_initials(int(stored))
         name = self.name_of(stored)
         if name is not None:
             return name
@@ -147,6 +158,10 @@ class Field:
 
     def to_stored(self, shown: Value | str) -> Value:
         """Convert a typed or picked value (number or enum name) to the stored value."""
+        if isinstance(shown, str) and self.display == "time":
+            shown = parse_time(shown)
+        elif isinstance(shown, str) and self.display == "initials":
+            shown = parse_initials(shown)
         if isinstance(shown, str):
             text = shown.strip()
             match = next((value for value, name in self.enum if name == text), None)
@@ -159,6 +174,7 @@ class Field:
         if self.is_float:
             stored: Value = float(shown)
         else:
+            shown = shown - self.bias
             stored = shown / self.scale if self.scale != 1 else shown
             if isinstance(stored, float):
                 if not math.isfinite(stored) or abs(stored - round(stored)) > 1e-6:
@@ -184,6 +200,11 @@ class Schema:
 
     ``count`` fixes the number of records; None means as many whole records as
     fit after ``start``. ``labels`` names each record (e.g. a character).
+    ``header`` fields sit at absolute offsets before the records (counts and
+    the like). ``check`` returns whole-entry problems the field ranges cannot
+    express (a count larger than the space, durations that sum to zero).
+    ``colours`` lists (r, g, b) field keys to show as a swatch, and ``plot``
+    lists field keys the window draws as a curve across the records.
     """
     section: AssetType
     index: int | None
@@ -195,13 +216,32 @@ class Schema:
     labels: Callable[[int], str] | None = None
     notes: tuple[str, ...] = field(default=())
     source: str = ""
+    header: tuple[Field, ...] = ()
+    check: Callable[[bytes], tuple[str, ...]] | None = None
+    colours: tuple[tuple[str, str, str], ...] = ()
+    plot: tuple[str, ...] = ()
+    plot_records: int | None = None  # Records drawn by the plot (default: all)
+    # Entries whose records are found by parsing (lists with terminators):
+    # ``bases`` returns each record's offset, ``row_labels`` their names.
+    bases: Callable[[bytes], tuple[int, ...]] | None = None
+    row_labels: Callable[[bytes], tuple[str, ...]] | None = None
 
     def __post_init__(self) -> None:
         if self.record_size <= 0 or self.start < 0:
             raise ValueError(f"{self.title}: invalid record layout")
-        keys = [f.key for f in self.fields]
+        keys = [f.key for f in self.fields] + [f.key for f in self.header]
         if len(set(keys)) != len(keys):
             raise ValueError(f"{self.title}: duplicate field keys")
+        for item in self.header:
+            if item.offset + item.size > self.start:
+                raise ValueError(f"{self.title}: header field {item.key} overlaps the records")
+        for triple in self.colours:
+            for key in triple:
+                if key not in keys:
+                    raise ValueError(f"{self.title}: colour field {key} does not exist")
+        for key in self.plot:
+            if key not in keys or not FIELD_KINDS[self.field(key).kind]:
+                raise ValueError(f"{self.title}: plot field {key} does not exist")
         used: dict[int, str] = {}
         for item in self.fields:
             if item.offset + item.size > self.record_size:
@@ -212,12 +252,14 @@ class Schema:
                 used[byte] = item.key
 
     def field(self, key: str) -> Field:
-        for item in self.fields:
+        for item in (*self.fields, *self.header):
             if item.key == key:
                 return item
         raise KeyError(key)
 
     def records(self, raw: bytes) -> int:
+        if self.bases is not None:
+            return len(self.bases(raw))
         fit = max(0, (len(raw) - self.start) // self.record_size)
         if self.count is None:
             return fit
@@ -225,20 +267,43 @@ class Schema:
             raise ValueError(f"{self.title}: entry holds {fit} records, expected {self.count}")
         return self.count
 
-    def base(self, record: int) -> int:
+    def base(self, record: int, raw: bytes | None = None) -> int:
+        if self.bases is not None:
+            if raw is None:
+                raise ValueError(f"{self.title}: record positions depend on the entry")
+            return self.bases(raw)[record]
         return self.start + record * self.record_size
 
-    def label(self, record: int) -> str:
+    def label(self, record: int, raw: bytes | None = None) -> str:
+        if self.row_labels is not None and raw is not None:
+            names = self.row_labels(raw)
+            if record < len(names):
+                return names[record]
         return self.labels(record) if self.labels is not None else str(record)
 
     def value(self, raw: bytes, record: int, key: str) -> Value:
-        return self.field(key).read(raw, self.base(self._record(raw, record)))
+        return self.field(key).read(raw, self.base(self._record(raw, record), raw))
 
     def text(self, raw: bytes, record: int, key: str) -> str:
-        return self.field(key).text(raw, self.base(self._record(raw, record)))
+        return self.field(key).text(raw, self.base(self._record(raw, record), raw))
 
     def with_value(self, raw: bytes, record: int, key: str, value: Value | str) -> bytes:
-        return self.field(key).write(raw, value, self.base(self._record(raw, record)))
+        return self.field(key).write(raw, value, self.base(self._record(raw, record), raw))
+
+    def header_value(self, raw: bytes, key: str) -> Value:
+        return self._header(key).read(raw)
+
+    def header_text(self, raw: bytes, key: str) -> str:
+        return self._header(key).text(raw)
+
+    def with_header(self, raw: bytes, key: str, value: Value | str) -> bytes:
+        return self._header(key).write(raw, value)
+
+    def _header(self, key: str) -> Field:
+        for item in self.header:
+            if item.key == key:
+                return item
+        raise KeyError(key)
 
     def _record(self, raw: bytes, record: int) -> int:
         if type(record) is not int or not 0 <= record < self.records(raw):
@@ -251,10 +316,29 @@ class Schema:
         found: list[str] = []
         try:
             count = self.records(raw)
-        except ValueError as error:
+            if original is not None and self.bases is not None and self.bases(original) != self.bases(raw):
+                return (f"{self.title}: the list's structure (number of rows and where they start) cannot change",)
+        except (ValueError, IndexError, struct.error) as error:
             return (str(error),)
+        for item in self.header:
+            stored = item.read_stored(raw)
+            if original is not None and len(original) == len(raw) and stored == item.read_stored(original):
+                continue
+            if item.read_only and original is not None:
+                found.append(f"{item.label} is read-only")
+                continue
+            try:
+                item.check_stored(stored)
+            except ValueError as error:
+                found.append(str(error))
+        if self.check is not None and (original is None or raw != original):
+            whole = tuple(self.check(raw))
+            if original is not None and len(original) == len(raw):
+                # Problems the original game data already has are not the user's.
+                whole = tuple(p for p in whole if p not in set(self.check(original)))
+            found.extend(whole)
         for record in range(count):
-            base = self.base(record)
+            base = self.base(record, raw)
             for item in self.fields:
                 stored = item.read_stored(raw, base)
                 if original is not None and len(original) == len(raw) and stored == item.read_stored(original, base):
@@ -344,3 +428,40 @@ def section_title(section: AssetType) -> str:
     words = [_WORDS.get(word, word.lower()) for word in section.name.split("_")]
     title = " ".join(words)
     return title[:1].upper() + title[1:]
+
+
+TIME_FRAMES = 60  # Race timers count 60 frames per second (get_timestamp_from_frames).
+INITIALS_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ.?    "  # menu.c:1394
+
+
+def format_time(frames: int) -> str:
+    minutes, rest = divmod(frames, 60 * TIME_FRAMES)
+    seconds, frame = divmod(rest, TIME_FRAMES)
+    return f"{minutes}:{seconds:02d}.{frame * 100 // TIME_FRAMES:02d}"
+
+
+def parse_time(text: str) -> int:
+    """'M:SS.hh' (or seconds) to frames; hundredths round to the nearest frame."""
+    value = text.strip()
+    try:
+        minutes, _, seconds = value.rpartition(":")
+        total = (int(minutes) if minutes else 0) * 60 + float(seconds)
+    except ValueError as error:
+        raise ValueError(f"{text!r} is not a time like 1:23.45") from error
+    if total < 0 or not math.isfinite(total):
+        raise ValueError("Times cannot be negative")
+    if minutes and not 0 <= float(seconds) < 60:
+        raise ValueError(f"{text!r}: seconds must be below 60")
+    return int(round(total * TIME_FRAMES))
+
+
+def format_initials(value: int) -> str:
+    return "".join(INITIALS_ALPHABET[(value >> shift) & 31] for shift in (10, 5, 0)).rstrip() or "(blank)"
+
+
+def parse_initials(text: str) -> int:
+    letters = text.upper()[:3].ljust(3)
+    if len(text.strip()) > 3 or any(c not in INITIALS_ALPHABET for c in letters):
+        raise ValueError("Initials are up to three of A-Z, '.' and '?'")
+    codes = [INITIALS_ALPHABET.index(c) for c in letters]
+    return codes[0] << 10 | codes[1] << 5 | codes[2]

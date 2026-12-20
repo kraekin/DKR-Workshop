@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import struct
 
+from contextlib import contextmanager
+
 import pytest
 
 from src.core.editing import EditError, EditSession, n64_checksums
@@ -15,6 +17,25 @@ from src.core.section_writer import (ROM_SIZES, SECTION_SPECS, SectionSpec, rebu
                                      required_rom_size, unregister)
 
 MIB = 1024 * 1024
+
+
+@contextmanager
+def without_misc_layouts():
+    """Take the real MISC writer and layouts out while a test installs stand-ins."""
+    from src.core.data_schema import SCHEMAS
+    spec = SECTION_SPECS.pop(AssetType.MISC, None)
+    layouts = {key: value for key, value in SCHEMAS.items() if key[0] == AssetType.MISC}
+    for key in layouts:
+        del SCHEMAS[key]
+    try:
+        yield
+    finally:
+        SECTION_SPECS.pop(AssetType.MISC, None)
+        for key in [k for k in SCHEMAS if k[0] == AssetType.MISC]:
+            del SCHEMAS[key]
+        SCHEMAS.update(layouts)
+        if spec is not None:
+            SECTION_SPECS[AssetType.MISC] = spec
 
 
 @pytest.fixture(scope="module")
@@ -34,11 +55,12 @@ def specs():
             SectionSpec(AssetType.PARTICLES, "indexed", "Particle", "particles.h", max_appends=4,
                         validate_append=lambda s, i, o, r: None),
             SectionSpec(AssetType.WEATHER_PARTICLES, "record", "Weather particles", "weather.c"))
-    for spec in made:
-        register(spec)
-    yield made
-    for spec in made:
-        unregister(spec.section)
+    with without_misc_layouts():
+        for spec in made:
+            register(spec)
+        yield made
+        for spec in made:
+            unregister(spec.section)
 
 
 def _sections(data: bytes) -> list[bytes]:
@@ -85,7 +107,7 @@ def test_misc_spans_are_word_offsets(rom: RomImage) -> None:
 def test_unregistered_sections_cannot_be_written(rom: RomImage) -> None:
     session = EditSession(rom)
     with pytest.raises(EditError, match="not enabled"):
-        session.set_section_entry(AssetType.MISC, 0, bytes(12))
+        session.set_section_entry(AssetType.HUD_ELEMENT_IDS, 0, bytes(144))
     assert session.original_asset(AssetType.HUD_ELEMENT_IDS, 0) == rom.section(AssetType.HUD_ELEMENT_IDS)
     with pytest.raises(EditError):
         session.original_asset(AssetType.HUD_ELEMENT_IDS, 1)

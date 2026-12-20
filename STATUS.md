@@ -1,11 +1,34 @@
-# Review fixes and data editors, Phase 4 of 15 (2026-12-20)
+# Review fixes and data editors, Phase 5 of 15 (2026-12-20)
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
-and renderer) is b921466, and Phase 3 is b9f29f4 plus follow-ups (dense
-cells, triangle cap, animator matching, batch flags, decals/water levels/void,
-full stock audit c5ebc0f). Details: `docs/FIXES_2026_12_PHASE1.md` to
-`docs/FIXES_2026_12_PHASE4.md`.
+and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
+c5ebc0f), and Phase 4 (shared writers, ROM growth, Game Data window) is
+4a98057. The user confirmed the Phase 4 grown ROMs work. Details:
+`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE5.md`.
+
+Phase 5 (MISC section, `docs/FIXES_2026_12_PHASE5.md`):
+- All 70 MISC entries have named layouts with checks from the reading code
+  (`src/core/misc_tables.py`). They are written in place, and the table
+  offsets never move.
+- Racer stats, acceleration curves (draggable plot), collision spheres,
+  balloon weapons, boost/shield/magnet, Taj and boss speeds, records and ghost
+  times (M:SS.hh and initials), fog/fade presets, rumble, level lists (pickers
+  limited to the game's ranges), cinematic playlists, title demos, boss pairs,
+  story levels, credits and colour cycles (swatches).
+- Magic codes (`src/core/magic_codes.py`): decrypt and encrypt, and edit codes
+  and menu names within the entry's space. Duplicates and keys the keyboard
+  cannot type are refused.
+- The export report names each changed field.
+
+Test ROM: `artifacts/phase5-test/DKR_phase5_misc.z64` plus CHECKLIST.md
+(magic codes, tracks menu swap, default record, ghost time, 5 rockets,
+Diddy acceleration).
+
+Next: user in-game check of Phase 5, then Phase 6 (level headers, AI
+presets, object headers).
+
+## Phase 4: shared foundation (2026-12-20)
 
 Phase 4 (shared foundation, `docs/FIXES_2026_12_PHASE4.md`):
 - One shared table rebuild (`section_writer.rebuild_indexed`) now serves the
@@ -19,10 +42,7 @@ Phase 4 (shared foundation, `docs/FIXES_2026_12_PHASE4.md`):
   checksummed region and asset table unchanged), offered when space is the only
   thing blocking an export, or under File → ROM Size.
 - Edit → Game Data…: every data section browsable as hex; sections with a
-  registered layout edit as tables. Layouts arrive from Phase 5 (MISC) on.
-
-Next: user check of Phase 4 (no-edit export identical; a grown ROM boots),
-then Phase 5 (MISC section, all 70 entries).
+  registered layout edit as tables.
 
 ## Phase 3: track import (2026-12-19)
 

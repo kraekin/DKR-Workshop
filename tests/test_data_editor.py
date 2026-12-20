@@ -12,6 +12,7 @@ from src.core.data_schema import (SECTION_DESCRIPTIONS, Field, Schema, make_vali
 from src.core.editing import EditError, EditSession
 from src.core.rom import AssetType, RomImage
 from src.core.section_writer import SectionSpec, register, unregister
+from tests.test_section_writer import without_misc_layouts
 
 
 @pytest.fixture(scope="module")
@@ -34,11 +35,10 @@ def _schema(count: int | None = None) -> Schema:
 
 @pytest.fixture
 def misc_writer():
-    register(SectionSpec(AssetType.MISC, "fixed", "Misc table", "objects.c", validate=make_validator(AssetType.MISC)))
-    register_schema(_schema())
-    yield
-    unregister_schema(AssetType.MISC, 0)
-    unregister(AssetType.MISC)
+    with without_misc_layouts():
+        register(SectionSpec(AssetType.MISC, "fixed", "Misc table", "objects.c", validate=make_validator(AssetType.MISC)))
+        register_schema(_schema())
+        yield
 
 
 def test_fields_convert_check_and_preserve_other_bytes() -> None:
@@ -139,7 +139,7 @@ def test_window_edits_schema_tables_with_undo(app, rom: RomImage, misc_writer) -
     changed: list[bool] = []
     window.data_changed.connect(lambda: changed.append(True))
     window.select_entry(AssetType.MISC, 0)
-    assert window.pages.currentWidget() is window.table and window.schema is not None
+    assert window.pages.currentWidget() is window.table_page and window.schema is not None
     assert window.table.rowCount() == 3 and window.table.columnCount() == 3
     assert window.table.verticalHeaderItem(1).text() == "Row 1"
     assert window.commit_cell(1, 0, "12")
