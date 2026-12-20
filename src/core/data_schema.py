@@ -26,8 +26,10 @@ FIELD_KINDS: dict[str, tuple[str, int]] = {
     "u32": ("I", 4), "s32": ("i", 4), "f32": ("f", 4),
 }
 # Reference kinds the editor can offer pickers for (filled in by later phases).
-REFERENCE_KINDS = frozenset({"", "level", "texture_2d", "texture_3d", "sprite", "object",
-                             "particle", "particle_behavior", "misc", "text", "sound", "song"})
+REFERENCE_KINDS = frozenset({"", "level", "texture_2d", "texture_3d", "texture", "sprite", "object",
+                             "particle", "particle_behavior", "misc", "text", "sound", "song",
+                             # Row-dependent: the picker depends on another field of the same record.
+                             "particle_texture", "slot_asset", "weather_asset", "font_texture", "colour_cycle"})
 
 Value = int | float
 

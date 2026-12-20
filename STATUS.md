@@ -22,8 +22,17 @@ Phase 8 (`docs/FIXES_2026_12_PHASE8.md`):
 - New `blocks` writer kind for sections with their own table format.
 
 Test ROM: `artifacts/phase8-test/DKR_phase8_text.z64` plus CHECKLIST.md.
+The user confirmed Phase 8 in game and in the editor.
 
-Next: user in-game check of Phase 8, then Phase 9 (T.T. ghosts).
+After Phase 8 (`docs/FIXES_2026_12_PICKERS.md`): a picture picker for
+sprites and textures, plus named lists for texts, objects, levels, emitters,
+particles, MISC entries and colour cycles. These cover the Game Data window,
+level settings, the object inspector and Global Object Properties, so IDs
+are no longer typed by hand. The particle preview now draws each particle's
+real artwork, with animation frames, tint, opacity, size, spin, forward
+movement and trails.
+
+Next: user check of the pickers and preview, then Phase 9 (T.T. ghosts).
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

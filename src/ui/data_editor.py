@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import struct
 
-from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QShortcut
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from src.core import ai_behaviour, game_text, magic_codes, menu_text, misc_tables, particles
+from src.core import ai_behaviour, game_text, id_lists, magic_codes, menu_text, misc_tables, particles, references
 from src.core.data_schema import SECTION_DESCRIPTIONS, Field, Schema, schema_for, section_title
 from src.core.editing import EditSession
 from src.core.rom import INDEX_TABLES, AssetError, AssetType, RomImage
 from src.core.section_writer import SECTION_SPECS
+from src.ui.asset_picker import NONE, AssetArt, pick_asset
 from src.ui.text_pages import GameTextPage, GlyphPainter, MenuTextPage
 
 ROLE = int(Qt.ItemDataRole.UserRole)
@@ -53,7 +55,12 @@ class _FieldDelegate(QStyledItemDelegate):
         field = self._field(index.row(), index.column())
         if field is None or field.read_only:
             return None
-        choices = self.window.choices(field)
+        row, column, header = index.row(), index.column(), self.header
+        if self.window.picker(field, row) is not None:
+            # Artwork is chosen by picture; open the picker once this edit request has finished.
+            QTimer.singleShot(0, lambda: self.window.pick_cell(row, column, header=header))
+            return None
+        choices = self.window.choices(field, row)
         if choices:
             combo = QComboBox(parent)
             combo.addItems([name for _, name in choices])
@@ -191,6 +198,8 @@ class ParticlePreviewWidget(QWidget):
         self.setMinimumHeight(200)
         self.model: particles.ParticlePreview | None = None
         self.scale = 1.0
+        self.art_key = None
+        self._tinted: dict[tuple, QImage | None] = {}
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
@@ -211,8 +220,8 @@ class ParticlePreviewWidget(QWidget):
         self.canvas.setMinimumHeight(170)
         self.canvas.paintEvent = self._paint  # type: ignore[method-assign]
         column.addWidget(self.canvas, 1)
-        note = QLabel("Preview only: a still emitter seen from the side; parent motion, the camera and the game "
-                      "renderer are not modelled.", self)
+        note = QLabel("Preview only, seen from the side: the emitter stands still (lines and trails sweep it to show "
+                      "the ribbon); parent motion, the camera and the game renderer are not modelled.", self)
         note.setWordWrap(True)
         note.setStyleSheet("color: #94a3b8;")
         column.addWidget(note)
@@ -256,8 +265,18 @@ class ParticlePreviewWidget(QWidget):
             cycle = session.current_asset(AssetType.MISC, loop)
             count = struct.unpack_from(">i", cycle, 0)[0]
             colours = tuple(tuple(cycle[0x14 + 8 * k:0x17 + 8 * k]) for k in range(max(0, min(count, (len(cycle) - 0x14) // 8))))
-        self.model = particles.ParticlePreview(descriptor, behaviour, colours)  # type: ignore[arg-type]
+        kind, texture = descriptor[0], struct.unpack_from(">H", descriptor, 4)[0]
+        if kind == particles.KIND_SPRITE:
+            self.art_key: tuple[str, int] | None = (references.SPRITE, texture)
+        elif texture == 0xFFFF:
+            self.art_key = None
+        else:
+            self.art_key = references.decode_texture(texture)
+        frames = self.window.art.info(*self.art_key)[2] if self.art_key is not None else 1
+        self.model = particles.ParticlePreview(descriptor, behaviour, colours, frames=max(1, frames),  # type: ignore[arg-type]
+                                               moving=kind in (particles.KIND_LINE, particles.KIND_POINT))
         self.scale = 1.0
+        self._tinted.clear()
         if self.isVisible():
             self.timer.start()
         self.canvas.update()
@@ -289,20 +308,78 @@ class ParticlePreviewWidget(QWidget):
             painter.setPen(self.palette().text().color())
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "Nothing to preview")
             return
-        extent = max([20.0] + [max(abs(p.x), abs(p.y)) for p in self.model.particles])
+        kind = self.model.d["kind"]
+        floor = 100.0 if self.model.moving else 20.0
+        extent = max([floor] + [max(abs(p.x), abs(p.y)) + self._size(p, kind) / 2 for p in self.model.particles])
         target = min(cx, cy) * 0.9 / extent
         self.scale = target if target < self.scale else self.scale + (target - self.scale) * 0.05
-        painter.setPen(Qt.PenStyle.NoPen)
-        for p in self.model.particles:
-            r, g, b = p.colour
-            if not any((r, g, b)):
-                r = g = b = 200
-            colour = QColor(int(r), int(g), int(b), max(0, min(255, int(p.opacity))))
-            painter.setBrush(colour)
-            radius = max(1.5, min(30.0, 4 * p.scale * self.scale))
-            painter.drawEllipse(QPointF(cx + p.x * self.scale, cy - p.y * self.scale), radius, radius)
+        if kind in (particles.KIND_LINE, particles.KIND_POINT):
+            self._paint_ribbon(painter, cx, cy)
+        else:
+            for p in self.model.particles:
+                self._paint_particle(painter, p, cx, cy, kind)
+        painter.setOpacity(1.0)
         painter.setPen(QColor("#e5e7eb"))
-        painter.drawText(8, 16, f"{len(self.model.particles)} particles · tick {self.model.tick}")
+        art = references.describe_asset(*self.art_key) if self.art_key is not None else "no texture"
+        painter.drawText(8, 16, f"{len(self.model.particles)} particles · tick {self.model.tick} · {art}")
+
+    def _size(self, p: particles.PreviewParticle, kind: int) -> float:
+        """World size of a particle: sprite pixels × scale, a 12-unit quad for rectangles (particles.c:107)."""
+        if kind == particles.KIND_SPRITE and self.art_key is not None:
+            width, height, _ = self.window.art.info(*self.art_key)
+            return max(width, height, 1) * p.scale
+        return 12 * p.scale
+
+    def _image(self, frame: int, colour: tuple[int, int, int], tint: float) -> QImage | None:
+        if self.art_key is None:
+            return None
+        key = frame, colour, round(tint, 2)
+        if key not in self._tinted:
+            frames = self.window.art.frames(*self.art_key)
+            image = None
+            if frames:
+                pixels = np.array(frames[frame % len(frames)], dtype=np.float32)
+                if tint > 0:
+                    pixels[..., :3] *= (1 - tint) + tint * np.array(colour, dtype=np.float32) / 255
+                pixels = np.ascontiguousarray(np.clip(pixels, 0, 255).astype(np.uint8))
+                image = QImage(pixels.data, pixels.shape[1], pixels.shape[0], pixels.strides[0],
+                               QImage.Format.Format_RGBA8888).copy()
+            self._tinted[key] = image
+            if len(self._tinted) > 512:
+                self._tinted.pop(next(iter(self._tinted)))
+        return self._tinted[key]
+
+    def _paint_particle(self, painter: QPainter, p: particles.PreviewParticle, cx: float, cy: float, kind: int) -> None:
+        opacity = max(0.0, min(1.0, p.opacity / 255))
+        if opacity <= 0:
+            return
+        image = self._image(int(p.frame), tuple(int(c) for c in p.colour), p.tint)
+        size = max(2.0, self._size(p, kind) * self.scale)
+        painter.save()
+        painter.translate(cx + p.x * self.scale, cy - p.y * self.scale)
+        painter.rotate(-p.roll * 360 / 65536)
+        painter.setOpacity(opacity)
+        if image is None or image.isNull():
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(*(int(c) for c in p.colour)))
+            painter.drawEllipse(QPointF(0, 0), size / 2, size / 2)
+        else:
+            aspect = image.height() / max(1, image.width())
+            width = size if aspect <= 1 else size / aspect
+            painter.drawImage(QRectF(-width / 2, -width * aspect / 2, width, width * aspect), image)
+        painter.restore()
+
+    def _paint_ribbon(self, painter: QPainter, cx: float, cy: float) -> None:
+        """Lines and trails join the particles in order (particles.c:2037, 2503)."""
+        points = self.model.particles if self.model is not None else []
+        for a, b in zip(points, points[1:]):
+            r, g, bl = (int(c) for c in b.colour)
+            pen = QPen(QColor(r, g, bl, max(0, min(255, int(b.opacity)))))
+            pen.setWidthF(max(1.0, 2 * b.scale * self.scale))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx + a.x * self.scale, cy - a.y * self.scale),
+                             QPointF(cx + b.x * self.scale, cy - b.y * self.scale))
 
 
 class GameDataWindow(QDialog):
@@ -324,6 +401,7 @@ class GameDataWindow(QDialog):
         self._signature = ""
         self.transposed = False
         self._thumbs: dict[tuple[str, int], QIcon | None] = {}
+        self.art = AssetArt(session)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
@@ -661,10 +739,104 @@ class GameDataWindow(QDialog):
         if showing:
             self.preview.show_entry(section, index)
 
-    def choices(self, field: Field) -> list[tuple[int, str]]:
+    def _record(self, row: int) -> int:
+        return 0 if self.transposed else row
+
+    def picker(self, field: Field, row: int) -> dict | None:
+        """How a field's artwork is chosen by picture: allowed tables, current choice, rules (None: not artwork)."""
+        schema, section, index = self.schema, self.section, self.index
+        if schema is None or section is None or index is None or field not in schema.fields:
+            return None
+        record = self._record(row)
+        raw = self.session.current_asset(section, index)
+        base = schema.base(record, raw)
+        value = int(field.read_stored(raw, base))
+        kind = field.reference
+        if kind == "sprite":
+            return {"kinds": (references.SPRITE,), "current": (references.SPRITE, value)}
+        if kind in ("texture_2d", "texture_3d"):
+            return {"kinds": (kind,), "current": (kind, value)}
+        if kind == "texture":
+            return {"kinds": references.TEXTURES, "current": references.decode_texture(value)}
+        if kind == "particle_texture":
+            particle = raw[base]
+            if particle == particles.KIND_SPRITE:
+                return {"kinds": (references.SPRITE,), "current": (references.SPRITE, value)}
+            return {"kinds": references.TEXTURES, "current": None if value == 0xFFFF else references.decode_texture(value),
+                    "allow_none": particle in (particles.KIND_LINE, particles.KIND_POINT)}
+        if kind in ("slot_asset", "weather_asset"):
+            original = self._original() or raw
+            now, before = schema.thumbnail(raw, record), schema.thumbnail(original, record)
+            if now is None or now[0] not in ("texture", "sprite"):
+                return None  # Objects and models are chosen from a named list.
+            frames = id_lists.asset_frames(self.session, *before) if before is not None else 1
+            if now[0] == "sprite":
+                return {"kinds": (references.SPRITE,), "current": (references.SPRITE, now[1]), "minimum_frames": frames}
+            kinds = references.TEXTURES if kind == "weather_asset" else (references.TEXTURE_2D,)
+            return {"kinds": kinds, "current": references.decode_texture(now[1]), "minimum_frames": frames}
+        return None
+
+    def pick_cell(self, row: int, column: int, *, header: bool = False) -> bool:
+        """Choose a cell's artwork in the picker and write it; returns True when the entry changed."""
+        field = self.field_at(row, column, header=header)
+        spec = self.picker(field, row) if field is not None and not header else None
+        if field is None or spec is None or self.schema is None or self.section is None or self.index is None:
+            return False
+        chosen = self._pick(spec, title=f"Choose {field.label.lower()}")
+        if chosen is None:
+            return False
+        return self.commit_artwork(row, field, *chosen)
+
+    def _pick(self, spec: dict, title: str) -> tuple[str, int] | None:
+        """The picker dialog (tests replace this with a stand-in)."""
+        return pick_asset(self, self.session, spec["kinds"], spec.get("current"), art=self.art, title=title,
+                          minimum_frames=spec.get("minimum_frames", 1), allow_none=spec.get("allow_none", False))
+
+    def commit_artwork(self, row: int, field: Field, kind: str, ident: int) -> bool:
+        """Write a chosen texture or sprite into a field (and the table bit where the layout keeps it apart)."""
+        assert self.schema is not None and self.section is not None and self.index is not None
+        record = self._record(row)
+        raw = self.session.current_asset(self.section, self.index)
+        try:
+            if (kind, ident) == NONE:
+                updated = self.schema.with_value(raw, record, field.key, 0xFFFF)
+            elif field.reference == "weather_asset":
+                updated = self.schema.with_value(raw, record, "table", int(kind == references.TEXTURE_3D))
+                updated = self.schema.with_value(updated, record, field.key, ident)
+            elif field.reference in ("slot_asset", "sprite", "texture_2d", "texture_3d"):
+                updated = self.schema.with_value(raw, record, field.key, ident)
+            else:
+                updated = self.schema.with_value(raw, record, field.key, references.encode_texture(kind, ident))
+            problems = self.schema.problems(updated, self._original())
+            if problems:
+                raise ValueError(problems[0])
+            changed = self.session.set_section_entry(self.section, self.index, updated,
+                f"Edit {self.schema.title}: {self.schema.label(record, raw)} {field.label}")
+        except ValueError as error:
+            self._show_entry()
+            self.status.setText(f"Not changed: {error}")
+            return False
+        self._after_change()
+        return changed
+
+    def choices(self, field: Field, row: int = 0) -> list[tuple[int, str]]:
         """Values a field may take, for a pick list (empty: type a value)."""
         if field.enum:
             return list(field.enum)
+        if field.reference == "colour_cycle":
+            return references.colour_cycle_choices()
+        if field.reference == "font_texture" and self.schema is not None and self.section is not None:
+            from src.core.fonts import FONT_NAMES, GLYPHS, parse_fonts
+            font = min(row // GLYPHS, len(FONT_NAMES) - 1)
+            parsed = parse_fonts(self.session.current_asset(self.section, 0))[font]
+            return [(n, f"{n}: texture {t}") for n, t in enumerate(parsed.textures)] + [(255, "255: No glyph")]
+        if field.reference == "slot_asset" and self.schema is not None and self.section is not None:
+            picture = self.schema.thumbnail(self.session.current_asset(self.section, 0), self._record(row))
+            if picture is not None and picture[0] == "object":
+                return references.object_choices(self.session, none=None)
+            if picture is not None and picture[0] == "model":
+                return references.model_choices(self.session)
+            return []
         if field.reference == "level":
             low, high = field.stored_range
             names = {level.index: level.name for level in self.session._catalog.levels}
@@ -677,6 +849,15 @@ class GameDataWindow(QDialog):
         if field.reference == "level":
             value = int(field.read_stored(raw, base))
             return "-1: None" if value == -1 else misc_tables.level_label(value)
+        if field.reference == "colour_cycle":
+            value = int(field.read_stored(raw, base))
+            return dict(references.colour_cycle_choices()).get(value, str(value))
+        if field.reference == "particle_texture":
+            value = int(field.read_stored(raw, base))
+            if value == 0xFFFF:
+                return "No texture"
+            kind = references.SPRITE if raw[base] == particles.KIND_SPRITE else references.decode_texture(value)[0]
+            return references.describe_asset(kind, value if kind == references.SPRITE else value & 0x7FFF)
         return field.text(raw, base)
 
     def _fill_row(self, table: QTableWidget, row: int, fields: tuple[Field, ...], raw: bytes,
@@ -984,8 +1165,8 @@ class GameDataWindow(QDialog):
         if self.transposed and not header:
             row = 0
         raw = self.session.current_asset(self.section, self.index)
-        if field.reference == "level" and ":" in text:
-            text = text.split(":", 1)[0]
+        if field.reference and ":" in text:
+            text = references.choice_value(text)
         try:
             if header:
                 updated = self.schema.with_header(raw, field.key, text)

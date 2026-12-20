@@ -87,7 +87,7 @@ def _typed_schema(section: AssetType, title: str, names: tuple[str, ...], source
     return Schema(section, 0, title, 2, (
         Field("kind", "Type", 0, "u16", mask=0xC000, enum=TYPE_NAMES, read_only=True,
               note="Texture, sprite, level object or model. Fixed per slot: the game draws and positions each kind differently."),
-        Field("id", "Asset ID", 0, "u16", mask=0x3FFF, maximum=0x3FFE,
+        Field("id", "Asset ID", 0, "u16", mask=0x3FFF, maximum=0x3FFE, reference="slot_asset",
               note="ID in the slot's table: 2D textures (section 4), sprites (12), level objects (translation section 35) or object models (28)."),
     ), count=len(names), labels=lambda i: names[i] if i < len(names) else str(i), source=source, notes=notes,
         thumbnail=thumbnail)
@@ -101,7 +101,8 @@ MENU = _typed_schema(AssetType.MENU_ELEMENT_IDS, "Menu artwork", MENU_SLOTS, "me
 WEATHER = Schema(AssetType.WEATHER_PARTICLES, 0, "Weather artwork", 4, (
     Field("table", "Table", 2, "u16", mask=0x8000, enum=((0, "2D"), (1, "3D")),
           note="Texture table: 2D (section 4) or 3D (section 2). The splash slot is a sprite and must stay 2D."),
-    Field("id", "Asset ID", 2, "u16", mask=0x7FFF, note="Texture ID (or sprite ID for the rain splash)."),
+    Field("id", "Asset ID", 2, "u16", mask=0x7FFF, reference="weather_asset",
+          note="Texture ID (or sprite ID for the rain splash)."),
 ), count=len(WEATHER_SLOTS), labels=lambda i: WEATHER_SLOTS[i] if i < len(WEATHER_SLOTS) else str(i),
     source="weather.c:173-178, 318-366, 812-814",
     notes=("Snow and rain artwork. Entries are 32-bit; the high half must stay 0.",),

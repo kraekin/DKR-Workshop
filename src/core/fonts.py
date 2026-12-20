@@ -51,7 +51,7 @@ def _bases(raw: bytes) -> tuple[int, ...]:
 
 
 SCHEMA = Schema(FONTS, 0, "Fonts", 8, (
-    Field("slot", "Texture slot", 0, "u8", note="Which of the font's textures holds this glyph (255 = no glyph: "
+    Field("slot", "Texture slot", 0, "u8", reference="font_texture", note="Which of the font's textures holds this glyph (255 = no glyph: "
           "the character is skipped and takes no space)."),
     Field("advance", "Advance", 1, "u8", unit="px", note="How far the next character starts (unless the font has a fixed advance)."),
     Field("x", "X offset", 2, "u8", unit="px"),

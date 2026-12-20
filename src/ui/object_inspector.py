@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QLabel, QTreeWidget, QTreeWidgetItem, QVBoxLayout
                                QLineEdit, QComboBox, QSplitter, QCheckBox, QSpinBox, QPushButton,
                                QGridLayout, QGroupBox, QStyledItemDelegate, QStyleOptionViewItem, QAbstractItemView, QHBoxLayout, QSizePolicy, QHeaderView)
 
-from PySide6.QtCore import Qt, Signal, Slot, QModelIndex, QAbstractItemModel, QItemSelectionModel
+from PySide6.QtCore import (Qt, Signal, Slot, QModelIndex, QAbstractItemModel, QItemSelectionModel,
+                            QPersistentModelIndex, QTimer)
 from PySide6.QtGui import QColor
 
 from src.core.level_header import LevelEntry
@@ -30,15 +31,31 @@ from src.ui.cinematic_panel import CinematicPanel
 EDIT_ROLE = int(Qt.ItemDataRole.UserRole) + 10
 EDIT_VALUE_ROLE = EDIT_ROLE + 1
 CHOICES_ROLE = EDIT_ROLE + 2
+# Artwork chosen by picture: {"kinds": (...), "current": (kind, id) | None, "allow_none": bool}.
+PICKER_ROLE = EDIT_ROLE + 3
 
 
 from src.core.parameter_labels import parameter_info, parameter_label
 
 
 class PropertyDelegate(QStyledItemDelegate):
-    """Edit the clean number/array rather than the formatted hex/decimal display."""
+    """Edit the clean number/array rather than the formatted hex/decimal display.
+
+    Values with a list of names edit as a pick list; textures and sprites open
+    the picture picker (``PICKER_ROLE``) and write the chosen value back.
+    """
+    def __init__(self, parent: QWidget, session_getter=None) -> None:
+        super().__init__(parent)
+        self.session_getter = session_getter
+
     def createEditor(self, parent: QWidget, option: QStyleOptionViewItem, index: QModelIndex) -> QWidget | None:
         if index.column() != 1 or index.data(EDIT_ROLE) is None:
+            return None
+        spec = index.data(PICKER_ROLE)
+        session = self.session_getter() if self.session_getter is not None else None
+        if spec and session is not None:
+            target = QPersistentModelIndex(index)
+            QTimer.singleShot(0, lambda: self.pick(target, spec, session))
             return None
         choices = index.data(CHOICES_ROLE)
         if choices:
@@ -53,6 +70,16 @@ class PropertyDelegate(QStyledItemDelegate):
             editor.activated.connect(lambda _: self._commit_choice(editor))
             return editor
         return QLineEdit(parent)
+
+    def pick(self, target: QPersistentModelIndex, spec: dict, session: EditSession) -> None:
+        from src.core.references import encode_texture
+        from src.ui.asset_picker import NONE, pick_asset
+        chosen = pick_asset(self.parent(), session, spec["kinds"], spec.get("current"),
+                            allow_none=spec.get("allow_none", False), title=spec.get("title", "Choose artwork"))
+        if chosen is None or not target.isValid():
+            return
+        value = -1 if chosen == NONE else encode_texture(*chosen)
+        target.model().setData(QModelIndex(target), str(value), Qt.ItemDataRole.EditRole)
 
     def _commit_choice(self, editor: QComboBox) -> None:
         self.commitData.emit(editor)
@@ -87,6 +114,12 @@ def parse_integer(text: str) -> int:
         return int(text, 16 if any(char in "abcdefABCDEF" for char in text) else 10)
 
 
+LEVEL_PICKERS = {
+    "flat_sky_texture": {"kinds": ("texture_2d", "texture_3d"), "allow_none": True},
+    "wave_texture": {"kinds": ("texture_2d", "texture_3d")},
+}
+
+
 class LevelSettingsPanel(QWidget):
     edit_requested = Signal(int, str, object)
     revert_requested = Signal(int)
@@ -110,7 +143,7 @@ class LevelSettingsPanel(QWidget):
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         self.tree.setColumnWidth(1, 128)
         self.tree.setAlternatingRowColors(True)
-        self.tree.setItemDelegate(PropertyDelegate(self.tree))
+        self.tree.setItemDelegate(PropertyDelegate(self.tree, lambda: self.session))
         self.tree.itemChanged.connect(self._changed)
         layout.addWidget(self.tree, 1)
         self.preview_fov = QCheckBox("Preview saved camera FOV", self)
@@ -160,11 +193,20 @@ class LevelSettingsPanel(QWidget):
                 groups[field.group].addChild(item)
                 item.setToolTip(0, field.description)
                 item.setToolTip(1, field.description + "\nDouble-click; arrays use comma-separated integers. Decimal, 0x hex and 0b binary are accepted.")
+                picker = LEVEL_PICKERS.get(field.key)
+                if picker is not None and isinstance(value, int):
+                    from src.core.references import decode_texture, describe_asset
+                    item.setText(1, "None" if value < 0 else f"{value} · {describe_asset(*decode_texture(value))}")
                 if enabled:
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                     item.setData(1, EDIT_ROLE, ("level", field.key))
                     item.setData(1, EDIT_VALUE_ROLE, clean)
                     item.setData(1, CHOICES_ROLE, choices)
+                    if picker is not None and isinstance(value, int):
+                        from src.core.references import decode_texture
+                        item.setData(1, PICKER_ROLE, dict(picker, current=None if value < 0 else decode_texture(value),
+                                                          title=f"Choose the {field.label.lower()}"))
+                        item.setToolTip(1, field.description + "\nDouble-click to choose by picture.")
                 if selected == ("level", field.key):
                     self.tree.setCurrentItem(item)
         self.tree.blockSignals(False)
@@ -278,7 +320,7 @@ class ObjectInspector(QWidget):
         self.properties.setHeaderLabels(["Property / offset", "Value"])
         self.properties.setColumnWidth(0,190)
         self.properties.setAlternatingRowColors(True)
-        self.properties.setItemDelegate(PropertyDelegate(self.properties))
+        self.properties.setItemDelegate(PropertyDelegate(self.properties, lambda: self.level_settings.session))
         self.properties.itemChanged.connect(self._property_changed)
         splitter = QSplitter(Qt.Orientation.Vertical,self)
         splitter.addWidget(self.object_list);splitter.addWidget(self.properties)
@@ -577,6 +619,10 @@ class ObjectInspector(QWidget):
         for parameter in obj.parameters:
             info = parameter_info(obj.definition.behavior_id, parameter.name)
             choices = info.choices if info is not None else ()
+            if not choices and self.level_settings.session is not None:
+                from src.core.references import parameter_choices
+                choices = tuple(parameter_choices(self.level_settings.session, parameter.name,
+                                                  info.label if info is not None else "", parameter.value))
             choice_label = dict(choices).get(parameter.value) if isinstance(parameter.value, int) else None
             display = f"{parameter.value} · {choice_label}" if choice_label is not None else str(parameter.value)
             row = QTreeWidgetItem(decoded,[f"0x{parameter.offset:02X} {parameter_label(obj.definition.behavior_id, parameter.name, parameter.offset)}",display])
@@ -587,6 +633,7 @@ class ObjectInspector(QWidget):
                 help_text = f"{row.text(0)}\nOriginal field: {parameter.name}\n{info.description}"
                 row.setToolTip(0, help_text)
                 row.setToolTip(1, help_text + "\nDouble-click to edit; type a raw integer or choose a named value." if self.editing_enabled else help_text)
+            if choices:
                 row.setData(1, CHOICES_ROLE, choices)
         self.properties.addTopLevelItem(decoded);decoded.setExpanded(True)
         if obj.raw_data is not None:

@@ -7,13 +7,17 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QHeaderView, QSplitter,
     QPushButton, QPlainTextEdit, QTabWidget, QDialogButtonBox, QComboBox, QSizePolicy)
 
+from src.core import references
 from src.core.editing import EditSession
 from src.core.global_objects import (FIELDS, FIELD_BY_KEY, MODEL_TYPES, GlobalObjectPlan, all_fields, field_for, field_group,
     edit_definition, definition_changes, definition_uses, plan_global_objects)
 from src.core.objects import ObjectDefinition
 from src.core.rom import AssetType
 from src.ui.draft_guard import DraftDialog
-from src.ui.material_panel import ValueDelegate, ROLE
+from src.ui.material_panel import ROLE
+from src.ui.object_inspector import CHOICES_ROLE, EDIT_ROLE, EDIT_VALUE_ROLE, PICKER_ROLE, PropertyDelegate
+
+TEXTURE_FIELDS = ('shadow_texture', 'water_texture')
 
 
 class GlobalObjectsDialog(DraftDialog):
@@ -30,6 +34,7 @@ class GlobalObjectsDialog(DraftDialog):
         self.setWindowTitle('Global Object Properties — USA Rev 1')
         self.resize(1120, 820)
         self.session = session
+        self._choice_cache: dict[str, list[tuple[int, str]]] = {}
         self.current = selected
         self.drafts: dict[int, bytes] = {}
         self.plan: GlobalObjectPlan | None = None
@@ -73,7 +78,7 @@ class GlobalObjectsDialog(DraftDialog):
         self.properties.setRootIsDecorated(True)
         self.properties.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.properties.setColumnWidth(1, 130)
-        self.properties.setItemDelegate(ValueDelegate(self.properties))
+        self.properties.setItemDelegate(PropertyDelegate(self.properties, lambda: self.session))
         self.tabs.addTab(self.properties, 'Properties')
         self.artwork = QTreeWidget(right)
         self.artwork.setObjectName('globalObjectArtwork')
@@ -142,6 +147,7 @@ class GlobalObjectsDialog(DraftDialog):
             button.setAutoDefault(False)
 
     def reload(self) -> None:
+        self._choice_cache.clear()
         self._loading = True
         self.list.clear()
         self.uses = definition_uses(self.session)
@@ -181,9 +187,20 @@ class GlobalObjectsDialog(DraftDialog):
             value = field.read(raw)
             item = QTreeWidgetItem([f'{field.label} · 0x{field.offset:02X}', format(value, '.9g')])
             item.setData(1, ROLE+1, field.key)
+            item.setData(1, EDIT_ROLE, ('global', field.key))
+            item.setData(1, EDIT_VALUE_ROLE, format(value, '.9g'))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
             item.setToolTip(0, field.help)
             item.setToolTip(1, field.help)
+            choices = self._choices(field.key)
+            if choices:
+                item.setData(1, CHOICES_ROLE, choices)
+                item.setText(1, dict(choices).get(int(value), format(value, '.9g')))
+            if field.key in TEXTURE_FIELDS:
+                item.setData(1, PICKER_ROLE, {'kinds': references.TEXTURES, 'current': references.decode_texture(int(value)),
+                                              'title': f'Choose the {field.label.lower()}'})
+                item.setText(1, f'{int(value)} · {references.describe_asset(*references.decode_texture(int(value)))}')
+                item.setToolTip(1, field.help + '\nDouble-click to choose by picture.')
             groups[name].addChild(item)
         self._load_artwork(d)
         self.dependencies.setPlainText('Object IDs sharing this header:\n'+(', '.join(map(str, use.aliases)) or 'None in translation table')+
@@ -278,6 +295,20 @@ class GlobalObjectsDialog(DraftDialog):
         if item is not None:
             item.setText(1, self.session.database.definitions[self.current].name+(' *' if self.current in self.drafts else ''))
         self._invalidate()
+
+    def _choices(self, key: str) -> list[tuple[int, str]]:
+        """Named values for header fields that refer to emitters, particles or MISC entries."""
+        if key not in self._choice_cache:
+            if key.endswith('_behaviour'):
+                found = references.particle_choices(self.session, 'behaviour')
+            elif key.endswith('_descriptor'):
+                found = references.particle_choices(self.session, 'descriptor')
+            elif key.startswith('misc_'):
+                found = references.misc_choices()
+            else:
+                found = []
+            self._choice_cache[key] = found
+        return self._choice_cache[key]
 
     def _edited(self, item: QTreeWidgetItem, column: int) -> None:
         if self._loading or column != 1:

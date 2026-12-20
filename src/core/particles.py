@@ -57,7 +57,7 @@ DESCRIPTOR = Schema(DESCRIPTORS, None, "Particle", 0x18, (
     _flag("shaded", "Shaded by parent", 2, "u16", 0x0800, "Brightness follows the parent object's shading."),
     _flag("early_pass", "Draw before water", 2, "u16", 0x1000, "Translucent particles draw before transparent track parts."),
     _flag("along_velocity", "Line along velocity", 2, "u16", 0x4000, "Lines only: the ribbon follows the motion."),
-    Field("texture", "Texture / sprite", 4, "u16",
+    Field("texture", "Texture / sprite", 4, "u16", reference="particle_texture",
           note="Sprites: sprite ID. Other kinds: texture ID; add 32768 for the 3D table. "
                "65535 (no texture) only for lines and points."),
     Field("frame_step", "Frame speed", 6, "s16", minimum=0, scale=1 / 256,
@@ -138,7 +138,7 @@ BEHAVIOUR = Schema(BEHAVIOURS, None, "Emitter", 0xA0, (
     Field("movement_range", "Movement value range", 0x94, "s32", minimum=0, scale=FIXED),
     Field("r_range", "Red range", 0x98, "u8"), Field("g_range", "Green range", 0x99, "u8"),
     Field("b_range", "Blue range", 0x9A, "u8"), Field("a_range", "Alpha range", 0x9B, "u8"),
-    Field("colour_loop", "Colour cycle (MISC)", 0x9C, "s32", minimum=-1, maximum=63,
+    Field("colour_loop", "Colour cycle (MISC)", 0x9C, "s32", minimum=-1, maximum=63, reference="colour_cycle",
           note="-1 = use the particle's colour. Otherwise a MISC colour cycle (57-63); each new particle takes the next "
                "colour. MISC 58 is shared with the HUD."),
 ), count=1, source="particles.h:144 ParticleBehaviour, particles.c:958-1701",
@@ -270,6 +270,16 @@ class PreviewParticle:
     scale_speed: float = 0.0
     opacity: float = 255.0
     colour: tuple[int, int, int] = (255, 255, 255)
+    tint: float = 0.0  # how strongly ``colour`` tints the artwork (0 = untinted)
+    frame: float = 0.0  # animation frame (particles.c:2167-2224)
+    direction: int = 1
+    roll: float = 0.0  # rotation about the view axis, 1/65536 turn
+    spin: float = 0.0
+    yaw: float = 0.0  # heading for forward-moving particles (particles.c:2339)
+    pitch: float = 0.0
+    yaw_spin: float = 0.0
+    pitch_spin: float = 0.0
+    forward: float = 0.0
 
 
 @dataclass
@@ -284,6 +294,8 @@ class ParticlePreview:
     behaviour: bytes
     colours: tuple[tuple[int, int, int], ...] = ()
     seed: int = 1
+    frames: int = 1  # frames of the particle's texture or sprite
+    moving: bool = False  # sweep the emitter so lines and trails (left behind a moving parent) show
     particles: list[PreviewParticle] = field(default_factory=list)
     timer: int = 0
     tick: int = 0
@@ -324,12 +336,46 @@ class ParticlePreview:
             vz += -speed * math.cos(pitch) * math.cos(yaw)
         life = max(1, int(d["life"] + self._r(d["life_range"] if d["kind"] not in (KIND_LINE, KIND_POINT) else 0)))
         scale = d["scale"] * (b["scale"] + (self._r(b["scale_range"]) if self._random(15) else 0))
-        colour = (d["r"], d["g"], d["b"])
+        colour, tint = (d["r"], d["g"], d["b"]), d["a"] / 255
         if self.colours:
             self._colour_index = (self._colour_index + 1) % len(self.colours)
-            colour = self.colours[self._colour_index]
+            colour, tint = self.colours[self._colour_index], 1.0
+        frames = max(1, self.frames)
+        if b["random_frame"]:
+            frame = float(self.rng.randrange(frames))
+        elif d["anim_backward"] and not d["anim_forward"]:
+            frame = frames - 0.001
+        else:
+            frame = 0.0
+        roll = b["rotation_c"] + (self._r(b["rotation_range_c"]) if self._random(11) else 0)
+        spin = b["spin_c"] + (self._r(b["spin_range_c"]) if self._random(14) else 0)
+        yaw = b["rotation_a"] + (self._r(b["rotation_range_a"]) if self._random(9) else 0)
+        pitch = b["rotation_b"] + (self._r(b["rotation_range_b"]) if self._random(10) else 0)
+        yaw_spin = b["spin_a"] + (self._r(b["spin_range_a"]) if self._random(12) else 0)
+        pitch_spin = b["spin_b"] + (self._r(b["spin_range_b"]) if self._random(13) else 0)
+        if self.moving:
+            x += 80 * math.sin(self.tick * 0.06)
+            y += 20 * math.sin(self.tick * 0.11)
         return PreviewParticle(x, y, z, vx, vy, vz, life, scale=scale, scale_speed=d["scale"] * b["scale_speed"],
-                               opacity=float(d["opacity"]), colour=colour)
+                               opacity=float(d["opacity"]), colour=colour, tint=tint, frame=frame,
+                               direction=-1 if d["anim_backward"] and not d["anim_forward"] else 1, roll=roll, spin=spin,
+                               yaw=yaw, pitch=pitch, yaw_spin=yaw_spin, pitch_spin=pitch_spin,
+                               forward=math.sqrt(vx * vx + vy * vy + vz * vz))
+
+    def _animate(self, p: PreviewParticle) -> None:
+        d, frames = self.d, max(1, self.frames)
+        if frames < 2 or not (d["anim_forward"] or d["anim_backward"]):
+            return
+        p.frame += p.direction * d["frame_step"]
+        if 0 <= p.frame < frames:
+            return
+        if d["anim_forward"] and d["anim_backward"]:  # ping-pong
+            p.direction = -p.direction
+            p.frame = min(max(p.frame, 0.0), frames - 0.001)
+        elif d["anim_loop"]:
+            p.frame %= frames
+        else:
+            p.frame = min(max(p.frame, 0.0), frames - 0.001)
 
     def step(self, ticks: int = 1) -> None:
         d, b = self.d, self.b
@@ -350,11 +396,23 @@ class ParticlePreview:
                 p.age += 1
                 if p.age >= p.life:
                     continue
-                if d["movement"] == 2:
-                    p.vy -= b["movement"]  # ACCEL: local -Y acceleration (particles.c:2306)
-                p.vy -= gravity
-                p.x, p.y, p.z = p.x + p.vx, p.y + p.vy, p.z + p.vz
+                if d["movement"] == 5:
+                    # FORWARD: fly along the spinning heading; gravity only lowers the position (particles.c:2339).
+                    yaw, pitch = p.yaw * 2 * math.pi / 65536, p.pitch * 2 * math.pi / 65536
+                    p.vx = -p.forward * math.cos(pitch) * math.sin(yaw)
+                    p.vy = p.forward * math.sin(pitch)
+                    p.vz = -p.forward * math.cos(pitch) * math.cos(yaw)
+                    p.x, p.y, p.z = p.x + p.vx, p.y + p.vy - gravity, p.z + p.vz
+                    p.yaw += p.yaw_spin
+                    p.pitch += p.pitch_spin
+                else:
+                    if d["movement"] == 2:
+                        p.vy -= b["movement"]  # ACCEL: local -Y acceleration (particles.c:2306)
+                    p.vy -= gravity
+                    p.x, p.y, p.z = p.x + p.vx, p.y + p.vy, p.z + p.vz
                 p.scale = max(0.0, p.scale + p.scale_speed)
+                p.roll += p.spin
+                self._animate(p)
                 if p.age > d["opacity_delay"]:
                     span = max(1, p.life - d["opacity_delay"])
                     p.opacity = d["opacity"] + (d["opacity_end"] - d["opacity"]) * (p.age - d["opacity_delay"]) / span
