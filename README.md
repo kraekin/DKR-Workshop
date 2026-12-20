@@ -1,37 +1,86 @@
 # DKR Workshop
 
-**v0.30.0 · Public beta**
+A desktop editor for **Diddy Kong Racing** on the Nintendo 64. Edit courses,
+objects, artwork, models and the game's own data tables, then export a
+patched ROM or a BPS/xdelta patch.
 
-[What's new: game data editors, picture pickers and review fixes](docs/RELEASE_NOTES_0.30.0.md).
+[![Latest release](https://img.shields.io/github/v/release/kraekin/DKR-Workshop?include_prereleases&label=release)](https://github.com/kraekin/DKR-Workshop/releases)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows%20x64-informational)
+![Status: public beta](https://img.shields.io/badge/status-public%20beta-orange)
 
-DKR Workshop is a desktop editor for Diddy Kong Racing on Nintendo 64. Open an
-original **USA Rev 1 / USA 1.1 (`us.v80`) ROM**, edit courses and shared assets,
-save a project, and export a separate edited ROM. Game artwork is loaded from
-your ROM; it is not bundled with the application.
+**[Download for Windows](https://github.com/kraekin/DKR-Workshop/releases)** ·
+[What's new in v0.30.0](docs/RELEASE_NOTES_0.30.0.md) ·
+[Guides](#guides)
 
-## Screenshots
+You need your own **USA Rev 1 (USA 1.1, `us.v80`)** ROM. No game data is
+included: all artwork is read from your ROM.
 
-| **Main Window** | **Editing a Track** |
+> [!NOTE]
+> **AI disclosure:** DKR Workshop is made with the help of AI coding
+> assistants. Much of the code, tests and documentation is written by AI, with
+> the developer directing the work and reviewing and testing the results. If you
+> prefer to avoid AI-assisted software, this note is here so you can decide
+> before downloading.
+
+| **Main window** | **Editing a track** |
 | :---: | :---: |
-| <img width="400" alt="Main Window" src="https://github.com/user-attachments/assets/e324a320-375d-4339-8795-064149c7830c" /> | <img width="400" alt="Ancient Lake" src="https://github.com/user-attachments/assets/e3fbb68f-8071-4cd8-afb7-9e7b6fc66994" /> |
-| Main window showing the starting hub | Editing Ancient Lake |
-| **Materials and Textures** | **Object Models and Animation** |
-| <img width="400" alt="Materials and Textures" src="https://github.com/user-attachments/assets/41f6cd9c-ea47-436e-805b-b4e2a4c6002c" /> | <img width="400" alt="Objects and Animations" src="https://github.com/user-attachments/assets/adf3ba94-c2b9-4696-aac7-8c5613ae8b5f" /> |
-| Change track materials and driving surfaces, or replace textures with your own artwork. | Preview animations and export models for editing in Blender. |
+| <img width="400" alt="Main window showing the starting hub" src="https://github.com/user-attachments/assets/e324a320-375d-4339-8795-064149c7830c" /> | <img width="400" alt="Editing Ancient Lake" src="https://github.com/user-attachments/assets/e3fbb68f-8071-4cd8-afb7-9e7b6fc66994" /> |
+| The starting hub | Editing Ancient Lake |
+| **Materials and textures** | **Object models and animation** |
+| <img width="400" alt="Materials and textures" src="https://github.com/user-attachments/assets/41f6cd9c-ea47-436e-805b-b4e2a4c6002c" /> | <img width="400" alt="Object models and animation" src="https://github.com/user-attachments/assets/adf3ba94-c2b9-4696-aac7-8c5613ae8b5f" /> |
+| Change track materials and driving surfaces, or use your own artwork | Preview animations and export models for Blender |
+
+## What you can edit
+
+**Courses**
+
+- Place, move, rotate and configure objects. There is a visual catalog with thumbnails, and every parameter has a descriptive name taken from the game code.
+- Edit checkpoints, alternate routes, all four AI lanes and the start grid in the **Course Builder**.
+- Change level settings: laps, vehicles, fog, sky, waves, music, AI skill and more.
+- Generate minimaps from the track, and edit cinematic camera and actor paths.
+
+**Tracks and models**
+
+- Edit track vertices and faces, or replace a whole track with your own model from Blender (OBJ).
+- Change track materials, driving surfaces, UVs, vertex colours and render flags.
+- Edit object models and their animation clips, and import static models.
+
+**Artwork**
+
+- Swap textures and sprites through PNG, one at a time or in batches, including animation sheets.
+- Edit sprite anchors and frame timing.
+
+**Game data** (Edit → Game Data…)
+
+- **MISC tables:** racer stats, acceleration curves (on a draggable graph), collision spheres, balloon weapons, T.T. times, fog and rumble presets, track lists and colour cycles.
+- **Magic codes:** codes and their menu names.
+- **Headers:** level headers, AI presets and shared object definitions.
+- **Particles and emitters,** with a live preview that draws the real sprites.
+- **Text:** menu text, textboxes and voice subtitles in English, French and German, previewed in the game's own font. Font metrics too.
+
+Textures and sprites are chosen from a picture picker, and other references
+(texts, objects, levels, particles) from named lists, so you rarely type an ID.
+
+**Saving and sharing**
+
+- A project file keeps your edits and full undo history.
+- Export an edited ROM, or a BPS or xdelta patch. Every export is checked against the game's limits, and a report lists what changed.
+- The ROM can optionally grow to 16 or 32 MiB when your edits need the room.
 
 ## Getting started
 
-[Download the Windows EXE from Releases](https://github.com/kraekin/DKR-Workshop/releases)
-to run without installing Python. Maintainers can also request a build from
-[GitHub Actions](https://github.com/kraekin/DKR-Workshop/actions/workflows/windows-build.yml).
-See [automated Windows builds](docs/WINDOWS_BUILDS.md) for version tags, draft
-releases and manual downloads.
+### Windows download
 
-To run from source:
+1. Download the latest EXE from [Releases](https://github.com/kraekin/DKR-Workshop/releases). No installation or Python is needed.
+2. Run `DKR Workshop.exe` and choose **File → Open ROM…**.
+3. Pick a level on the left and start editing.
 
-Python 3.11+ and an OpenGL 3.3 Core desktop graphics driver are required.
-Use 64-bit CPython 3.12 for the verified Windows dependency set below.
-From the project directory in PowerShell:
+A desktop graphics driver with **OpenGL 3.3** is required.
+
+### From source
+
+Python 3.11 or newer (64-bit CPython 3.12 is the verified setup). In PowerShell,
+from the project folder:
 
 ```powershell
 python -m venv .venv
@@ -40,197 +89,134 @@ python -m pip install -r requirements.txt
 python -m src.main
 ```
 
-If activation is unavailable, use `.\.venv\Scripts\python.exe` instead of
-`python`. Open your ROM with **File → Open ROM…**, then select a level on the
-left. `.z64`, `.v64` and `.n64` byte orders are accepted and normalized in memory.
-Editing requires the original USA Rev 1 identity; other supported sources are
-view-only. Opening a modified ROM does not restore a project's editing history.
+If activation is blocked, run `.\.venv\Scripts\python.exe` in place of `python`.
+
+### About ROMs
+
+- `.z64`, `.v64` and `.n64` byte orders are all accepted.
+- Editing needs the original USA Rev 1 ROM. Other versions open view-only.
+- Opening an already-edited ROM does not bring back a project's editing history. Keep your project file and the original ROM.
 
 ## Saving and exporting
 
-- **Save Project** (`Ctrl+S`) writes a `.dkrproj` containing edits and the original
-  ROM identity. Keep the project and original ROM to resume editing.
-- **Open Project** (`Ctrl+Shift+O`) restores those edits. If the original ROM has
-  moved, open it first, then reopen the project.
-- **Save As Edited ROM…** (`Ctrl+Alt+S`) writes a separate big-endian `.z64`,
-  rebuilding changed assets and checksums. It refuses the original ROM's path.
-  Exporting the ROM does not save the editable project.
-- **ROM Budget and Project Changes…** shows the exact storage budget, changed
-  assets and known shared uses. ROM padding is storage space, separate from
-  the game's runtime RAM and object pools.
-- **Export ROM patch (BPS / xdelta)…** writes a verified patch without an
-  intermediate edited ROM. Apply it to the original USA Rev 1 big-endian `.z64`.
+| Command | Shortcut | What it does |
+| --- | --- | --- |
+| Save Project | `Ctrl+S` | Saves your edits in a `.dkrproj` file. Keep it with the original ROM to carry on later. |
+| Open Project | `Ctrl+Shift+O` | Restores a project's edits. If the ROM has moved, open the ROM first. |
+| Save As Edited ROM… | `Ctrl+Alt+S` | Writes a separate `.z64` with rebuilt assets and checksums. It never overwrites the original. |
+| Export ROM patch… | | Writes a verified BPS or xdelta patch for the original big-endian `.z64`. |
+| ROM Budget and Project Changes… | | Shows storage use, every changed asset, and what else shares it. |
 
-Undo/Redo (`Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z`) spans objects, assets and levels.
-The title's asterisk marks unsaved project changes. Shared assets can affect
-several courses; review their listed uses before applying changes.
+Exporting a ROM does not save the project, so save both.
 
-## Viewport and navigation
+Undo and redo (`Ctrl+Z`, `Ctrl+Y`) cover objects, assets and levels. An
+asterisk in the title means unsaved changes. Some assets are shared by several
+courses, and the editor lists where before you apply a change.
+
+## Viewport controls
 
 | Control | Action |
 | --- | --- |
 | Right mouse + drag | Look around |
-| Middle mouse + drag | Pan in any view |
+| Middle mouse + drag | Pan |
 | Alt + right mouse | Orbit around the view target |
-| W/S, A/D | Move forward/back and strafe |
+| W/S, A/D | Move forward/back, strafe |
 | Q/E | Move down/up |
-| Shift | Boost movement speed ×4 |
+| Shift | Move 4× faster |
 | Wheel | Zoom |
-| F | Fit the course or isolated segment |
-| Escape | Cancel a gesture or release camera capture |
+| F | Fit the course or the isolated segment |
+| Esc | Cancel a drag or release the camera |
 | Double-click an object row | Focus that object |
 
-The camera toolbar selects **Perspective**, **Top**, **Front** or **Right**.
-Its speed slider remains independent of selection and zoom. Render controls
-include textures, vertex colors, wireframe, segment bounds, backface culling,
-sprites, models, object markers and racelines. Markers and paths remain visible
-through surfaces for editing; physical artwork respects scene depth.
+The camera toolbar switches between **Perspective**, **Top**, **Front** and
+**Right**. The grid follows world coordinates and adapts its spacing as you
+zoom; its menu can place it on a track surface or at the selection's height.
+**Help → Camera Controls** lists everything.
 
-### Working grid and axes
+**Help → Graphics / GPU…** shows the graphics device in use. If it isn't your
+dedicated GPU, pick that GPU for the listed executable in Windows Graphics
+Settings, then restart.
 
-The grid uses world-coordinate multiples near the course, rather than a plane
-centered on the world's origin. Spacing adapts to zoom and is shown in game units.
-Automatic visibility shows it in orthographic views and hides it in Perspective.
-Click **Grid** to override visibility; use its arrow menu to restore Automatic,
-follow the selection's height/depth, click a track surface to position the plane,
-or reset the working plane. Surface placement changes only the editing guide.
+## Working with the editor
 
-The **Axes** button toggles the small corner XYZ orientation indicator:
-X red, Y green, Z blue. It follows camera orientation without covering the track.
+The right-hand inspector has **Level**, **Objects**, **Geometry**, **Settings**
+and **Tools** tabs. Larger editors open in their own windows from the **Edit**
+menu.
 
-**Help → Camera Controls** lists controls. **Help → Graphics / GPU…** identifies
-the active graphics device and Python executable. On Windows, use that executable
-in system Graphics Settings to choose a dedicated GPU, then restart Workshop.
-
-## Editing tools
-
-The right inspector has **Level**, **Objects**, **Geometry**, **Settings** and
-**Tools** tabs. Larger editors open in their own windows from the **Edit** menu.
-
-| Location | What it edits |
+| Where | What it edits |
 | --- | --- |
-| Objects | Placed objects, coordinates, typed parameters, raw bytes, add/duplicate/delete |
-| Geometry → Mesh | Existing track vertices/faces, linked seams and OBJ track replacement |
-| Settings | Saved level defaults, references, fog, vehicles, laps and related settings |
-| Tools → Placement | Group transforms, snapping, alignment and surface placement |
-| Tools → Routes | Checkpoint AI lanes and directed AI-node links |
-| Geometry → Materials | Visual batch material assignments, shared course materials, UVs, colors and rendering |
-| Tools → Minimap | Generate map artwork, align markers, edit tint/settings and exchange PNGs |
-| Tools → Cinematics | Actor/camera path nodes, timing, events and preview |
-| Edit → Course Builder… | Checkpoints/branches, AI lanes and start grid in one draft |
-| Edit → Course Names… | Existing English, German and French course names |
-| Edit → Texture & Sprite Browser / PNG… | Individual/batch PNG exchange, animation sheets, sprite anchors and timing |
-| Edit → Global Object Properties… | Shared object definitions and compatible artwork references |
-| Edit → Object Models & Animation… | Shared model vertices/UVs, static topology and animation clips |
+| Objects | Placed objects: position, parameters, raw bytes, add/duplicate/delete |
+| Settings | Level defaults: laps, vehicles, fog, sky, waves, music and references |
+| Geometry → Mesh | Track vertices and faces, linked seams, OBJ track replacement |
+| Geometry → Materials | Batch materials, shared course materials, UVs, colours, render flags |
+| Tools → Placement | Group moves, snapping, alignment, placing on surfaces |
+| Tools → Routes | AI lanes per checkpoint and AI-node links |
+| Tools → Minimap | Generate map art, align markers, tint, PNG exchange |
+| Tools → Cinematics | Camera and actor paths, timing, events, preview |
+| Edit → Course Builder… | Checkpoints and branches, AI lanes, start grid, in one draft |
+| Edit → Game Data… | MISC tables, level and object headers, particles, text, fonts |
+| Edit → Course Names… | English, German and French course names |
+| Edit → Texture & Sprite Browser… | PNG exchange, animation sheets, sprite anchors and timing |
+| Edit → Global Object Properties… | Shared object definitions and their artwork |
+| Edit → Object Models & Animation… | Model vertices and UVs, static topology, animation clips |
 
-### Objects and parameters
+### Objects
 
-**Add…** opens a visual catalog with ROM-derived thumbnail cards, name/ID/category
-search, category filters and a larger sprite or interactive 3D artwork preview.
-New objects default to the ground in the centre of the camera view, with visible
-ground below the centre as a fallback. Aim at the track if no ground is found.
-Choose a target map, position and template, then Add. See
-[Visual object catalog](docs/VISUAL_OBJECT_CATALOG.md).
-
-Click artwork, a marker or an object row to select it. Use Ctrl-click for a group.
-Drag the RGB arrows or center handle to move it, or use the inspector's XYZ and
-Step controls. A drag is one undo step; Escape or focus loss cancels it. Ctrl-drag
-snaps to Step. Supported objects also offer rotation and scale handles.
-
-Double-click a parameter value to edit it. Descriptive names and tooltips explain
-fields whose meanings are verified from the game code. Tooltips retain the
-original source key and units. Unresolved fields remain **Unknown** with their
-byte offset. Padding and bytes with no identified reader are labeled separately.
-Names are display labels; stored keys and offsets remain compatible with projects.
-
-**Edit raw parameter bytes / bits** exposes bytes from offset `0x08` onward.
-Values accept decimal, `0x` hex or `0b` binary; arrays use comma-separated integers.
-Object IDs and entry lengths remain protected in the raw editor. **Add…**,
-**Duplicate** (`Ctrl+D`) and **Delete** (`Ctrl+Delete`) manage complete entries.
-Templates preserve known stock values where available. The game still has finite
-shared runtime pools; exact ROM capacity does not guarantee a scene's RAM usage.
-
-### Materials
-
-Open **Geometry → Materials**, click part of the track to select its whole batch,
-and choose **Change this batch’s material…**. A resizable thumbnail picker previews
-existing course materials before **Apply**; **Cancel** restores the current view.
-The panel shows its texture, driving surface and affected face count together.
-
-**Edit shared material…** changes a texture reference and/or driving surface for
-all batches using that course material. **Edit texture image…** opens the PNG
-browser for shared pixel edits. Each operation displays its scope. UVs, vertex
-colors and rendering flags are under the expandable advanced controls.
-See [Track materials](docs/TRACK_MATERIALS.md) for the complete workflow.
+- **Adding objects:**
+  - **Add…** opens the visual catalog. You can search by name, ID or category, and preview each object in 3D.
+  - New objects land on the ground at the centre of the view.
+- **Selecting and moving:**
+  - Click artwork, a marker or a list row to select it. Ctrl-click selects a group.
+  - Drag the arrows to move a selection, or type exact coordinates.
+  - Ctrl-drag snaps to the step size. Each drag is one undo step.
+- **Parameters:**
+  - Double-click a parameter to edit it.
+  - Names and tooltips come from the game code. Fields nobody has identified yet are marked **Unknown**, with their byte offset.
+  - **Edit raw parameter bytes / bits** accepts decimal, `0x` hex or `0b` binary.
 
 ### Tracks and Blender
 
-Use **File → Export Wavefront OBJ…** to export track geometry, MTL materials and
-PNG textures. For replacement, select the target course, open **Geometry → Import
-OBJ…**, review its preview/materials/resource report, and Apply. The dialog shows
-its target course. Track replacement leaves placed objects to be aligned with the
-new course; **Course Builder** can clear them or rebuild checkpoints and starts.
+- **Exporting:** **File → Export Wavefront OBJ…** exports the track with its MTL file and PNG textures.
+- **Importing:** to replace a track, select the course, open **Geometry → Import OBJ…**, review the report, and click Apply.
+- **After replacing a track:** placed objects are not moved to fit the new layout. **Course Builder** can clear them, or rebuild checkpoints and starts.
+- **Scale:**
+  - OBJ files use a compact **×0.01** scale. Leave Blender's import and export **Scale at 1**.
+  - The editor restores the game's scale when it imports.
+- **Models:** static object models can gain new faces. Animated models keep their existing topology.
 
-Track and object-model OBJ exports use compact **×0.01** coordinates. Leave
-Blender import/export **Scale at 1**. Track import defaults to a **100** multiplier;
-object-model import restores **×100** automatically. Numeric editor fields and
-animation JSON retain game units. Use fresh exports with this scale convention.
+See the [Blender track guide](docs/BLENDER_TRACK_GUIDE.md) for the full workflow.
 
-Static object meshes support added/extruded faces. Animated models retain their
-existing topology and animation groups. The model editor has its own preview and
-staged Apply workflow. Track faces use batch texture assignments; changing one
-batch can affect several faces. Driving surfaces are separate material data.
+### Preview limits
 
-**Object Models & Animation → Export OBJ + artwork…** exports the current base
-mesh with a companion MTL and referenced PNG texture folder. Keep them together
-when opening the OBJ in Blender. Both static and animated meshes retain UVs,
-colors and `batch_N` materials; clips export separately as JSON. See
-[Object artwork export](docs/OBJECT_ARTWORK_EXPORT.md).
-
-## Artwork and animation preview
-
-**Sprites**, **Models** and **Special art** control artwork independently of
-logic markers. Play, Rewind and the time slider preview model clips, supported
-sprite sequences, actor paths, fish/butterflies, texture motion and approximate
-water. **Scene** selects a cinematic channel alongside ambient actors. Selected
-clip overrides and preview toggles do not change saved data.
-
-The viewport previews supported graphics and paths. It does not run the game:
-AI, progression scripts, audio, particles, physics and some live camera/racer
-substitutions are not simulated. Model lighting and water are approximations.
-Use the exported ROM in your emulator or on hardware to assess gameplay.
+The viewport previews artwork, animation, paths, water and cinematics, but it
+doesn't run the game. AI, physics, audio and scripted progression are not
+simulated, and lighting and water are approximations. Test your exported ROM in
+an emulator or on hardware.
 
 ## Guides
 
-- [Blender track creation and export](docs/BLENDER_TRACK_GUIDE.md)
-- [Course Builder](docs/COURSE_BUILDING.md) and [course names](docs/COURSE_NAMES.md)
-- [Object placement](docs/PLACEMENT_TOOLS.md) and [object creation](docs/OBJECT_EDITING.md)
-- [Checkpoint fields](docs/CHECKPOINT_FIELDS.md), [AI nodes](docs/AI_NODES.md)
-  and [route fields](docs/ROUTE_RESEARCH.md)
-- [Verified parameter labels](docs/PARAMETER_LABELS.md)
-- [Track geometry](docs/GEOMETRY_EDITING.md), [segmented import](docs/SEGMENTED_TRACK_IMPORT.md)
-  and [custom artwork](docs/CUSTOM_TRACK_ARTWORK.md)
-- [Materials and driving surfaces](docs/TRACK_MATERIALS.md)
-- [Texture/sprite PNG workflow](docs/IMAGE_ASSETS.md) and [minimap settings](docs/MINIMAP_SETTINGS.md)
-- [Global object properties](docs/GLOBAL_OBJECT_PROPERTIES.md),
-  [object models/animation](docs/OBJECT_MODEL_EDITING.md) and [static model import](docs/STATIC_OBJECT_IMPORT.md)
-- [Level settings](docs/LEVEL_SETTINGS.md), [environment preview](docs/ENVIRONMENT_PREVIEW.md)
-  and [cinematic paths](docs/CINEMATIC_PATHS.md)
-- [Runtime memory snapshots](docs/RUNTIME_CAPACITY.md)
-- [Editing the Python code](docs/CODE_EDITING_GUIDE.md),
-  [binary format reference](docs/FORMAT_REFERENCE.md) and [project format](docs/PROJECT_FORMAT.md)
+**Courses**
+
+- [Course Builder](docs/COURSE_BUILDING.md) · [Course names](docs/COURSE_NAMES.md) · [Level settings](docs/LEVEL_SETTINGS.md)
+- [Object placement](docs/PLACEMENT_TOOLS.md) · [Object creation](docs/OBJECT_EDITING.md) · [Visual object catalog](docs/VISUAL_OBJECT_CATALOG.md)
+- [Checkpoint fields](docs/CHECKPOINT_FIELDS.md) · [AI nodes](docs/AI_NODES.md) · [Route fields](docs/ROUTE_RESEARCH.md) · [Parameter labels](docs/PARAMETER_LABELS.md)
+- [Cinematic paths](docs/CINEMATIC_PATHS.md) · [Environment preview](docs/ENVIRONMENT_PREVIEW.md) · [Minimap settings](docs/MINIMAP_SETTINGS.md)
+
+**Tracks, models and artwork**
+
+- [Blender track guide](docs/BLENDER_TRACK_GUIDE.md) · [Track geometry](docs/GEOMETRY_EDITING.md) · [Segmented import](docs/SEGMENTED_TRACK_IMPORT.md) · [Custom track artwork](docs/CUSTOM_TRACK_ARTWORK.md)
+- [Materials and driving surfaces](docs/TRACK_MATERIALS.md) · [Texture and sprite PNGs](docs/IMAGE_ASSETS.md)
+- [Global object properties](docs/GLOBAL_OBJECT_PROPERTIES.md) · [Object models and animation](docs/OBJECT_MODEL_EDITING.md) · [Static model import](docs/STATIC_OBJECT_IMPORT.md) · [Object artwork export](docs/OBJECT_ARTWORK_EXPORT.md)
+
+**Reference**
+
+- [Runtime memory](docs/RUNTIME_CAPACITY.md) · [Project format](docs/PROJECT_FORMAT.md) · [Binary format reference](docs/FORMAT_REFERENCE.md)
+- [Editing the Python code](docs/CODE_EDITING_GUIDE.md) · [Windows builds](docs/WINDOWS_BUILDS.md)
 
 ## Development
 
-All application code lives in `src/`. `src/core/` contains headless data/editing
-logic; `src/renderer/` handles OpenGL and camera behavior; `src/ui/` contains Qt
-widgets. The local decomp checkout provides authoritative format references.
-No proprietary ROM data belongs in source control.
-
-Runtime requirements list exact versions. The complete hashed Windows/Python 3.12
-runtime, test and Nuitka toolchain is locked in `pylock.toml`; see
-[locked setup and updates](docs/WINDOWS_BUILDS.md#dependency-locks) for installing
-the test/build environment and deliberately updating dependencies.
+`src/core/` holds the data and editing logic, with no Qt or OpenGL.
+`src/renderer/` holds OpenGL and the camera, and `src/ui/` holds the Qt widgets.
 
 ```powershell
 python -m src.main --rom "your-original-rom.z64" --level 5
@@ -238,14 +224,24 @@ python -m src.main --project "my-course.dkrproj"
 python -m pytest -q
 ```
 
-ROM integration checks use a locally supplied original ROM in the project root;
-they skip when it is absent. Decomp cross-checks read `research/Diddy-Kong-Racing`
-or the `DKR_DECOMP` folder; personal sample checks read `artifacts/samples` or
-`DKR_SAMPLES`; the BizHawk Lua check uses `DKR_BIZHAWK_LUA` (a `lua54.dll`). Synthetic parser tests need no game data. Native graphics checks
-require a desktop display. Current verification is recorded in [STATUS.md](STATUS.md).
-See the [hashing safety review](docs/HASHING_SAFETY.md) for legacy fingerprint
-compatibility and Sonar security-hotspot review notes.
-The [path safety review](docs/PATH_SAFETY.md) explains selected files versus
-root-constrained extracted-asset references.
-Historical implementation plans and audit reports are retained under `docs/`
-as development records, separate from this usage guide.
+- **ROM tests:** ROM integration tests use an original ROM placed in the project folder, and skip without one.
+- **Decomp cross-checks:** these read `research/Diddy-Kong-Racing`, or the folder in `DKR_DECOMP`.
+- **Optional checks:** these use `DKR_SAMPLES` and `DKR_BIZHAWK_LUA`.
+- **Dependencies:** runtime versions are pinned in `requirements.txt`. The full hashed Windows toolchain is locked in `pylock.toml`; see [dependency locks](docs/WINDOWS_BUILDS.md#dependency-locks).
+- **Status and records:** current verification is in [STATUS.md](STATUS.md). Plans and audit reports in `docs/` are development records. The [hashing](docs/HASHING_SAFETY.md) and [path safety](docs/PATH_SAFETY.md) reviews are there too.
+
+Never commit ROMs or extracted game data.
+
+## Credits
+
+Special thanks to **DavidSM64 and everyone who contributed to the
+[Diddy Kong Racing decompilation](https://github.com/DavidSM64/Diddy-Kong-Racing)**.
+It is the reference for every format, limit and parameter name in this editor.
+
+Built with Python, PySide6 / Qt, PyOpenGL, NumPy, Pillow and Zstandard, and
+packaged with Nuitka. Developed with the help of AI coding assistants (see the
+[AI disclosure](#dkr-workshop) at the top).
+
+*Diddy Kong Racing* was developed by Rare and published by Nintendo. DKR
+Workshop is an unofficial fan project, not affiliated with or endorsed by Rare
+or Nintendo. No game ROM or assets are included.
