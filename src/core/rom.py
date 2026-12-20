@@ -30,16 +30,27 @@ class AssetError(ValueError):
 
 
 class AssetType(IntEnum):
+    """All 50 master sections (dkr_assets_tool_extract.json ``sections`` order)."""
     AI_BEHAVIOUR = 0
     AI_BEHAVIOUR_TABLE = 1
     TEXTURES_3D = 2
     TEXTURES_3D_TABLE = 3
     TEXTURES_2D = 4
     TEXTURES_2D_TABLE = 5
+    GAME_TEXT = 6
+    GAME_TEXT_TABLE = 7  # Not a plain offset table (game_text.c).
+    MENU_TEXT = 8
+    MENU_TEXT_TABLE = 9  # Per-language table (menu.c:1950).
+    SCREENS = 10  # Empty in Rev 1.
+    SCREENS_TABLE = 11
     SPRITES = 12
     SPRITES_TABLE = 13
     EMPTY_14 = 14  # External CI palette bytes; empty in the original Rev 1 ROM.
+    MISC = 15
+    MISC_TABLE = 16  # Offsets in 32-bit words (get_misc_asset).
+    HUD_ELEMENT_IDS = 17
     MENU_ELEMENT_IDS = 18  # Read-only packed menu references; menu.c:13787.
+    WEATHER_PARTICLES = 19
     LEVEL_OBJECT_MAPS_TABLE = 20
     LEVEL_OBJECT_MAPS = 21
     LEVEL_HEADERS_TABLE = 22
@@ -56,9 +67,20 @@ class AssetType(IntEnum):
     OBJECT_HEADERS_TABLE = 33
     OBJECTS = 34
     LEVEL_OBJECT_TRANSLATION_TABLE = 35
-    AUDIO_TABLE = 38
+    EMPTY_37_TABLE = 36
+    EMPTY_37 = 37
+    AUDIO_TABLE = 38  # Absolute ROM-relative offsets, not a plain offset table (audio.c).
     AUDIO = 39
+    PARTICLES_TABLE = 40
+    PARTICLES = 41
+    PARTICLE_BEHAVIORS_TABLE = 42
+    PARTICLE_BEHAVIORS = 43
     FONTS = 44  # Read-only Latin font metadata used to validate/display course names.
+    JAPANESE_FONTS_TABLE = 45
+    JAPANESE_FONTS = 46
+    DUMMY_PARTICLE_IDS = 47
+    TTGHOSTS_TABLE = 48  # (level/vehicle, offset) pairs, not a plain offset table.
+    TTGHOSTS = 49
 
 
 INDEX_TABLES: dict[AssetType, AssetType] = {
@@ -73,7 +95,16 @@ INDEX_TABLES: dict[AssetType, AssetType] = {
     AssetType.OBJECT_MODELS: AssetType.OBJECT_MODELS_TABLE,
     AssetType.OBJECT_ANIMATIONS: AssetType.OBJECT_ANIMATIONS_TABLE,
     AssetType.OBJECTS: AssetType.OBJECT_HEADERS_TABLE,
+    AssetType.SCREENS: AssetType.SCREENS_TABLE,
+    AssetType.MISC: AssetType.MISC_TABLE,
+    AssetType.EMPTY_37: AssetType.EMPTY_37_TABLE,
+    AssetType.PARTICLES: AssetType.PARTICLES_TABLE,
+    AssetType.PARTICLE_BEHAVIORS: AssetType.PARTICLE_BEHAVIORS_TABLE,
 }
+
+# Index tables whose offsets count larger units than bytes. MISC entries are
+# addressed as s32 words: gAssetsMiscSection + gAssetsMiscTable[id] (objects.c).
+TABLE_UNITS: dict[AssetType, int] = {AssetType.MISC: 4}
 
 
 @dataclass(frozen=True)
@@ -197,7 +228,10 @@ class RomImage:
             table_type = INDEX_TABLES[asset_type]
         except KeyError as error:
             raise AssetError(f"No supported index table for {asset_type.name}") from error
-        return AssetTable.parse(self.section(table_type), len(self.section(asset_type)))
+        unit = TABLE_UNITS.get(asset_type, 1)
+        table = AssetTable.parse(self.section(table_type), len(self.section(asset_type)) // unit)
+        # Spans are always byte offsets into the data section.
+        return table if unit == 1 else AssetTable(tuple(offset * unit for offset in table.offsets))
 
     def count(self, asset_type: AssetType) -> int:
         return len(self.index_table(asset_type))

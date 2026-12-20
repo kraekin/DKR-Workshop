@@ -399,43 +399,38 @@ def prepare_sections(session: EditSession, updates: dict[AssetKey, bytes], secti
         if not ids:
             continue
         data, table = session.rom.section(section), session.rom.index_table(section)
-        chunks: list[bytes] = []
-        offsets = [0]
-        for i in range(len(table)):
+        entry_updates: dict[int, bytes] = {}
+        for i in sorted(ids):
             span = table.span(i)
             chunk = data[span.start:span.end]
-            if i in ids:
-                raw = updates[section, i]
-                validate_asset(session, (section, i), raw)
-                overlay = raw
-                if section == AssetType.OBJECT_MODELS:
-                    from src.core.render_batches import rebatch_static_model
-                    raw = rebatch_static_model(session.rom, i, session.original_asset(section, i), raw)
-                packed = compress_asset(raw)
-                # Object models/clips allocate their own decoded-size+0x80 block,
-                # rather than the fixed 0x3000 object-map workspace.
-                audit_inplace_rare(packed, workspace=len(raw)+0x80, slack=0x80)
-                owner = i if section == AssetType.OBJECT_MODELS else animation_owner(session.rom, i)
-                headers, levels = uses.get(owner, ((), ()))
-                base = session.original_asset(section, i)
-                rebuilt = section == AssetType.OBJECT_MODELS and len(raw) != len(base)
-                from src.core.object_rebuild import report_changes
-                details = (report_changes(base, raw) if rebuilt else ('Fixed decoded size, counts and runtime allocation layout retained.',)) + (
-                    'Shared model headers: '+(', '.join(map(str, headers)) or 'No header reference; compiled uses may exist'),
-                    f'{sum(a != b for a, b in zip(base, raw))+abs(len(raw)-len(base)):,} changed/appended decoded bytes; model {owner}.',
-                    'Collision normals/facets regenerate in-game; root/head controls remain unchanged. Gameplay review required.')
-                if raw != overlay:
-                    details += ('Legacy draw batches split to at most 24 vertices; face order and attachment/collision references retained.',)
-                reports.append(AssetDiff(int(section), i, f'{section.name} {i}', len(base), len(raw), len(chunk), len(packed), levels, details))
-                chunk = packed
-            chunks.append(chunk)
-            offsets.append(offsets[-1]+len(chunk))
-        chunks.append(data[table.offsets[-1]:])
+            raw = updates[section, i]
+            validate_asset(session, (section, i), raw)
+            overlay = raw
+            if section == AssetType.OBJECT_MODELS:
+                from src.core.render_batches import rebatch_static_model
+                raw = rebatch_static_model(session.rom, i, session.original_asset(section, i), raw)
+            packed = compress_asset(raw)
+            # Object models/clips allocate their own decoded-size+0x80 block,
+            # rather than the fixed 0x3000 object-map workspace.
+            audit_inplace_rare(packed, workspace=len(raw)+0x80, slack=0x80)
+            owner = i if section == AssetType.OBJECT_MODELS else animation_owner(session.rom, i)
+            headers, levels = uses.get(owner, ((), ()))
+            base = session.original_asset(section, i)
+            rebuilt = section == AssetType.OBJECT_MODELS and len(raw) != len(base)
+            from src.core.object_rebuild import report_changes
+            details = (report_changes(base, raw) if rebuilt else ('Fixed decoded size, counts and runtime allocation layout retained.',)) + (
+                'Shared model headers: '+(', '.join(map(str, headers)) or 'No header reference; compiled uses may exist'),
+                f'{sum(a != b for a, b in zip(base, raw))+abs(len(raw)-len(base)):,} changed/appended decoded bytes; model {owner}.',
+                'Collision normals/facets regenerate in-game; root/head controls remain unchanged. Gameplay review required.')
+            if raw != overlay:
+                details += ('Legacy draw batches split to at most 24 vertices; face order and attachment/collision references retained.',)
+            reports.append(AssetDiff(int(section), i, f'{section.name} {i}', len(base), len(raw), len(chunk), len(packed), levels, details))
+            entry_updates[i] = packed
+        from src.core.section_writer import rebuild_indexed
         table_section = int(section)-1
-        table_raw = bytearray(result[table_section])
-        struct.pack_into('>'+str(len(offsets))+'I', table_raw, 0, *offsets)
-        result[table_section], result[int(section)] = bytes(table_raw), b''.join(chunks)
-        AssetTable.parse(result[table_section], len(result[int(section)]))
+        # Rebuild from the original table and data: `updates` holds every edit of this section.
+        result[table_section], result[int(section)] = rebuild_indexed(
+            session.rom.section(AssetType(table_section)), data, entry_updates)
     return tuple(result), tuple(reports)
 
 
@@ -457,7 +452,7 @@ def plan_models(session: EditSession, drafts: dict[AssetKey, bytes]) -> ModelPla
         validate_asset(session, key, raw)
     changed = {key: raw for key, raw in drafts.items() if raw != session.current_asset(*key)}
     sections, old = session._prepare_export()
-    old_layout_errors = make_export_report(session.rom, sections, old.assets).errors
+    old_layout_errors = make_export_report(session.rom, sections, old.assets, rom_size=session.rom_size).errors
     final = {key: raw for key, raw in session._assets.items() if key[0] in MODEL_ASSETS}
     final.update(changed)
     sections, diffs = prepare_sections(session, final, sections, tuple(d for d in old.assets if d.section not in MODEL_ASSETS))
@@ -466,7 +461,7 @@ def plan_models(session: EditSession, drafts: dict[AssetKey, bytes]) -> ModelPla
     for s in MODEL_ASSETS:
         if not any(k[0] == s and v != session.original_asset(*k) for k, v in final.items()):
             sections[int(s)-1], sections[int(s)] = session.rom.section(AssetType(int(s)-1)), session.rom.section(s)
-    report = make_export_report(session.rom, tuple(sections), diffs)
+    report = make_export_report(session.rom, tuple(sections), diffs, rom_size=session.rom_size)
     report = report.retain_validation_errors(old, old_layout_errors)
     if not report.can_export:
         raise ValueError('; '.join(report.errors))

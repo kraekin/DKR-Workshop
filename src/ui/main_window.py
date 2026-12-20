@@ -10,7 +10,7 @@ import sys
 from PySide6.QtCore import Qt, Slot, QUrl
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QAbstractSpinBox, QApplication, QDockWidget,
-                               QFileDialog, QLabel, QMainWindow, QMessageBox, QStatusBar)
+                               QDialog, QFileDialog, QLabel, QMainWindow, QMessageBox, QStatusBar)
 
 from src import __version__
 from src.ui.deferred_edits import flush_edits
@@ -44,6 +44,7 @@ from src.core.geometry import (VertexKey, Position, geometry_profile, geometry_c
 from src.core.minimap import copy_minimap, sprite_references
 from src.core.image_assets import IMAGE_SECTIONS, png_flip_default
 from src.ui.image_browser import ImageBrowser
+from src.ui.data_editor import GameDataWindow
 from src.ui.object_palette import ObjectPalette
 from src.ui.track_rebuild_dialog import TrackRebuildDialog
 from src.ui.track_import_dialog import TrackImportDialog
@@ -75,6 +76,7 @@ class MainWindow(QMainWindow):
         self.current_objects: tuple[LevelObject,...] = ()
         self.edit_session: EditSession | None = None
         self.image_browser: ImageBrowser | None = None
+        self.game_data: GameDataWindow | None = None
         self.current_sprites: tuple[SpriteInstance, ...] = ()
         self._sprite_cache: dict[int, SpriteAsset] = {}
         self._sprite_texture_cache: dict[int, Texture] = {}
@@ -286,6 +288,10 @@ class MainWindow(QMainWindow):
         self.model_editor_action = QAction('Object Models && Animation…', self)
         self.model_editor_action.setObjectName('openObjectModels')
         self.model_editor_action.triggered.connect(self._show_model_editor)
+        self.game_data_action = QAction('Game &Data…', self)
+        self.game_data_action.setObjectName('openGameData')
+        self.game_data_action.setStatusTip('Browse every ROM data section and edit the ones with known layouts')
+        self.game_data_action.triggered.connect(self._show_game_data)
         self.course_builder_action = QAction('Course Builder…', self)
         self.course_builder_action.setObjectName('openCourseBuilderMenu')
         self.course_builder_action.triggered.connect(self._show_course_builder)
@@ -310,6 +316,11 @@ class MainWindow(QMainWindow):
         self.export_report_action = QAction("ROM &Budget and Project Changes…", self)
         self.export_report_action.triggered.connect(self._show_export_report)
         file_menu.addAction(self.export_report_action)
+        self.rom_size_action = QAction("ROM Si&ze…", self)
+        self.rom_size_action.setObjectName('chooseRomSize')
+        self.rom_size_action.setStatusTip("Choose the size of exported ROMs (12, 16 or 32 MiB)")
+        self.rom_size_action.triggered.connect(self._choose_rom_size)
+        file_menu.addAction(self.rom_size_action)
         file_menu.addSeparator()
         exit_action = file_menu.addAction("E&xit")
         exit_action.setShortcut(QKeySequence("Ctrl+Q"))
@@ -335,7 +346,7 @@ class MainWindow(QMainWindow):
         self.delete_objects_action.triggered.connect(self._delete_objects)
         edit_menu.addActions([self.add_object_action, self.duplicate_objects_action, self.delete_objects_action])
         edit_menu.addSeparator()
-        edit_menu.addActions([self.course_builder_action,self.course_names_action,self.image_browser_action,self.global_objects_action,self.model_editor_action])
+        edit_menu.addActions([self.course_builder_action,self.course_names_action,self.image_browser_action,self.global_objects_action,self.model_editor_action,self.game_data_action])
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addActions([self.level_dock.toggleViewAction(), self.inspector_dock.toggleViewAction()])
         view_menu.addAction(self.camera_toolbar.toggleViewAction())
@@ -1406,8 +1417,11 @@ class MainWindow(QMainWindow):
                 # together. Refresh both owners on Apply, Undo and Redo.
                 if self.current_model is not None and self.edit_session.track_model(self.current_model.model_id).raw_data != self.current_model.raw_data:
                     self._refresh_track_model(self.current_model.model_id)
-            else:
+            elif section == AssetType.LEVEL_HEADERS:
                 self._refresh_level_settings(index)
+            else:
+                # Data sections (Game Data window) refresh with the edit actions.
+                self._update_edit_actions()
 
     def _terrain(self) -> TerrainSurface:
         if self.current_model is None:
@@ -1481,11 +1495,21 @@ class MainWindow(QMainWindow):
         self.model_editor_action.setEnabled(session is not None)
         self.course_builder_action.setEnabled(session is not None and self.selected_level is not None and self.current_model is not None)
         self.export_report_action.setEnabled(session is not None)
+        self.rom_size_action.setEnabled(session is not None)
+        self.game_data_action.setEnabled(session is not None)
+        if self.game_data is not None and self.game_data.session is not session:
+            self.game_data.close()
+            self.game_data.deleteLater()
+            self.game_data = None
+        elif self.game_data is not None and self.game_data.isVisible():
+            self.game_data.refresh()
         if session is None:
             self._budget_label.clear()
         elif session.moving_key is None:
             report = session.export_report()
-            self._budget_label.setText(f"ROM free: {report.remaining_bytes / 1024:.1f} KiB" if report.can_export else "ROM export blocked")
+            self._budget_label.setText(f"ROM free: {report.remaining_bytes / 1024:.1f} KiB" if report.can_export
+                else f"Needs a {(report.required_rom_bytes or 0) // (1024 * 1024)} MiB ROM" if report.needs_growth
+                else "ROM export blocked")
             self._budget_label.setToolTip(report.summary + "\nFile → ROM Budget and Project Changes")
         for action in (self.save_project_action, self.save_project_as_action, self.save_rom_action, self.save_patch_action):
             action.setEnabled(session is not None)
@@ -1916,10 +1940,58 @@ class MainWindow(QMainWindow):
             dialog.exec()
             dialog.deleteLater()
 
+    def _show_game_data(self) -> None:
+        self._commit_editor()
+        if self.edit_session is None:
+            return
+        if self.game_data is None:
+            self.game_data = GameDataWindow(self.edit_session, self)
+            self.game_data.data_changed.connect(self._update_edit_actions)
+            self.game_data.history_requested.connect(lambda redo: self._redo() if redo else self._undo())
+        self.game_data.refresh()
+        self.game_data.show()
+        self.game_data.raise_()
+        self.game_data.activateWindow()
+
+    def _choose_rom_size(self) -> None:
+        self._commit_editor()
+        session = self.edit_session
+        if session is None:
+            return
+        from src.ui.export_report import RomSizeDialog
+        dialog = RomSizeDialog(session.rom_size, session.export_report(), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            try:
+                session.set_rom_size(dialog.chosen_size())
+            except ValueError as error:
+                QMessageBox.warning(self, "Cannot change ROM size", str(error))
+        dialog.deleteLater()
+        self._update_edit_actions()
+
+    def _ensure_rom_fits(self) -> bool:
+        """Offer a larger ROM when space is the only thing blocking the export."""
+        session = self.edit_session
+        if session is None:
+            return False
+        report = session.export_report()
+        if not report.needs_growth:
+            return True
+        size = report.required_rom_bytes or 0
+        answer = QMessageBox.question(self, "Edits need a larger ROM",
+            f"These edits need {report.growth_bytes - report.padding_bytes:,} B more than the ROM's free space.\n\n"
+            f"Export a {size // (1024 * 1024)} MiB ROM instead? The extra space is padding after the game's data; "
+            "BizHawk and other current emulators load it. You can change this later under File → ROM Size.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        session.set_rom_size(size)
+        self._update_edit_actions()
+        return True
+
     @Slot()
     def _choose_save_patch(self) -> None:
         self._commit_editor()
-        if self.edit_session is None:
+        if self.edit_session is None or not self._ensure_rom_fits():
             return
         name = self.edit_session.project_path.stem if self.edit_session.project_path is not None else "DKR - edited"
         chosen, selected = QFileDialog.getSaveFileName(self, "Export patch for original USA Rev 1 big-endian ROM",
@@ -1936,7 +2008,7 @@ class MainWindow(QMainWindow):
 
     def _choose_save_rom(self) -> None:
         self._commit_editor()
-        if self.edit_session is None:
+        if self.edit_session is None or not self._ensure_rom_fits():
             return
         base = self.edit_session.rom.source_path
         name = (base.stem if base is not None else "DKR") + " - edited.z64"

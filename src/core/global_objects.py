@@ -252,7 +252,7 @@ def plan_global_objects(session: EditSession, drafts: dict[int, bytes]) -> Globa
             updates[index] = raw
     signature = session._signature()
     sections, old_report = session._prepare_export()
-    previous_layout_errors = make_export_report(session.rom, sections, old_report.assets).errors
+    previous_layout_errors = make_export_report(session.rom, sections, old_report.assets, rom_size=session.rom_size).errors
     sections = list(sections)
     current = {i: raw for (section, i), raw in session._assets.items() if section == AssetType.OBJECTS}
     current.update(updates)
@@ -264,7 +264,7 @@ def plan_global_objects(session: EditSession, drafts: dict[int, bytes]) -> Globa
         data[span.start:span.end] = raw
     sections[34] = bytes(data)
     report = make_export_report(session.rom, tuple(sections),
-        tuple(d for d in old_report.assets if d.section != 34)+tuple(global_diff(session, i, raw, uses) for i, raw in sorted(current.items())))
+        tuple(d for d in old_report.assets if d.section != 34)+tuple(global_diff(session, i, raw, uses) for i, raw in sorted(current.items())), rom_size=session.rom_size)
     report = report.retain_validation_errors(old_report, previous_layout_errors)
     if not report.can_export:
         raise ValueError('; '.join(report.errors))

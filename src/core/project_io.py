@@ -20,6 +20,25 @@ from src.core.minimap import validate_model_edit
 from src.core.model_editing import MODEL_ASSETS
 from src.core.object_structure import MAX_IDENTITY, state_document, state_from_document, validate_capacity
 from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
+from src.core.section_writer import ROM_SIZES, SECTION_SPECS
+
+PROJECT_VERSION = 16
+# Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
+MAX_SECTION_ENTRY = 16 * 1024 * 1024
+
+
+def _generic(section: AssetType) -> bool:
+    """Sections stored as v16 section_edits rather than older asset_edits."""
+    return section in SECTION_SPECS and section not in WRITABLE_ASSETS
+
+
+def _hex_entry(value: object, what: str) -> bytes:
+    if not isinstance(value, str) or len(value) > 2 * MAX_SECTION_ENTRY or len(value) % 2:
+        raise EditError(f"Invalid {what} binary size")
+    try:
+        return bytes.fromhex(value)
+    except ValueError as error:
+        raise EditError(f"Invalid {what} hex") from error
 from src.core.track_artwork import MAX_CUSTOM_TEXTURES
 from src.core.track_import import COMPILER_VERSION, validate_compiled_track
 
@@ -41,6 +60,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     asset_edits = []
     for (section, index), raw in sorted(session._assets.items()):
         if section==AssetType.LEVEL_NAMES:continue  # Variable-length names use the v12 records below.
+        if _generic(section):
+            continue  # Registered data sections use the v16 records below.
         if section == AssetType.OBJECT_MODELS and len(raw) != len(session.original_asset(section, index)):
             continue  # Canonical variable layouts use v15 records below.
         if section==AssetType.LEVEL_MODELS and index in session._track_imports:
@@ -62,11 +83,23 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     rebuilds = [{'index': i, 'base_asset_sha1': hashlib.sha1(session.original_asset(s, i), usedforsecurity=False).hexdigest(),
         'encoding': 'static-model', 'data': raw.hex()} for (s, i), raw in sorted(session._assets.items())
         if s == AssetType.OBJECT_MODELS and len(raw) != len(session.original_asset(s, i))]
-    document = {"format": "dkr-object-project", "version": 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    section_edits = [{"section": int(s), "index": i,
+                      "base_sha1": hashlib.sha1(session.original_asset(s, i), usedforsecurity=False).hexdigest(),
+                      "data": raw.hex()} for (s, i), raw in sorted(session._assets.items()) if _generic(s)]
+    section_appends = [{"section": int(s), "entries": [raw.hex() for raw in entries]}
+                       for s, entries in sorted(session._section_appends.items()) if entries]
+    grown = session.rom_size != len(session.rom.data)
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
     if name_edits:document['course_names']=name_edits
+    if section_edits:
+        document['section_edits'] = section_edits
+    if section_appends:
+        document['section_appends'] = section_appends
+    if grown:
+        document['rom_size'] = session.rom_size
     if rebuilds:document['object_rebuilds'] = rebuilds
     if session._structures:
         document['structural_maps'] = [state_document(session, session._map_state(m),
@@ -86,14 +119,16 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
 def load_project(session_type: type[EditSession], path: Path, *, base_path: Path | None = None) -> EditSession:
     document = read_json(path)
     if (any(key in document for key in ('structural_edits', 'stable_entries'))
-            or ('structural_maps' in document and document.get('version') not in (7, 8, 9, 10, 11, 12, 13, 14, 15))
-            or ('track_imports' in document and document.get('version') not in (9,10,11,12,13,14,15))
-            or ('custom_textures' in document and document.get('version') not in (11,12,13,14,15))
-            or ('course_names' in document and document.get('version') not in (12,13,14,15))
-            or ('object_rebuilds' in document and document.get('version') != 15)):
+            or ('structural_maps' in document and document.get('version') not in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+            or ('track_imports' in document and document.get('version') not in (9,10,11,12,13,14,15,16))
+            or ('custom_textures' in document and document.get('version') not in (11,12,13,14,15,16))
+            or ('course_names' in document and document.get('version') not in (12,13,14,15,16))
+            or ('object_rebuilds' in document and document.get('version') not in (15, 16))):
         raise EditError('Legacy structural drafts cannot be installed in editor projects')
-    if document.get("format") != "dkr-object-project" or type(document.get("version")) is not int or document["version"] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
+    if document.get("format") != "dkr-object-project" or type(document.get("version")) is not int or document["version"] not in range(1, PROJECT_VERSION + 1):
         raise EditError("Unsupported DKR object project format/version")
+    if any(key in document for key in ('section_edits', 'section_appends', 'rom_size')) and document['version'] < 16:
+        raise EditError("Section edits and ROM size need a version 16 project")
     base = document.get("base_rom")
     if not isinstance(base, dict) or base.get("sha1") != REV1_SHA1 or not isinstance(base.get("path"), str) or not base["path"]:
         raise EditError("Project does not identify an original USA Rev 1 base ROM")
@@ -279,6 +314,48 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         except ValueError as error:raise EditError('Invalid course-name hex') from error
         session._install_asset((AssetType.LEVEL_NAMES,index),raw)
         name_ids.add(index)
+    rom_size = document.get('rom_size', len(session.rom.data))
+    if type(rom_size) is not int or rom_size not in ROM_SIZES or rom_size < len(session.rom.data):
+        raise EditError('Invalid project ROM size')
+    session.rom_size = rom_size
+    appends = document.get('section_appends', [])
+    if not isinstance(appends, list) or len(appends) > 50:
+        raise EditError('Invalid section append list')
+    appended_sections: set[AssetType] = set()
+    for row in appends:
+        if not isinstance(row, dict):
+            raise EditError('Invalid section append record')
+        section = AssetType(_integer(row.get('section'), 0, 49))
+        spec = SECTION_SPECS.get(section)
+        entries = row.get('entries')
+        if (spec is None or not _generic(section) or section in appended_sections or not isinstance(entries, list)
+                or not 0 < len(entries) <= spec.max_appends):
+            raise EditError('Section cannot take these new entries')
+        appended_sections.add(section)
+        session._install_section_appends(section, tuple(_hex_entry(v, 'appended entry') for v in entries))
+    for section in appended_sections:
+        base = session.rom.count(section)
+        for offset, raw in enumerate(session.section_appends(section)):
+            session._validate_section_entry(SECTION_SPECS[section], base + offset, raw)
+    section_edits = document.get('section_edits', [])
+    if not isinstance(section_edits, list) or len(section_edits) > 100000:
+        raise EditError('Invalid section edit list')
+    section_keys: set[AssetKey] = set()
+    for row in section_edits:
+        if not isinstance(row, dict):
+            raise EditError('Invalid section edit record')
+        section = AssetType(_integer(row.get('section'), 0, 49))
+        if not _generic(section):
+            raise EditError(f'Editing {section.name} is not enabled')
+        spec = SECTION_SPECS[section]
+        last = 0 if spec.kind == 'record' else session.rom.count(section) - 1
+        key = section, _integer(row.get('index'), 0, last)
+        if key in section_keys:
+            raise EditError('Duplicate section edit')
+        section_keys.add(key)
+        if row.get('base_sha1') != hashlib.sha1(session.original_asset(*key), usedforsecurity=False).hexdigest():
+            raise EditError('Section edit does not match its base entry')
+        session._install_asset(key, _hex_entry(row.get('data'), 'section entry'))
     research = document.get("research", {})
     if not isinstance(research, dict) or (document["version"] < 3 and research):
         raise EditError("Invalid project note metadata")

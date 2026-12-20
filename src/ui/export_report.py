@@ -94,3 +94,46 @@ class ExportReportDialog(QDialog):
                 self.load_snapshot(Path(chosen))
             except (OSError, ValueError) as error:
                 QMessageBox.warning(self, 'RDRAM snapshot was not loaded', str(error))
+
+
+class RomSizeDialog(QDialog):
+    """Choose the exported ROM size. Growing only adds padding after the game's data."""
+
+    def __init__(self, current: int, report: ExportReport, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from PySide6.QtWidgets import QFormLayout, QComboBox
+        from src.core.section_writer import ROM_SIZES
+        self.setObjectName("romSizeDialog")
+        self.setWindowTitle("ROM size")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        needed = report.projected_end
+        explanation = QLabel(
+            "The original ROM is 12 MiB. A 16 or 32 MiB ROM has room for more edited data; the added space is "
+            "0xFF padding after the game's data, and the game's code is unchanged. Choose 12 MiB unless your "
+            "edits need the space.", self)
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(8)
+        self.size = QComboBox(self)
+        self.size.setObjectName("romSizeChoice")
+        for size in ROM_SIZES:
+            fits = needed <= size
+            self.size.addItem(f"{size // (1024 * 1024)} MiB" + ("" if fits else " (too small for these edits)"), size)
+        self.size.setCurrentIndex(max(0, self.size.findData(current)))
+        self.size.setMaximumWidth(260)
+        form.addRow("Exported ROM size", self.size)
+        used = QLabel(f"{needed:,} B ({needed / (1024 * 1024):.2f} MiB)", self)
+        form.addRow("Game data ends at", used)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.setMinimumWidth(460)
+
+    def chosen_size(self) -> int:
+        return int(self.size.currentData())

@@ -90,6 +90,14 @@ permission state. Restoring the last rebuild permits saving at an earlier versio
 Version15 retains every earlier course-name/header/structure/track/artwork feature.
 See [STATIC_OBJECT_IMPORT.md](STATIC_OBJECT_IMPORT.md).
 
+Version 16 adds `section_edits` (`section`, `index`, original `base_sha1`, hex
+`data`) for data sections with a registered writer, `section_appends`
+(`section`, hex `entries`) for new entries, and `rom_size` (16 or 32 MiB) for a
+grown export. Each is optional; a project saves as version 16 only when it has
+one. Unregistered sections, wrong bases, duplicates, bad hex, too many appended
+entries, unsupported sizes and these keys in versions 1–15 are rejected. See
+[FIXES_2026_12_PHASE4.md](FIXES_2026_12_PHASE4.md).
+
 Each imported track binary is bounded by the0x82A00 track heap. Duplicate model rows or mixed
 legacy/import rows for the same model are rejected. Versions1–8 reject import
 rows. Legacy overlays keep their existing permissions and cannot change topology.

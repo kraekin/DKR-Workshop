@@ -1,11 +1,30 @@
-# Review fixes, Phase 3 of 15: track import (2026-12-19)
+# Review fixes and data editors, Phase 4 of 15 (2026-12-20)
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, and Phase 3 is b9f29f4 plus follow-ups (dense
-cells, triangle cap, animator matching, batch flags, decals/water levels/void). Details:
-`docs/FIXES_2026_12_PHASE1.md`, `docs/FIXES_2026_12_PHASE2.md` and
-`docs/FIXES_2026_12_PHASE3.md`.
+cells, triangle cap, animator matching, batch flags, decals/water levels/void,
+full stock audit c5ebc0f). Details: `docs/FIXES_2026_12_PHASE1.md` to
+`docs/FIXES_2026_12_PHASE4.md`.
+
+Phase 4 (shared foundation, `docs/FIXES_2026_12_PHASE4.md`):
+- One shared table rebuild (`section_writer.rebuild_indexed`) now serves the
+  object-map, track, image, object-art and course-name writers; output unchanged.
+- `AssetType` names all 50 sections; MISC offsets are read as words.
+- Generic writers for data sections (`SectionSpec`: fixed, indexed with appends,
+  whole-section records) with validation, undo and export reporting.
+- Project format 16: `section_edits`, `section_appends`, `rom_size`; v1–15
+  projects still load.
+- Opt-in ROM growth to 16 or 32 MiB (0xFF padding after the game data; code,
+  checksummed region and asset table unchanged), offered when space is the only
+  thing blocking an export, or under File → ROM Size.
+- Edit → Game Data…: every data section browsable as hex; sections with a
+  registered layout edit as tables. Layouts arrive from Phase 5 (MISC) on.
+
+Next: user check of Phase 4 (no-edit export identical; a grown ROM boots),
+then Phase 5 (MISC section, all 70 entries).
+
+## Phase 3: track import (2026-12-19)
 
 Phase 3 fixed:
 - The import dialog lists animator and texture-scroll objects and keeps,
@@ -45,5 +64,3 @@ layouts may exceed 6,000 stored triangles up to the game's track memory (model
 1 without flags: 6,178 triangles, 515,312 of 535,040 B; with flags, its unused
 hidden + no-collision faces drop out: 5,941).
 
-Next: user in-game test of Phase 3, then Phase 4 (generic writers, ROM
-growth, schema data editor).

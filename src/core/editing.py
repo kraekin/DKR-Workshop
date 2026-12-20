@@ -20,7 +20,8 @@ import zlib
 from src.core.objects import LevelObject, ObjectDatabase, ObjectMap, load_object_database, load_object_map
 from src.core.object_models import ObjectModel
 from src.core.object_dependencies import DefinitionUse, definition_dependencies
-from src.core.rom import AssetTable, AssetType, LUT_END, LUT_START, REV1_SHA1, RomImage, parse_asset_lut
+from src.core.rom import INDEX_TABLES, AssetTable, AssetType, LUT_END, LUT_START, REV1_SHA1, RomImage, parse_asset_lut
+from src.core.section_writer import ROM_SIZES, SECTION_SPECS, SectionSpec, rebuild_indexed
 from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.level_header import LevelHeader, LevelNames, load_level_catalog
 from src.core.level_settings import (LEVEL_FIELDS, FIELD_BY_KEY, LevelReferences,
@@ -119,15 +120,24 @@ def _raw_map(model: ObjectMap) -> bytes:
 
 
 def _assemble_rom(rom: RomImage, sections: tuple[bytes, ...], report: ExportReport) -> bytes:
-    """Shared bounded byte assembly; callers separately authorize asset changes."""
+    """Shared bounded byte assembly; callers separately authorize asset changes.
+
+    The result has the report's ROM size. Growing past the original size adds
+    0xFF bytes after the original end, matching the original padding.
+    """
     if not report.can_export:
         raise EditError('; '.join(report.errors))
+    size = report.rom_bytes or len(rom.data)
+    if size < len(rom.data) or size % 4:
+        raise EditError("Invalid exported ROM size")
     blob = b''.join(sections)
     end = LUT_END+len(blob)
     old_end = rom.sections[-1].end
-    if end > len(rom.data) or any(value not in (0, 255) for value in rom.data[old_end:end]):
-        raise EditError("Edited assets exceed the original ROM's available padding")
-    result = bytearray(rom.data)
+    if end > size or any(value not in (0, 255) for value in rom.data[old_end:end]):
+        raise EditError("Edited assets exceed the ROM's available padding")
+    if size > len(rom.data) and any(value not in (0, 255) for value in rom.data[old_end:]):
+        raise EditError("The original ROM has data after its assets; it cannot be grown")
+    result = bytearray(rom.data) + b'\xff' * (size - len(rom.data))
     result[LUT_END:end] = blob
     if end < old_end:
         # Shrunk assets: refill the freed tail with the ROM's own padding byte.
@@ -209,6 +219,15 @@ class TrackImportChange:
 
 
 @dataclass(frozen=True)
+class SectionAppendChange:
+    """New entries appended to a registered data section (section_writer)."""
+    section: AssetType
+    before: tuple[bytes, ...]
+    after: tuple[bytes, ...]
+    label: str
+
+
+@dataclass(frozen=True)
 class CompoundChange:
     """Several recorded changes undone and redone as one step (first change leads)."""
     changes: tuple[object, ...]
@@ -281,6 +300,10 @@ class EditSession:
         self._baseline_compilers: dict[bytes, int] = {}
         self._track_budget_cache: dict[bytes, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         self._custom_textures: tuple[bytes, ...] = ()
+        # Entries appended to registered data sections, after the ROM's own.
+        self._section_appends: dict[AssetType, tuple[bytes, ...]] = {}
+        # Size of the exported ROM; growing it is opt-in (section_writer.ROM_SIZES).
+        self.rom_size = len(rom.data)
         self._custom_refs: tuple[TextureReference, ...] = ()
         self._model_originals: dict[int, bytes] = {}
         self._model_parsed: dict[int, tuple[bytes, LevelModel]] = {}
@@ -495,6 +518,12 @@ class EditSession:
         for raw in self._custom_textures:
             digest.update(struct.pack('>II',0xFFFFFFFD,len(raw)))
             digest.update(raw)
+        for section, entries in sorted(self._section_appends.items()):
+            for raw in entries:
+                digest.update(struct.pack('>III', 0xFFFFFFFC, int(section), len(raw)))
+                digest.update(raw)
+        if self.rom_size != len(self.rom.data):
+            digest.update(struct.pack('>II', 0xFFFFFFFB, self.rom_size))
         for map_id in sorted(self._structures):
             digest.update(struct.pack('>II', map_id, self._next_identity.get(map_id, len(self.original_map(map_id).objects))))
             for identity in self._structures[map_id]:
@@ -547,6 +576,14 @@ class EditSession:
         return self._assets.get((section, index), original)
 
     def original_asset(self, section: AssetType, index: int) -> bytes:
+        spec = SECTION_SPECS.get(section)
+        if spec is not None and spec.kind != "record" and index >= self.rom.count(section):
+            appended = self._section_appends.get(section, ())
+            return appended[_integer(index - self.rom.count(section), 0, len(appended) - 1)]
+        if section not in INDEX_TABLES:
+            # Sections without a plain index table are one whole-section record.
+            _integer(index, 0, 0)
+            return self.rom.section(section)
         if section in MODEL_ASSETS:
             key = section, index
             if key not in self._image_originals:
@@ -651,7 +688,7 @@ class EditSession:
         from src.core.render_batches import rebatch_track
         raw = rebatch_track(raw, segmented=version == 10)
         sections,current_report = self._prepare_export()
-        previous_layout_errors = make_export_report(self.rom, sections, current_report.assets).errors
+        previous_layout_errors = make_export_report(self.rom, sections, current_report.assets, rom_size=self.rom_size).errors
         sections = list(sections)
         table = AssetTable.parse(sections[26],len(sections[27]))
         chunks: list[bytes] = []
@@ -672,7 +709,7 @@ class EditSession:
         diff = AssetDiff(27,index,f'Imported track {index}',len(self.original_asset(AssetType.LEVEL_MODELS,index)),len(raw),
                          len(original),len(packed),uses,(f'Replacement with {len(LevelModel.from_bytes(raw).segments)} segment(s), generated collision and visibility.',))
         report = make_export_report(self.rom,tuple(sections),
-            tuple(d for d in current_report.assets if (d.section,d.index)!=(27,index))+(diff,))
+            tuple(d for d in current_report.assets if (d.section,d.index)!=(27,index))+(diff,), rom_size=self.rom_size)
         # This model's budget checks describe the track being replaced: drop
         # them from the current report and check the candidate instead.
         label = f'Track model {index}: '
@@ -903,6 +940,10 @@ class EditSession:
         return self._replace_assets({key: self.original_asset(*key) for key in keys}, f"Revert {section.name} {index} artwork")
 
     def _validate_asset(self, key: AssetKey, raw: bytes) -> None:
+        spec = SECTION_SPECS.get(key[0])
+        if spec is not None and key[0] not in WRITABLE_ASSETS:
+            self._validate_section_entry(spec, key[1], raw)
+            return
         if key[0] not in WRITABLE_ASSETS:
             raise EditError("Editing this asset type is not enabled")
         if key[0] in MODEL_ASSETS:
@@ -934,6 +975,116 @@ class EditSession:
             validate_texture_edit(self.original_asset(*key), raw, self.rom.section(AssetType.EMPTY_14))
         elif key[0] == AssetType.SPRITES:
             validate_sprite_edit(self.original_asset(*key), raw)
+
+    # Registered data sections (section_writer.SECTION_SPECS) ---------------
+
+    def section_spec(self, section: AssetType) -> SectionSpec:
+        try:
+            return SECTION_SPECS[section]
+        except KeyError as error:
+            raise EditError(f"Editing {section.name} is not enabled") from error
+
+    def section_count(self, section: AssetType) -> int:
+        """Entries in a section, including appended ones."""
+        if self.section_spec(section).kind == "record":
+            return 1
+        return self.rom.count(section) + len(self._section_appends.get(section, ()))
+
+    def section_appends(self, section: AssetType) -> tuple[bytes, ...]:
+        return self._section_appends.get(section, ())
+
+    def _validate_section_entry(self, spec: SectionSpec, index: int, raw: bytes) -> None:
+        if type(raw) is not bytes:
+            raise EditError("Section entries are bytes")
+        if spec.kind == "record":
+            _integer(index, 0, 0)
+        else:
+            _integer(index, 0, self.section_count(spec.section) - 1)
+        appended = spec.kind != "record" and index >= self.rom.count(spec.section)
+        original = b"" if appended else self.original_asset(spec.section, index)
+        if spec.kind in ("fixed", "record") and len(raw) != len(original):
+            raise EditError(f"{spec.label} entries keep their size ({len(original)} B)")
+        if len(raw) % spec.unit:
+            raise EditError(f"{spec.label} entries are whole {spec.unit}-byte words")
+        check = spec.validate_append if appended else spec.validate
+        try:
+            if check is not None:
+                check(self, index, original, raw)
+        except ValueError as error:
+            raise EditError(str(error)) from error
+
+    def set_section_entry(self, section: AssetType, index: int, raw: bytes, label: str = "") -> bool:
+        """Replace one entry of a registered section, as one undoable step."""
+        spec = self.section_spec(section)
+        label = label or f"Edit {spec.label} {index}"
+        if spec.kind != "record" and index >= self.rom.count(section):
+            self._validate_section_entry(spec, index, raw)
+            entries = list(self.section_appends(section))
+            entries[index - self.rom.count(section)] = raw
+            return self.set_section_appends(section, tuple(entries), label)
+        return self._replace_asset((section, index), raw, label)
+
+    def set_section_entries(self, section: AssetType, updates: dict[int, bytes], label: str) -> bool:
+        """Replace several stored entries of one section as one undoable step."""
+        spec = self.section_spec(section)
+        if spec.kind != "record" and any(i >= self.rom.count(section) for i in updates):
+            raise EditError("Change appended entries one at a time")
+        return self._replace_assets({(section, i): raw for i, raw in updates.items()}, label)
+
+    def revert_section_entry(self, section: AssetType, index: int) -> bool:
+        spec = self.section_spec(section)
+        if spec.kind != "record" and index >= self.rom.count(section):
+            raise EditError("Appended entries have no original; remove them instead")
+        return self._replace_asset((section, index), self.original_asset(section, index),
+                                   f"Revert {spec.label} {index}")
+
+    def _install_section_appends(self, section: AssetType, entries: tuple[bytes, ...]) -> None:
+        if entries:
+            self._section_appends[section] = entries
+        else:
+            self._section_appends.pop(section, None)
+
+    def set_section_appends(self, section: AssetType, entries: tuple[bytes, ...], label: str) -> bool:
+        """Set every appended entry of a section (the ROM's own entries stay)."""
+        self._require_idle()
+        spec = self.section_spec(section)
+        if spec.max_appends == 0 and entries:
+            raise EditError(f"{spec.label} cannot have new entries")
+        if len(entries) > spec.max_appends:
+            raise EditError(f"{spec.label} holds at most {spec.max_appends} new entries")
+        before = self.section_appends(section)
+        if tuple(entries) == before:
+            return False
+        base = self.rom.count(section)
+        self._install_section_appends(section, tuple(entries))
+        try:
+            for offset, raw in enumerate(entries):
+                self._validate_section_entry(spec, base + offset, raw)
+        except EditError:
+            self._install_section_appends(section, before)
+            raise
+        self._history[self._cursor:] = [SectionAppendChange(section, before, tuple(entries), label)]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = (section, base + max(len(entries), 1) - 1), None, ()
+        return True
+
+    def append_section_entry(self, section: AssetType, raw: bytes, label: str = "") -> int:
+        """Append one entry; returns its index."""
+        spec = self.section_spec(section)
+        entries = self.section_appends(section) + (raw,)
+        self.set_section_appends(section, entries, label or f"Add {spec.label}")
+        return self.rom.count(section) + len(entries) - 1
+
+    def set_rom_size(self, size: int) -> bool:
+        """Choose the exported ROM size (12, 16 or 32 MiB). Not part of undo history."""
+        self._require_idle()
+        if size not in ROM_SIZES or size < len(self.rom.data):
+            raise EditError("ROM size must be 12, 16 or 32 MiB")
+        if size == self.rom_size:
+            return False
+        self.rom_size = size
+        self._report_cache = None
+        return True
 
     def level_header(self, index: int) -> LevelHeader:
         return LevelHeader.from_bytes(self.current_asset(AssetType.LEVEL_HEADERS, index))
@@ -1407,6 +1558,8 @@ class EditSession:
                 self._install_asset(key, raw)
         elif isinstance(change, AssetChange):
             self._install_asset(change.key, change.before)
+        elif isinstance(change, SectionAppendChange):
+            self._install_section_appends(change.section, change.before)
         elif isinstance(change, EditChange):
             self._install(change.key[0], change.before)
         else:
@@ -1433,6 +1586,8 @@ class EditSession:
                 self._install_asset(key, raw)
         elif isinstance(change, AssetChange):
             self._install_asset(change.key, change.after)
+        elif isinstance(change, SectionAppendChange):
+            self._install_section_appends(change.section, change.after)
         elif isinstance(change, EditChange):
             self._install(change.key[0], change.after)
         else:
@@ -1448,6 +1603,11 @@ class EditSession:
             return result
         if isinstance(change,TrackImportChange):
             self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,change.index),None,()
+            return None
+        if isinstance(change, SectionAppendChange):
+            entries = change.before if undone else change.after
+            self.last_asset_key = (change.section, self.rom.count(change.section) + max(len(entries), 1) - 1)
+            self.last_key, self.last_keys = None, ()
             return None
         if isinstance(change, StructureChange):
             selection = change.selection_before if undone else change.selection_after
@@ -1508,55 +1668,56 @@ class EditSession:
         sections = [self.rom.data[span.start:span.end] for span in self.rom.sections]
         diffs: list[AssetDiff] = []
         table = self.rom.index_table(AssetType.LEVEL_OBJECT_MAPS)
-        chunks: list[bytes] = []
-        offsets = [0]
-        for map_id in range(len(table)):
+        map_updates: dict[int, bytes] = {}
+        for map_id in sorted(self._modified):
             span = table.span(map_id)
             chunk = sections[21][span.start:span.end]
-            if map_id in self._modified:
-                raw = self._modified[map_id]
-                self._validate_existing_map(map_id, ObjectMap.from_bytes(raw, self.database, map_id=map_id), raw)
-                cached = self._packed_cache.get(map_id)
-                packed = cached[1] if cached is not None and cached[0] == raw else compress_object_map(raw)
-                self._packed_cache[map_id] = (raw, packed)
-                uses = tuple(f"{level.index}: {level.name}" for level in self._catalog.levels
-                             if map_id in (level.header.object_map_id, level.header.secondary_object_map_id))
-                changes: list[str] = []
-                current_objects = self.current_map(map_id).objects
-                original_objects = self.original_map(map_id).objects
-                if map_id in self._structures:
-                    changes.append(f'Structural map: {len(original_objects)} → {len(current_objects)} entries; stable editor IDs retained.')
-                    current_ids = {obj.index for obj in current_objects}
-                    changes.extend(f'Deleted original entry {obj.index}: {obj.definition.name}' for obj in original_objects if obj.index not in current_ids)
-                    changes.extend(f'Added editor ID {obj.index}: {obj.definition.name}, XYZ {obj.position}' for obj in current_objects if obj.index >= len(original_objects))
-                pairs = ((self.original_map(map_id).objects[obj.index], obj) for obj in current_objects if obj.index < len(original_objects))
-                for old, new in pairs:
-                    if old.raw_data == new.raw_data:
-                        continue
-                    changes.append(f"{new.index}: {new.definition.name} (ID {new.object_id})")
-                    if old.position != new.position:
-                        changes.append(f"  XYZ: {old.position} → {new.position}")
-                    for before, after in zip(old.parameters, new.parameters):
-                        if before.value != after.value:
-                            changes.append(f"  0x{after.offset:02X} {after.name}: {before.value} → {after.value}")
-                    changes.extend(f"  byte 0x{i:02X}: 0x{a:02X} → 0x{b:02X}"
-                                   for i, (a, b) in enumerate(zip(old.raw_data, new.raw_data)) if a != b)
-                diffs.append(AssetDiff(21, map_id, f"Object map {map_id}", len(_raw_map(self.original_map(map_id))),
-                                       len(raw), len(chunk), len(packed), uses, tuple(changes)))
-                chunk = packed
-            chunks.append(chunk)
-            offsets.append(offsets[-1] + len(chunk))
-        # Preserve section-tail and table-terminator/alignment bytes verbatim.
-        chunks.append(sections[21][table.offsets[-1]:])
-        index = bytearray(sections[20])
-        struct.pack_into(">" + str(len(offsets)) + "I", index, 0, *offsets)
-        sections[20] = bytes(index)
-        sections[21] = b"".join(chunks)
-        AssetTable.parse(sections[20], len(sections[21]))
+            raw = self._modified[map_id]
+            self._validate_existing_map(map_id, ObjectMap.from_bytes(raw, self.database, map_id=map_id), raw)
+            cached = self._packed_cache.get(map_id)
+            packed = cached[1] if cached is not None and cached[0] == raw else compress_object_map(raw)
+            self._packed_cache[map_id] = (raw, packed)
+            uses = tuple(f"{level.index}: {level.name}" for level in self._catalog.levels
+                         if map_id in (level.header.object_map_id, level.header.secondary_object_map_id))
+            changes: list[str] = []
+            current_objects = self.current_map(map_id).objects
+            original_objects = self.original_map(map_id).objects
+            if map_id in self._structures:
+                changes.append(f'Structural map: {len(original_objects)} → {len(current_objects)} entries; stable editor IDs retained.')
+                current_ids = {obj.index for obj in current_objects}
+                changes.extend(f'Deleted original entry {obj.index}: {obj.definition.name}' for obj in original_objects if obj.index not in current_ids)
+                changes.extend(f'Added editor ID {obj.index}: {obj.definition.name}, XYZ {obj.position}' for obj in current_objects if obj.index >= len(original_objects))
+            pairs = ((self.original_map(map_id).objects[obj.index], obj) for obj in current_objects if obj.index < len(original_objects))
+            for old, new in pairs:
+                if old.raw_data == new.raw_data:
+                    continue
+                changes.append(f"{new.index}: {new.definition.name} (ID {new.object_id})")
+                if old.position != new.position:
+                    changes.append(f"  XYZ: {old.position} → {new.position}")
+                for before, after in zip(old.parameters, new.parameters):
+                    if before.value != after.value:
+                        changes.append(f"  0x{after.offset:02X} {after.name}: {before.value} → {after.value}")
+                changes.extend(f"  byte 0x{i:02X}: 0x{a:02X} → 0x{b:02X}"
+                               for i, (a, b) in enumerate(zip(old.raw_data, new.raw_data)) if a != b)
+            diffs.append(AssetDiff(21, map_id, f"Object map {map_id}", len(_raw_map(self.original_map(map_id))),
+                                   len(raw), len(chunk), len(packed), uses, tuple(changes)))
+            map_updates[map_id] = packed
+        # Preserves section-tail and table-terminator/alignment bytes verbatim.
+        sections[20], sections[21] = rebuild_indexed(sections[20], sections[21], map_updates)
         header_uses = definition_uses(self) if any(section == AssetType.OBJECTS for section, _ in self._assets) else {}
         for (section, index), raw in sorted(self._assets.items()):
             if section in (AssetType.LEVEL_MODELS,AssetType.LEVEL_NAMES) or section in IMAGE_SECTIONS or section in MODEL_ASSETS:
                 continue  # Compressed model entries are rebuilt with their subtable below.
+            spec = SECTION_SPECS.get(section)
+            if spec is not None and section not in WRITABLE_ASSETS:
+                if spec.kind == "record":
+                    self._validate_asset((section, index), raw)
+                    base = self.rom.section(section)
+                    sections[int(section)] = raw
+                    diffs.append(AssetDiff(int(section), index, spec.label, len(base), len(raw), len(base), len(raw),
+                                           (), spec.changes(index, base, raw)))
+                if spec.kind != "fixed":
+                    continue  # Indexed sections are rebuilt with their table below.
             self._validate_asset((section, index), raw)
             span = self.rom.index_table(section).span(index)
             base = self.rom.read_asset(section, index)
@@ -1566,8 +1727,28 @@ class EditSession:
             changes = fields + tuple(f"byte 0x{i:02X}: 0x{a:02X} → 0x{b:02X}" for i, (a, b) in enumerate(zip(base, raw)) if a != b)
             if section == AssetType.OBJECTS:
                 diffs.append(global_diff(self, index, raw, header_uses))
+            elif spec is not None and section not in WRITABLE_ASSETS:
+                diffs.append(AssetDiff(int(section), index, f"{spec.label} {index}", len(base), len(raw), len(base), len(raw),
+                                       (), spec.changes(index, base, raw)))
             else:
                 diffs.append(AssetDiff(int(section), index, f"{section.name} {index}", len(base), len(raw), len(base), len(raw), uses, changes))
+        for section, spec in sorted(SECTION_SPECS.items()):
+            if spec.kind != "indexed" or section in WRITABLE_ASSETS:
+                continue
+            updates = {i: raw for (s, i), raw in self._assets.items() if s == section}
+            appended = self._section_appends.get(section, ())
+            if not updates and not appended:
+                continue
+            count = self.rom.count(section)
+            for i, raw in [*updates.items(), *((count + n, raw) for n, raw in enumerate(appended))]:
+                self._validate_asset((section, i), raw)
+                base = b"" if i >= count else self.rom.read_asset(section, i)
+                diffs.append(AssetDiff(int(section), i, f"{spec.label} {i}" + (" (new)" if i >= count else ""),
+                                       len(base), len(raw), len(base), len(raw), (), spec.changes(i, base, raw)))
+            table_section = int(INDEX_TABLES[section])
+            sections[table_section], sections[int(section)] = rebuild_indexed(
+                sections[table_section], sections[int(section)], updates, appended,
+                unit=spec.unit, align_data=spec.align_data)
         name_updates={i:raw for (s,i),raw in self._assets.items() if s==AssetType.LEVEL_NAMES}
         if name_updates:
             for i,raw in name_updates.items():self._validate_asset((AssetType.LEVEL_NAMES,i),raw)
@@ -1579,45 +1760,38 @@ class EditSession:
         model_ids = {index for section, index in self._assets if section == AssetType.LEVEL_MODELS}
         if model_ids:
             model_table = self.rom.index_table(AssetType.LEVEL_MODELS)
-            chunks, offsets = [], [0]
-            for index in range(len(model_table)):
+            model_updates: dict[int, bytes] = {}
+            for index in sorted(model_ids):
                 span = model_table.span(index)
                 chunk = self.rom.section(AssetType.LEVEL_MODELS)[span.start:span.end]
-                if index in model_ids:
-                    key = AssetType.LEVEL_MODELS, index
-                    raw = self._assets[key]
-                    self._validate_asset(key, raw)
-                    imported = index in self._track_imports
-                    version = self.track_import_version(index)
-                    overlay = raw
-                    if imported:
-                        from src.core.render_batches import rebatch_track
-                        raw = rebatch_track(raw, segmented=version == 10)
-                    cached = self._asset_packed_cache.get(key)
-                    packed = cached[1] if cached is not None and cached[0] == raw else compress_segmented_track(raw) if version==10 else compress_asset(raw)
-                    self._asset_packed_cache[key] = raw, packed
-                    uses = tuple(f"{level.index}: {level.name}" for level in self._catalog.levels if level.header.geometry_id == index)
-                    base = self.original_asset(*key)
-                    if raw != base:
-                        # Material flags (0x200 hidden, 0x2000 water) change the runtime
-                        # collision/water allocations; any change can move the stream.
-                        verify_geometry_stream(raw, packed)
-                        if not imported:
-                            runtime_track_bytes(LevelModel.from_bytes(raw))
-                    comparison = self.track_base(index)
-                    changes = ((f'Imported track: {LevelModel.from_bytes(base).triangle_count} → {self.track_model(index).triangle_count} faces / {len(self.track_model(index).segments)} segment(s); generated collision and visibility.',) if imported else ())
-                    changes += material_changes(LevelModel.from_bytes(comparison), self.track_model(index)) + minimap_changes(comparison, raw) + geometry_changes(LevelModel.from_bytes(comparison), self.track_model(index))
-                    if raw != overlay:
-                        changes += ('Legacy draw batches split to at most 24 vertices; geometry, face order and collision retained.',)
-                    diffs.append(AssetDiff(27, index, f"Track model {index}", len(base), len(raw), len(chunk), len(packed), uses, changes))
-                    chunk = packed
-                chunks.append(chunk)
-                offsets.append(offsets[-1] + len(chunk))
-            chunks.append(self.rom.section(AssetType.LEVEL_MODELS)[model_table.offsets[-1]:])
-            table_raw = bytearray(sections[26])
-            struct.pack_into(">" + str(len(offsets)) + "I", table_raw, 0, *offsets)
-            sections[26], sections[27] = bytes(table_raw), b"".join(chunks)
-            AssetTable.parse(sections[26], len(sections[27]))
+                key = AssetType.LEVEL_MODELS, index
+                raw = self._assets[key]
+                self._validate_asset(key, raw)
+                imported = index in self._track_imports
+                version = self.track_import_version(index)
+                overlay = raw
+                if imported:
+                    from src.core.render_batches import rebatch_track
+                    raw = rebatch_track(raw, segmented=version == 10)
+                cached = self._asset_packed_cache.get(key)
+                packed = cached[1] if cached is not None and cached[0] == raw else compress_segmented_track(raw) if version==10 else compress_asset(raw)
+                self._asset_packed_cache[key] = raw, packed
+                uses = tuple(f"{level.index}: {level.name}" for level in self._catalog.levels if level.header.geometry_id == index)
+                base = self.original_asset(*key)
+                if raw != base:
+                    # Material flags (0x200 hidden, 0x2000 water) change the runtime
+                    # collision/water allocations; any change can move the stream.
+                    verify_geometry_stream(raw, packed)
+                    if not imported:
+                        runtime_track_bytes(LevelModel.from_bytes(raw))
+                comparison = self.track_base(index)
+                changes = ((f'Imported track: {LevelModel.from_bytes(base).triangle_count} → {self.track_model(index).triangle_count} faces / {len(self.track_model(index).segments)} segment(s); generated collision and visibility.',) if imported else ())
+                changes += material_changes(LevelModel.from_bytes(comparison), self.track_model(index)) + minimap_changes(comparison, raw) + geometry_changes(LevelModel.from_bytes(comparison), self.track_model(index))
+                if raw != overlay:
+                    changes += ('Legacy draw batches split to at most 24 vertices; geometry, face order and collision retained.',)
+                diffs.append(AssetDiff(27, index, f"Track model {index}", len(base), len(raw), len(chunk), len(packed), uses, changes))
+                model_updates[index] = packed
+            sections[26], sections[27] = rebuild_indexed(sections[26], sections[27], model_updates)
         for section in sorted(IMAGE_SECTIONS):
             changed = {index for kind, index in self._assets if kind == section}
             additions = self._custom_textures if section==AssetType.TEXTURES_3D else ()
@@ -1625,8 +1799,9 @@ class EditSession:
                 continue
             table = self.rom.index_table(section)
             data = self.rom.section(section)
-            chunks, offsets = [], [0]
-            for index in range(len(table)+len(additions)):
+            image_updates: dict[int, bytes] = {}
+            appended = list(additions)
+            for index in sorted(changed | set(range(len(table), len(table)+len(additions)))):
                 added = index>=len(table)
                 span = None if added else table.span(index)
                 chunk = additions[index-len(table)] if added else data[span.start:span.end]
@@ -1657,23 +1832,16 @@ class EditSession:
                         diffs.append(AssetDiff(int(section), index, f"{section.name} {index}", len(base), len(raw), len(chunk), len(packed), uses,
                             fields + ("Known uses (compiled HUD/menu uses may also exist): " + "; ".join(details),)))
                     chunk = packed
-                chunks.append(chunk)
-                offsets.append(offsets[-1] + len(chunk))
-            chunks.append(data[table.offsets[-1]:])
-            from src.core.rom import INDEX_TABLES
+                if added:
+                    appended[index-len(table)] = chunk
+                else:
+                    image_updates[index] = chunk
             table_section = int(INDEX_TABLES[section])
-            table_raw = bytearray(sections[table_section])
-            if additions:
-                tail = bytes(table_raw[4*len(table.offsets):])
-                table_raw = bytearray(struct.pack('>'+str(len(offsets))+'I',*offsets)+tail)
-                table_raw.extend(bytes(-len(table_raw)%16))
-            else:
-                struct.pack_into(">" + str(len(offsets)) + "I", table_raw, 0, *offsets)
-            sections[table_section], sections[int(section)] = bytes(table_raw), b"".join(chunks)
-            AssetTable.parse(sections[table_section], len(sections[int(section)]))
+            sections[table_section], sections[int(section)] = rebuild_indexed(
+                sections[table_section], sections[int(section)], image_updates, appended)
         prepared, all_diffs = prepare_object_art(self,
             {key: raw for key, raw in self._assets.items() if key[0] in MODEL_ASSETS}, tuple(sections), tuple(diffs))
-        report = make_export_report(self.rom, prepared, all_diffs)
+        report = make_export_report(self.rom, prepared, all_diffs, rom_size=self.rom_size)
         from src.core.structure import workspace_usage
         workspace_errors = tuple(f'Object map {map_id}: {error}' for map_id, raw in sorted(self._modified.items())
             for error in workspace_usage(len(raw), len(self._packed_cache[map_id][1])).errors)
@@ -1733,7 +1901,8 @@ class EditSession:
 
     def build_rom(self) -> bytes:
         self._require_idle()
-        if not self._modified and not self._assets and not self._custom_textures:
+        if (not self._modified and not self._assets and not self._custom_textures
+                and not self._section_appends and self.rom_size == len(self.rom.data)):
             return self.rom.data
         sections, report = self._prepare_export()
         return _assemble_rom(self.rom, sections, report)
@@ -1785,6 +1954,10 @@ class EditedRom(RomImage):
         key = asset_type, index
         if asset_type==AssetType.TEXTURES_3D and index>=self.session.rom.count(asset_type):
             return self.session.current_asset(asset_type,index)
+        spec = SECTION_SPECS.get(asset_type)
+        if spec is not None and asset_type not in WRITABLE_ASSETS and (
+                spec.kind == "record" or index >= self.session.rom.count(asset_type)):
+            return self.session.current_asset(asset_type, index)
         if asset_type == AssetType.LEVEL_OBJECT_MAPS and index in self.session._modified:
             raw = _raw_map(self.session.current_map(index))
             return raw if decompress else compress_object_map(raw)
@@ -1799,7 +1972,15 @@ class EditedRom(RomImage):
         return self.session.rom.read_asset(asset_type, index, decompress=decompress)
 
     def count(self, asset_type: AssetType) -> int:
-        return self.session.rom.count(asset_type)+(len(self.session.custom_textures) if asset_type==AssetType.TEXTURES_3D else 0)
+        return (self.session.rom.count(asset_type)+(len(self.session.custom_textures) if asset_type==AssetType.TEXTURES_3D else 0)
+                + len(self.session.section_appends(asset_type)))
+
+    def section(self, asset_type: AssetType) -> bytes:
+        """Current bytes of a whole-section record (other sections read the original)."""
+        spec = SECTION_SPECS.get(asset_type)
+        if spec is not None and spec.kind == "record" and asset_type not in WRITABLE_ASSETS:
+            return self.session.current_asset(asset_type, 0)
+        return super().section(asset_type)
 
     @property
     def dedicated_texture_ids(self) -> range:

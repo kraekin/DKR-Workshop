@@ -43,6 +43,20 @@ class ExportReport:
     errors: tuple[str, ...]
     # Non-blocking findings: likely game problems the user may still choose to test.
     warnings: tuple[str, ...] = ()
+    # Size of the original ROM; rom_bytes is the size the export writes.
+    original_rom_bytes: int = 0
+    # Smallest supported ROM size that holds the assets (None: over 32 MiB).
+    required_rom_bytes: int | None = None
+
+    @property
+    def grown(self) -> bool:
+        return self.rom_bytes > (self.original_rom_bytes or self.rom_bytes)
+
+    @property
+    def needs_growth(self) -> bool:
+        """Only lack of space blocks this export, and a larger ROM would fix it."""
+        return (self.required_rom_bytes is not None and self.required_rom_bytes > self.rom_bytes
+                and all(error == PADDING_ERROR for error in self.errors))
 
     @property
     def growth_bytes(self) -> int:
@@ -76,12 +90,20 @@ class ExportReport:
         ))))
 
     def to_text(self) -> str:
-        lines = [self.summary, "", f"ROM size: {self.rom_bytes:,} B (unchanged)",
+        size = (f"ROM size: {_mib(self.original_rom_bytes)} → {_mib(self.rom_bytes)} "
+                "(grown; the added space is 0xFF padding)" if self.grown
+                else f"ROM size: {self.rom_bytes:,} B (unchanged)")
+        lines = [self.summary, "", size,
                  f"Asset end: 0x{self.original_end:X} → 0x{self.projected_end:X}",
                  f"Original usable trailing padding: {self.padding_bytes:,} B",
                  "Padding is ROM storage, not additional game RAM.",
                  "The original ROM remains read-only. Export writes a separate file."]
         lines.extend(f"BLOCKED: {error}" for error in self.errors)
+        if self.needs_growth:
+            lines.append(f"These edits fit in a {_mib(self.required_rom_bytes or 0)} ROM. "
+                         "Choose File → ROM Size to grow the exported ROM.")
+        elif PADDING_ERROR in self.errors and self.required_rom_bytes is None:
+            lines.append("These edits do not fit even in a 32 MiB ROM.")
         lines.extend(f"WARNING: {warning}" for warning in self.warnings)
         if not self.assets:
             lines.extend(("", "No changes. Export is byte-identical to the original ROM."))
@@ -101,13 +123,31 @@ class ExportReport:
         return "\n".join(lines)
 
 
+PADDING_ERROR = "Edited assets exceed the ROM's available padding"
+
+
+def _mib(size: int) -> str:
+    return f"{size / (1024 * 1024):g} MiB"
+
+
 def make_export_report(rom: RomImage, sections: tuple[bytes, ...],
-                       assets: tuple[AssetDiff, ...]) -> ExportReport:
-    """Calculate the exact layout used by the writer, including rejected layouts."""
+                       assets: tuple[AssetDiff, ...], *, rom_size: int | None = None) -> ExportReport:
+    """Calculate the exact layout used by the writer, including rejected layouts.
+
+    ``rom_size`` is the size of the exported ROM (default: the original size).
+    A larger size adds 0xFF padding after the original end of the file; it only
+    counts as free space when the original padding already runs to that end.
+    """
+    from src.core.section_writer import required_rom_size
+    size = len(rom.data) if rom_size is None else rom_size
+    if size < len(rom.data):
+        raise ValueError("The exported ROM cannot be smaller than the original")
     original_end = rom.sections[-1].end
     padding_end = original_end
     while padding_end < len(rom.data) and rom.data[padding_end] in (0, 255):
         padding_end += 1
+    if padding_end == len(rom.data):
+        padding_end = size
     address = LUT_END
     budgets: list[SectionBudget] = []
     errors: list[str] = []
@@ -123,6 +163,9 @@ def make_export_report(rom: RomImage, sections: tuple[bytes, ...],
     if len(sections) != len(rom.sections):
         errors.append("Asset section count must stay unchanged")
     if address > padding_end:
-        errors.append("Edited assets exceed the original ROM's available padding")
-    return ExportReport(len(rom.data), original_end, address, padding_end - original_end,
-                        tuple(budgets), assets, tuple(errors))
+        errors.append(PADDING_ERROR)
+    guarded = padding_end < size  # A non-padding byte limits the space; growth cannot help.
+    required = None if guarded and address > padding_end else required_rom_size(address, len(rom.data))
+    return ExportReport(size, original_end, address, padding_end - original_end,
+                        tuple(budgets), assets, tuple(errors),
+                        original_rom_bytes=len(rom.data), required_rom_bytes=required)

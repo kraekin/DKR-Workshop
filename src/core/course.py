@@ -435,7 +435,7 @@ def preview_course_plan(session: EditSession, plan: CoursePlan) -> ExportReport:
     validate_plan_current(session,plan);validate_capacity(session,plan.after)
     session._validate_map_references({s.map_id:identify(ObjectMap.from_bytes(s.raw,session.database,map_id=s.map_id),s.identities) for s in plan.after})
     sections,old_report=session._prepare_export()
-    previous_layout_errors=make_export_report(session.rom,sections,old_report.assets).errors
+    previous_layout_errors=make_export_report(session.rom,sections,old_report.assets, rom_size=session.rom_size).errors
     sections=list(sections);table=AssetTable.parse(sections[20],len(sections[21]))
     replacements={s.map_id:(session.rom.read_asset(AssetType.LEVEL_OBJECT_MAPS,s.map_id)
         if s.raw==raw_map(session.original_map(s.map_id)) else compress_object_map(s.raw)) for s in plan.after}
@@ -457,7 +457,7 @@ def preview_course_plan(session: EditSession, plan: CoursePlan) -> ExportReport:
         changes=plan.changes if old.raw!=state.raw else existing.changes if existing else ()
         uses=tuple(f'{l.index}: {l.name}' for l in session._catalog.levels if state.map_id in (session.level_header(l.index).object_map_id,session.level_header(l.index).secondary_object_map_id))
         diffs+=(AssetDiff(21,state.map_id,f'Course object map {state.map_id}',len(original),len(state.raw),len(session.rom.read_asset(AssetType.LEVEL_OBJECT_MAPS,state.map_id)),len(replacements[state.map_id]),uses,changes),)
-    report=make_export_report(session.rom,tuple(sections),diffs)
+    report=make_export_report(session.rom,tuple(sections),diffs, rom_size=session.rom_size)
     # Preserve unrelated existing failures; a valid course draft cannot waive
     # another asset writer's protection or runtime-workspace refusal.
     report=report.retain_validation_errors(old_report,previous_layout_errors)

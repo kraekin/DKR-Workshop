@@ -589,4 +589,4 @@ class StructuralDraft:
         struct.pack_into('>'+str(len(offsets))+'I', index, 0, *offsets)
         sections[20], sections[21] = bytes(index), b''.join(chunks)
         prepared = tuple(sections)
-        return _assemble_rom(self._session.rom, prepared, make_export_report(self._session.rom, prepared, ()))
+        return _assemble_rom(self._session.rom, prepared, make_export_report(self._session.rom, prepared, (), rom_size=self._session.rom_size))

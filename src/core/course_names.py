@@ -120,25 +120,19 @@ def prepare_name_sections(rom: RomImage, updates: dict[int,bytes]) -> tuple[byte
     """Rebuild only sections24/25; preserve entry bytes, table sentinel and tails."""
     table=rom.index_table(AssetType.LEVEL_NAMES)
     if any(type(i) is not int or not 0<=i<len(table) for i in updates):raise ValueError('Invalid course ID')
-    data=rom.section(AssetType.LEVEL_NAMES);offsets=[table.offsets[0]]
-    chunks=[data[:offsets[0]]];diffs=[]
+    from src.core.section_writer import rebuild_indexed
+    data=rom.section(AssetType.LEVEL_NAMES);diffs=[]
     for i in range(len(table)):
         base=rom.read_asset(AssetType.LEVEL_NAMES,i);raw=updates.get(i,base)
-        chunks.append(raw);offsets.append(offsets[-1]+len(raw))
         if raw!=base:
             old,new=NameRecord.parse(base),NameRecord.parse(raw)
             fields=tuple(f'{key.title()}: {getattr(old.values,key)!r} → {getattr(new.values,key)!r}'
                 for key in EDITABLE_LANGUAGES if old.strings[EDITABLE_LANGUAGES.index(key)]!=new.strings[EDITABLE_LANGUAGES.index(key)])
             diffs.append(AssetDiff(25,i,f'Course name {i}',len(base),len(raw),len(base),len(raw),
                 (f'{i}: {new.values.english or "(blank)"}',),fields))
-    chunks.append(data[table.offsets[-1]:])
-    packed=b''.join(chunks)
-    # Never append alignment to a no-op: preserve exact original section bytes.
-    if packed!=data:packed+=bytes(-len(packed)%16)
-    lookup=bytearray(rom.section(AssetType.LEVEL_NAMES_TABLE))
-    struct.pack_into('>'+str(len(offsets))+'I',lookup,0,*offsets)
-    AssetTable.parse(bytes(lookup),len(packed))
-    return bytes(lookup),packed,tuple(diffs)
+    # A no-op keeps the exact original section bytes (no alignment appended).
+    lookup,packed=rebuild_indexed(rom.section(AssetType.LEVEL_NAMES_TABLE),data,updates,align_data=16)
+    return lookup,packed,tuple(diffs)
 
 
 @dataclass(frozen=True)
@@ -162,14 +156,14 @@ def plan_names(session: EditSession, changes: dict[int,dict[str,str]]) -> NamePl
         warnings.extend(f'Course {index}: {w}' for w in name_warnings(NameRecord.parse(raw),session.name_fonts))
     signature=session._signature()
     sections,old_report=session._prepare_export()
-    previous_layout_errors=make_export_report(session.rom,sections,old_report.assets).errors
+    previous_layout_errors=make_export_report(session.rom,sections,old_report.assets, rom_size=session.rom_size).errors
     sections=list(sections)
     all_updates={i:raw for (s,i),raw in session._assets.items() if s==AssetType.LEVEL_NAMES}|updates
     table,data,diffs=prepare_name_sections(session.rom,all_updates)
     original=session.rom.index_table(AssetType.LEVEL_NAMES)
     current=AssetTable.parse(sections[24],len(sections[25]))
     final=AssetTable.parse(table,len(data));sections[24],sections[25]=table,data
-    report=make_export_report(session.rom,tuple(sections),tuple(d for d in old_report.assets if d.section!=25)+diffs)
+    report=make_export_report(session.rom,tuple(sections),tuple(d for d in old_report.assets if d.section!=25)+diffs, rom_size=session.rom_size)
     report=report.retain_validation_errors(old_report,previous_layout_errors)
     if not report.can_export:raise ValueError('; '.join(report.errors))
     if original.offsets[0]!=0:raise ValueError('Unexpected name-table base offset')
