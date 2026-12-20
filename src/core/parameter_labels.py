@@ -118,7 +118,20 @@ PARAMETER_LABELS: dict[int, dict[str, ParameterInfo]] = {
         'keyID': ParameterInfo('Key ID', 'World key (0-15) that opens this door; -1 needs no key. Matches the key object\'s keyID.'),
         'openRotation': ParameterInfo('Open rotation', 'Absolute open yaw in the low six bits (64 units per revolution); rotating the door turns it too.'),
     },
-    16: {'nodeID': ParameterInfo('Node ID', 'AI node ID. IDs 0-127 are stored in a 128-entry table (objects.c:7341); duplicates replace each other. New copies get a free ID.')},
+    16: {
+        'nodeID': ParameterInfo('Node ID', 'AI node ID. IDs 0-127 are stored in a 128-entry table (objects.c:7341); duplicates replace each other. New copies get a free ID.'),
+        'unk8': ParameterInfo('Destination tag', 'What AI racers use this node for: 1 weapon target, 3 recovery node after falling off (objects.c:7491), 4-7 banana deposit for racer slot 0-3 in the egg/banana challenges (objects.c:7777). 0 is an ordinary node.',
+            ((0, 'Ordinary node'), (1, 'Weapon destination'), (2, 'Unknown (one stock use)'), (3, 'Recovery node'),
+             (4, 'Deposit: racer 1'), (5, 'Deposit: racer 2'), (6, 'Deposit: racer 3'), (7, 'Deposit: racer 4'))),
+        'adjacent': ParameterInfo('Outgoing links', 'Node IDs this node connects to; 255 = none.'),
+        'elevation': ParameterInfo('Elevation layer', 'Height layer 0-3, increasing with height (objects.c:7361, 7414). -1 counts as layer 3 for height bands but never matches direct layer comparisons (objects.c:7488, racer.c:866).',
+            ((-1, 'Layer 3 (bands only)'), (0, 'Layer 0'), (1, 'Layer 1'), (2, 'Layer 2'), (3, 'Layer 3'))),
+        'padF': ParameterInfo('Unused byte (0x0F)', 'No reader. Stock maps store 255 exactly where the elevation is -1, otherwise 0. Kept as stored.'),
+    },
+    52: {
+        'hitbox': ParameterInfo('Text, visibility, range', 'Three bytes (object_functions.c:2203-2240): 1) game-text ID shown when Z is pressed, 2) 1 = visible and solid, 0 = invisible, 3) activation distance in 8-unit steps (1-255). No stock map uses info points.'),
+        'unkB': ParameterInfo('Yaw', '64 units per revolution (object_functions.c:2214).'),
+    },
     17: {
         'unk8': ParameterInfo('Unused byte (0x08)', 'The Revision 1 weapon-balloon initializer does not read this field; its original purpose is unknown.'),
         'balloonType': ParameterInfo('Balloon type', 'Weapon given, also used as the model index without a bounds check (object_functions.c:4674).',

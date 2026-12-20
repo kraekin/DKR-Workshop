@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from src.core.editing import EditSession
-from src.core.global_objects import (FIELDS, ObjectResources, edit_definition,
+from src.core.global_objects import (FIELDS, ObjectResources, all_fields, edit_definition,
     validate_definition, definition_uses, plan_global_objects)
 from src.core.objects import load_object_database
 from src.core.rom import AssetType, RomImage, LUT_START, LUT_END, parse_asset_lut
@@ -37,7 +37,12 @@ def test_all_304_original_headers_are_lossless(rom, resources):
         assert parsed.scale == definition.scale and parsed.raw_data == raw
 
 
-@pytest.mark.parametrize('field', [f for f in FIELDS if f.key != 'directional'], ids=lambda f: f.key)
+PHASE27_KEYS = {'scale', 'draw_distance', 'ambient', 'diffuse', 'light_red', 'light_green', 'light_blue',
+                 'light_intensity', 'light_angle_y', 'light_angle_z', 'shadow_scale', 'shadow_bottom', 'shadow_top',
+                 'shadow_outer', 'shadow_inner', 'water_scale'}
+
+
+@pytest.mark.parametrize('field', [f for f in FIELDS if f.key in PHASE27_KEYS], ids=lambda f: f.key)
 def test_scalar_writes_touch_only_verified_bytes(rom, resources, field):
     original = rom.read_asset(AssetType.OBJECTS, 48)
     choices = {'scale': 4.5, 'draw_distance': 5000, 'ambient': .75, 'diffuse': 1.25,
@@ -63,7 +68,7 @@ def test_invalid_values_are_refused(rom, key, value):
 
 def test_every_protected_byte_and_array_size_is_guarded(rom, resources):
     original = rom.read_asset(AssetType.OBJECTS, 48)
-    permitted = {i for field in FIELDS for i in range(field.offset, field.offset+struct.calcsize('>'+field.format))}
+    permitted = {i for field in all_fields(original) for i in range(field.offset, field.offset+struct.calcsize('>'+field.format))}
     pointer = struct.unpack_from('>I', original, 0x10)[0]
     permitted.update(range(pointer, pointer+4*original[0x55]))
     for i in set(range(len(original))) - permitted:

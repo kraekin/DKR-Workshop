@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from src.core import magic_codes, misc_tables
+from src.core import ai_behaviour, magic_codes, misc_tables
 from src.core.data_schema import SECTION_DESCRIPTIONS, Field, Schema, schema_for, section_title
 from src.core.editing import EditSession
 from src.core.rom import INDEX_TABLES, AssetError, AssetType, RomImage
@@ -376,6 +376,8 @@ class GameDataWindow(QDialog):
     def _entry_name(self, section: AssetType, entry: int) -> str:
         schema = schema_for(section, entry)
         title = schema.title if schema is not None else misc_tables.TITLES.get(entry, "") if section == AssetType.MISC else ""
+        if section == AssetType.AI_BEHAVIOUR:
+            title = ai_behaviour.preset_name(entry)
         return f"{entry}" + (f"  {title}" if title else "")
 
     def _expand(self, item: QTreeWidgetItem) -> None:

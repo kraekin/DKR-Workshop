@@ -105,7 +105,8 @@ def test_skybox_and_checkpoint_references(rom: RomImage) -> None:
     ("skybox_id", 1), ("weather_density", 416), ("weather_type", -1),
     ("weather_type", 2), ("weather_opacity", 256), ("weather_velocity", (0, 32768, 0)),
     ("fog_color", (0, 256, 0)), ("fog_far", 1024), ("instruments", 65536),
-    ("world", 1), ("geometry_id", 2), ("race_type", 0),
+    ("world", 0), ("world", 6), ("geometry_id", 2), ("race_type", 8), ("race_type", 2),
+    ("course_height", float("nan")), ("wave_subdivisions", 9), ("colour_cycles", (1, -1, -1, -1, -1, -1, -1)),
 ])
 def test_invalid_settings_are_atomic(rom: RomImage, key: str, value: object) -> None:
     session = EditSession(rom)
@@ -125,7 +126,7 @@ def test_default_vehicle_must_be_allowed(rom: RomImage) -> None:
     assert session.level_header(5).vehicle == 2
 
 
-@pytest.mark.parametrize("offset", [0, 1, 8, 0x34, 0x36, 0x49, 0x4C, 0x56, 0x74, 0xA4, 0xBA, 0xC4, 0xC7])
+@pytest.mark.parametrize("offset", [1, 3, 0x34, 0x36, 0x44, 0x53, 0x72, 0xA8, 0xB0, 0xB9, 0xBA, 0xC4, 0xC7])
 def test_project_cannot_patch_protected_header_bytes(rom: RomImage, tmp_path: Path, offset: int) -> None:
     session = EditSession(rom)
     session.set_level_field(5, "laps", 2)

@@ -1,32 +1,42 @@
-# Review fixes and data editors, Phase 5 of 15 (2026-12-20)
+# Review fixes and data editors, Phase 6 of 15 (2026-12-20)
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
-c5ebc0f), and Phase 4 (shared writers, ROM growth, Game Data window) is
-4a98057. The user confirmed the Phase 4 grown ROMs work. Details:
-`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE5.md`.
+c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
+and Phase 5 (MISC section, magic codes) is 134a9e6. The user confirmed the
+Phase 4 and Phase 5 test ROMs work. Details: `docs/FIXES_2026_12_PHASE1.md`
+to `docs/FIXES_2026_12_PHASE6.md`.
 
-Phase 5 (MISC section, `docs/FIXES_2026_12_PHASE5.md`):
-- All 70 MISC entries have named layouts with checks from the reading code
-  (`src/core/misc_tables.py`). They are written in place, and the table
-  offsets never move.
-- Racer stats, acceleration curves (draggable plot), collision spheres,
-  balloon weapons, boost/shield/magnet, Taj and boss speeds, records and ghost
-  times (M:SS.hh and initials), fog/fade presets, rumble, level lists (pickers
-  limited to the game's ranges), cinematic playlists, title demos, boss pairs,
-  story levels, credits and colour cycles (swatches).
-- Magic codes (`src/core/magic_codes.py`): decrypt and encrypt, and edit codes
-  and menu names within the entry's space. Duplicates and keys the keyboard
-  cannot type are refused.
-- The export report names each changed field.
+Phase 6 (`docs/FIXES_2026_12_PHASE6.md`):
+- Level headers: 172 of 0xC8 bytes editable in the Settings tab (level type,
+  world, boss setup, height ceiling, AI skill per character, challenge AI
+  chances, frame-rate caps, special sky, colour cycles, pulsing light, void,
+  HUD, voice limit, all water-wave fields). Save budgets (34 progress levels,
+  47 time records, both full) are enforced, and save-layout changes are
+  warned about. Geometry and object-map IDs stay locked.
+- AI behaviour presets (section 0): banana values and the 4 × 4 chance table,
+  in Game Data.
+- Object headers: shadow and water-effect groups and textures, real shadow
+  bounds (0x42/0x44), cull radius, held egg point, MISC asset IDs (same kind
+  only), UV scrolling, five known flags, particle emitters and vehicle parts.
+  The properties are grouped.
+- Fixed labels: Adventure AI preset order; 0x46/0x48 are water-effect bounds,
+  not shadow bounds.
+- AI node and info point entry labels.
 
-Test ROM: `artifacts/phase5-test/DKR_phase5_misc.z64` plus CHECKLIST.md
-(magic codes, tracks menu swap, default record, ghost time, 5 rockets,
-Diddy acceleration).
+Test ROM: `artifacts/phase6-test/DKR_phase6_headers.z64` plus CHECKLIST.md.
 
-Next: user in-game check of Phase 5, then Phase 6 (level headers, AI
-presets, object headers).
+Next: user in-game check of Phase 6, then Phase 7 (particles, emitters, ID
+lists).
+
+## Phase 5: MISC section (2026-12-20)
+
+- All 70 MISC entries have named layouts with checks from the reading code;
+  written in place with the table offsets unchanged.
+- Magic codes: decrypt/encrypt, codes and menu names editable within the
+  entry's space.
+- The export report names each changed field. Commit 134a9e6.
 
 ## Phase 4: shared foundation (2026-12-20)
 

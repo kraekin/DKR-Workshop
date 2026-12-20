@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QPlainTextEdit, QTabWidget, QDialogButtonBox, QComboBox, QSizePolicy)
 
 from src.core.editing import EditSession
-from src.core.global_objects import (FIELDS, FIELD_BY_KEY, MODEL_TYPES, GlobalObjectPlan,
+from src.core.global_objects import (FIELDS, FIELD_BY_KEY, MODEL_TYPES, GlobalObjectPlan, all_fields, field_for, field_group,
     edit_definition, definition_changes, definition_uses, plan_global_objects)
 from src.core.objects import ObjectDefinition
 from src.core.rom import AssetType
@@ -34,6 +34,7 @@ class GlobalObjectsDialog(DraftDialog):
         self.drafts: dict[int, bytes] = {}
         self.plan: GlobalObjectPlan | None = None
         self._loading = False
+        self._expanded = {'Scale and drawing', 'Lighting', 'Shadow'}
         self.uses = definition_uses(session)
         layout = QVBoxLayout(self)
         intro = QLabel('Edit shared object definitions. Changes affect every use of a header, including other levels. '
@@ -69,7 +70,7 @@ class GlobalObjectsDialog(DraftDialog):
         self.properties = QTreeWidget(right)
         self.properties.setObjectName('globalObjectProperties')
         self.properties.setHeaderLabels(('Property / offset', 'Value'))
-        self.properties.setRootIsDecorated(False)
+        self.properties.setRootIsDecorated(True)
         self.properties.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.properties.setColumnWidth(1, 130)
         self.properties.setItemDelegate(ValueDelegate(self.properties))
@@ -161,20 +162,29 @@ class GlobalObjectsDialog(DraftDialog):
 
     def _load_fields(self) -> None:
         self._loading = True
+        if self.properties.topLevelItemCount():
+            self._expanded = {self.properties.topLevelItem(i).text(0) for i in range(self.properties.topLevelItemCount())
+                              if self.properties.topLevelItem(i).isExpanded()}
         self.properties.clear()
         raw = self._raw()
         d = ObjectDefinition.from_bytes(raw, self.current)
         use = self.uses[self.current]
         self.caption.setText(f'Header {d.header_id}: {d.name} · {d.behavior}\n'
             f'{len(raw)} bytes · {use.instances} known placed instance(s) · {len(use.levels)} known level(s)')
-        for field in FIELDS:
+        groups: dict[str, QTreeWidgetItem] = {}
+        for field in all_fields(raw):
+            name = field_group(field)
+            if name not in groups:
+                groups[name] = QTreeWidgetItem([name, ''])
+                self.properties.addTopLevelItem(groups[name])
+                groups[name].setExpanded(name in self._expanded)
             value = field.read(raw)
             item = QTreeWidgetItem([f'{field.label} · 0x{field.offset:02X}', format(value, '.9g')])
             item.setData(1, ROLE+1, field.key)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
             item.setToolTip(0, field.help)
             item.setToolTip(1, field.help)
-            self.properties.addTopLevelItem(item)
+            groups[name].addChild(item)
         self._load_artwork(d)
         self.dependencies.setPlainText('Object IDs sharing this header:\n'+(', '.join(map(str, use.aliases)) or 'None in translation table')+
             '\n\nKnown placed map IDs:\n'+(', '.join(map(str, use.maps)) or 'None')+
@@ -184,7 +194,7 @@ class GlobalObjectsDialog(DraftDialog):
         self.protected.setPlainText(f'Behavior: {d.behavior}\nModel type: {d.model_type}\nArtwork count: {len(d.model_ids)}\n'
             f'Flags: 0x{struct.unpack_from(">H", raw, 0x30)[0]:04X}\n'
             f'Attachment / particle / light counts: {raw[0x56]} / {raw[0x57]} / {raw[0x5A]}\n'
-            'Behavior, types, allocation flags, counts, pointers, internal name, attachment/particle/light/misc data and unknown bytes are retained.\n\n'
+            'Behavior, artwork type, array counts and offsets, light entries, the internal name and bytes with no known reader are retained.\n\n'
             + '\n'.join(f'{i:04X}: {raw[i:i+16].hex(" ")}' for i in range(0, len(raw), 16)))
         self._loading = False
 
@@ -273,7 +283,9 @@ class GlobalObjectsDialog(DraftDialog):
         if self._loading or column != 1:
             return
         key = item.data(1, ROLE+1)
-        field = FIELD_BY_KEY[key]
+        field = field_for(self._raw(), key) if key else None
+        if field is None:
+            return
         try:
             value = float(item.text(1)) if field.format == 'f' else int(item.text(1), 0) if item.text(1).lower().startswith(('0x', '-0x', '0b')) else int(item.text(1))
             self._set_draft(edit_definition(self._raw(), key, value))

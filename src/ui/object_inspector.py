@@ -123,7 +123,7 @@ class LevelSettingsPanel(QWidget):
         self.message = QLabel("Double-click a value to edit. Save a project to keep your work or export a ROM to use your changes.", self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        hint = QLabel("Fog and sky defaults can be previewed in the Environment toolbar. Weather and audio playback are deferred. IDs, geometry/maps, world, race type and unknown header bytes stay protected.", self)
+        hint = QLabel("Fog and sky defaults can be previewed in the Environment toolbar. Weather and audio playback are deferred. Geometry and object-map IDs, and bytes the game never reads, stay protected. Level type, world and vehicle changes are checked against the save-file limits.", self)
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #94a3b8;")
         layout.addWidget(hint)
@@ -183,8 +183,13 @@ class LevelSettingsPanel(QWidget):
             return
         index, key = self.level.index, str(target[1])
         try:
-            parts = tuple(parse_integer(part) for part in item.text(1).strip().strip("()[]").split(",") if part.strip())
-            value = parts if isinstance(FIELD_BY_KEY[key].read(self.level.header.raw_data), tuple) else parts[0] if len(parts) == 1 else parts
+            field = FIELD_BY_KEY[key]
+            convert = float if field.is_float else parse_integer
+            text = item.text(1).strip()
+            if field.choices and " · " in text:
+                text = text.split(" · ", 1)[0]
+            parts = tuple(convert(part) for part in text.strip("()[]").split(",") if part.strip())
+            value = parts if isinstance(field.read(self.level.header.raw_data), tuple) else parts[0] if len(parts) == 1 else parts
         except (ValueError, IndexError):
             self.message.setText("Invalid integer or array. Use comma-separated decimal, 0x hex or 0b binary values.")
             message = self.message.text()

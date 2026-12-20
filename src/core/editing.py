@@ -25,11 +25,13 @@ from src.core.section_writer import ROM_SIZES, SECTION_SPECS, SectionSpec, rebui
 from src.core.misc_tables import register_misc
 
 register_misc()  # Phase 5: the MISC tables (src/core/misc_tables.py).
+from src.core.ai_behaviour import register_ai_behaviour
+register_ai_behaviour()  # Phase 6: AI behaviour presets (section 0).
 from src.core.misc_tables import set_level_names
 from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.level_header import LevelHeader, LevelNames, load_level_catalog
 from src.core.level_settings import (LEVEL_FIELDS, FIELD_BY_KEY, LevelReferences,
-                                     SettingValue, base_references, validate_header_edit, write_field)
+                                     SettingValue, base_references, validate_header_edit, write_field, save_layout)
 from src.core.research import FieldNote, RESULTS, research_fields
 from src.core.level_model import LevelModel
 from src.core.geometry import (VertexKey, Position, move_vertices, copy_geometry,
@@ -1151,7 +1153,10 @@ class EditSession:
         models = (candidates[i] if i in candidates else self.current_map(i) for i in map_ids)
         sets = {int(obj.value("vehicleType", 0)) for model in models for obj in model.objects
                 if obj.definition.behavior_id == 13 and not obj.value("isAltCheckpoint", 0)}
-        return replace(self._level_references, checkpoint_sets=tuple(sorted(sets)))
+        headers = tuple(self.current_asset(AssetType.LEVEL_HEADERS, i) for i in range(self.rom.count(AssetType.LEVEL_HEADERS)))
+        bosses = self.current_asset(AssetType.MISC, 67)
+        return replace(self._level_references, checkpoint_sets=tuple(sorted(sets)), index=index, headers=headers,
+                       boss_levels=frozenset(bosses[0:len(bosses) - 1:2]))
 
     def _validate_map_references(self, maps: dict[int, ObjectMap]) -> None:
         """Keep edited header references valid before installing any candidate map.
@@ -1904,6 +1909,16 @@ class EditSession:
                 if chosen in original and chosen not in current:
                     warnings.append(f'{label}: {vehicle} uses checkpoint set {chosen}, which no longer has any '
                                     'main checkpoints; races on this course will not track laps or guide AI')
+        if headers:
+            count = self.rom.count(AssetType.LEVEL_HEADERS)
+            before = save_layout(tuple(self.original_asset(AssetType.LEVEL_HEADERS, i) for i in range(count)))
+            after = save_layout(tuple(self.current_asset(AssetType.LEVEL_HEADERS, i) for i in range(count)))
+            if before[0] != after[0]:
+                warnings.append('Level types changed which levels own progress-save bits: save files made with the '
+                                'original game (or another layout) will show the wrong races as finished')
+            if before[1] != after[1]:
+                warnings.append('Level types or allowed vehicles changed the time-record save layout: records in '
+                                'existing save files will move to other tracks')
         return tuple(dict.fromkeys(errors)), tuple(dict.fromkeys(warnings))
 
     def export_report(self) -> ExportReport:

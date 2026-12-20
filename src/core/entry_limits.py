@@ -47,6 +47,12 @@ def entry_errors(obj: LevelObject) -> tuple[str, ...]:
         field = SHARED_SLOT_FIELDS[obj.definition.behavior_id][0]
         errors.append(f'{obj.definition.name} {field} must be -1 (automatic) or 0..{SLOT_COUNT - 1}; '
                       f'the game stores it in a {SLOT_COUNT}-slot table (objects.c:261)')
+    if obj.definition.behavior_id == BHV_AINODE:
+        tag, layer = obj.value('unk8'), obj.value('elevation')
+        if isinstance(tag, int) and tag > 7:
+            errors.append(f'{obj.definition.name} destination tag must be 0..7; deposit tags index racer slots (objects.c:7777)')
+        if isinstance(layer, int) and not -1 <= layer <= 3:
+            errors.append(f'{obj.definition.name} elevation layer must be -1..3 (objects.c:7361)')
     if obj.definition.behavior_id == BHV_WEAPON_BALLOON:
         value, limit = obj.value('balloonType'), balloon_type_limit(obj)
         if isinstance(value, int) and not 0 <= value <= limit:
