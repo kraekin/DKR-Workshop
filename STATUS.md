@@ -34,6 +34,10 @@ Phase 3 fixed:
   `_twosided` material names (compiler version 4).
 - Imported tracks keep the game's waves on the original's wave grid (22 of the
   25 wave tracks), compiler version 5.
+- Full export/re-import audit of all 55 stock tracks (compiler version 6):
+  vertex alpha, untextured faces, translucent order, animation sub-frame,
+  pulsing lights and start frames are kept; clipped pieces and their UVs match
+  the original; water levels match the original's dry and flooded floor.
 
 Stock round trip (export OBJ, re-import with Automatic): all 55 stock tracks
 import with their batch flags (3 before Phase 3); 28 use dense cells. Dense

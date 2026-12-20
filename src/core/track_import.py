@@ -7,7 +7,7 @@ segment needs no BSP, and its visibility row contains just the self bit.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 import math
@@ -20,8 +20,8 @@ import numpy as np
 from src.core.geometry import TRACK_HEAP, collision_base_planes, verify_geometry_stream
 from src.core.level_model import LevelModel, TextureInfo, BATCH_STRUCT
 from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, NO_COLLISION, TEX_ANIM, WATER,
-    TextureReference, SURFACES, BACKFACE_DRAW, collidable_batch, material_base_name, material_flags,
-    material_two_sided, renders_opaque)
+    TextureReference, SURFACES, BACKFACE_DRAW, PULSING_LIGHTS, UNTEXTURED, VERTEX_ALPHA, batch_misc_data, collidable_batch, material_base_name,
+    material_flags, material_two_sided, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.obj_units import GAME_UNITS_PER_OBJ_UNIT
 from src.core.track_rebuild import RuntimeTrack, runtime_track
@@ -42,7 +42,10 @@ MAX_DENSE_CELL_FACES = 2000
 # 3: decals last, one water level per segment, void segment flags.
 # 4: per-face double-sided flag from _twosided material names.
 # 5: waves (segment hasWaves) on the stock wave grid.
-COMPILER_VERSION = 5
+# 6: vertex alpha, untextured batches, pulsing lights / animation sub-frame /
+#    start frame, original batch order, clip attributes, water batch first
+#    vertices, stock grid origin, stricter wet-floor check.
+COMPILER_VERSION = 6
 
 
 class ImportError(ValueError):
@@ -63,6 +66,7 @@ class ObjCorner:
 class ObjFace:
     corners: tuple[ObjCorner, ObjCorner, ObjCorner]
     material: str
+    group: int = 0  # Counts 'g'/'o' statements; the exporter writes one group per segment.
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,7 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
     faces: list[ObjFace] = []
     skipped = 0
     material = '(default)'
+    group = 0
 
     def index(value: str, count: int, line: int) -> int:
         try:
@@ -215,10 +220,12 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
                 if not (np.all(cross > 1e-12) or np.all(cross < -1e-12)):
                     raise ImportError(f'Line {line}: triangulate concave/collinear polygons before import')
             for j in range(1,len(corners)-1):
-                faces.append(ObjFace((corners[0],corners[j],corners[j+1]),material))
+                faces.append(ObjFace((corners[0],corners[j],corners[j+1]),material,group))
             if len(faces)>max_faces:
                 raise ImportError(f'This import mode supports at most {max_faces:,} input triangles')
-        elif kind not in ('o','g','s','mtllib'):
+        elif kind in ('o','g'):
+            group += 1
+        elif kind not in ('s','mtllib'):
             raise ImportError(f'Line {line}: unsupported OBJ statement {kind!r}')
     if not faces:
         raise ImportError('OBJ has no triangle faces' + (f' ({skipped} zero-area face(s) dropped)' if skipped else ''))
@@ -264,9 +271,22 @@ def matched_materials(mesh: ObjMesh, model: LevelModel) -> dict[str,int]:
 
 
 def default_materials(mesh: ObjMesh, model: LevelModel) -> dict[str,int]:
-    """Matched slots, with slot 0 for any material that names no slot."""
+    """Matched slots; untextured materials (as the exporter names them) stay
+    untextured; slot 0 for any other material that names no slot."""
     matched = matched_materials(mesh, model)
-    return {name: matched.get(name, 0) for name in mesh.materials}
+    return {name: UNTEXTURED if material_base_name(name) == 'untextured' else matched.get(name, 0)
+            for name in mesh.materials}
+
+
+@lru_cache(maxsize=64)
+def pulse_allowed(template: bytes) -> bool:
+    """Pulsing-light batches read the level header's pulse data (render_level_segment);
+    the original track using them shows that its levels have it."""
+    return any(b.flags & PULSING_LIGHTS for s in LevelModel.from_bytes(template).segments for b in s.batches)
+
+
+def carried_flags(template: bytes) -> int:
+    return CARRIED_BATCH_FLAGS & ~(0 if pulse_allowed(template) else PULSING_LIGHTS)
 
 
 @dataclass(frozen=True)
@@ -513,12 +533,89 @@ def _bounds(template: LevelModel, points: np.ndarray) -> tuple[int,...]:
     return tuple(map(int,(*lower,*upper)))
 
 
+def start_offset(named: tuple[int,int] | None, flags: int, texture_id: int | None,
+                 refs: Sequence[TextureReference]) -> int:
+    """texOffset for an animated batch: the start frame its texture_N_frame_M
+    name gives (two stock tracks start mid-animation), as frame << 2."""
+    if not flags & TEX_ANIM or named is None or texture_id is None or named[0] != texture_id:
+        return 0
+    frame = named[1]
+    return frame << 2 if 0 < frame < refs[texture_id].header.frame_count and frame << 2 <= 0xFF else 0
+
+
+def valid_start(offset: int, flags: int, texture_id: int | None, refs: Sequence[TextureReference]) -> bool:
+    return offset == 0 or (bool(flags & TEX_ANIM) and texture_id is not None and offset & 3 == 0
+                           and offset <= 0xFF and offset >> 2 < refs[texture_id].header.frame_count)
+
+
+def set_water_levels(vertices: list, triangles: list, batches: Sequence[tuple[int,...]],
+                     preferred: Sequence[int] = ()) -> None:
+    """Choose each Water batch's first vertex, in place.
+
+    The game's water level for a segment is the highest first-vertex Y over
+    its Water batches (func_8002C71C), so a batch that starts on a high vertex
+    of sloped water (a river) floods the floor below it. The target level is
+    the first of `preferred` that a Water vertex has exactly (the original
+    segment's level, when its water is here), else the first Water batch's
+    own first vertex; every Water batch then starts on its highest vertex at or
+    below that target (its lowest vertex when it has none)."""
+    water = [i for i,b in enumerate(batches) if b[6] & WATER]
+    if not water:
+        return
+    ends = [b[2] for b in batches[1:]]+[len(vertices)]
+    face_ends = [b[3] for b in batches[1:]]+[len(triangles)]
+    heights = {int(vertices[v][1]) for i in water for v in range(batches[i][2],ends[i])}
+    target = next((int(l) for l in preferred if int(l) in heights),int(vertices[batches[water[0]][2]][1]))
+    for i in water:
+        start,end = batches[i][2],ends[i]
+        ys = [int(vertices[v][1]) for v in range(start,end)]
+        below = [k for k,y in enumerate(ys) if y <= target]
+        k = max(below,key=lambda k:(ys[k],-k)) if below else min(range(len(ys)),key=lambda k:(ys[k],k))
+        if k == 0:
+            continue
+        vertices[start],vertices[start+k] = vertices[start+k],vertices[start]
+        swap = {0:k,k:0}
+        for f in range(batches[i][3],face_ends[i]):
+            t = triangles[f]
+            triangles[f] = (t[0],*(swap.get(j,j) for j in t[1:4]),*t[4:])
+
+
+def batch_order(groups: Sequence[Sequence[Hashable]]) -> dict[Hashable,int]:
+    """One draw order for batch keys, from the order they appear in within each
+    group (the exporter writes one group per original segment, in batch order).
+
+    a precedes b where more groups draw a first; a topological sort keeps every
+    order the original never contradicts, and earlier first appearance breaks
+    ties and cycles. A mesh without groups keeps its first-appearance order."""
+    first: dict[Hashable,int] = {}
+    votes: dict[tuple[Hashable,Hashable],int] = {}
+    for seq in groups:
+        seen = list(dict.fromkeys(seq))
+        for k in seen:
+            first.setdefault(k,len(first))
+        for i,a in enumerate(seen):
+            for b in seen[i+1:]:
+                votes[a,b] = votes.get((a,b),0)+1
+    nodes = sorted(first,key=first.__getitem__)
+    before = {k:{a for a in nodes if votes.get((a,k),0) > votes.get((k,a),0)} for k in nodes}
+    order: dict[Hashable,int] = {}
+    remaining = list(nodes)
+    while remaining:
+        ready = [k for k in remaining if not before[k]-order.keys()]
+        pick = ready[0] if ready else min(remaining,key=lambda k:(len(before[k]-order.keys()),first[k]))
+        order[pick] = len(order)
+        remaining.remove(pick)
+    return order
+
+
 def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference],
                 materials: Mapping[str,int], options: ImportOptions = ImportOptions(),
                 *, appearance: bytes | None = None, flags: Mapping[str,int] | None = None,
-                _staging: bool = False) -> CompiledTrack:
+                order: Mapping[tuple[int,int],int] | None = None, water_levels: Sequence[int] = (),
+                starts: Mapping[str,tuple[int,int]] | None = None, _staging: bool = False) -> CompiledTrack:
     """flags maps material names to batch flags; by default they come from
-    the names' _flags_<hex> suffix (material_flags)."""
+    the names' _flags_<hex> suffix (material_flags). water_levels: preferred
+    water levels (set_water_levels)."""
     model = LevelModel.from_bytes(template)
     current = LevelModel.from_bytes(appearance or template)
     if not model.textures or len(model.textures)>255:
@@ -533,20 +630,30 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     positions = np.rint(np.asarray(mesh.vertices,np.float64)*options.scale+np.asarray(options.offset))
     if not np.isfinite(positions).all() or np.any(positions < -32768) or np.any(positions > 32767):
         raise ImportError('Transformed OBJ coordinates exceed signed16 storage')
-    records: list[tuple[int,int,int,tuple[int,...],tuple[int,...]]] = []
+    records: list[tuple[int,int,int,tuple[int,...],tuple[int,...],int,int]] = []
     collapsed = unseen = 0
+    carried = CARRIED_BATCH_FLAGS if flags is not None else carried_flags(template)
+    # Batches keep the order their materials first appear in, as the exporter
+    # writes the original's batches; see-through batches blend in that order.
+    first: dict[tuple[int,int],int] = {}
+    grouped: dict[int,list[tuple[int,int]]] = {}
     for face in mesh.faces:
-        batch_flags = (flags.get(face.material,0) if flags is not None else material_flags(face.material)) & CARRIED_BATCH_FLAGS
+        batch_flags = (flags.get(face.material,0) if flags is not None else material_flags(face.material)) & carried
         if batch_flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS:
             unseen += 1  # Hidden and no collision: the game never uses it.
             continue
         slot = materials.get(face.material)
-        if type(slot) is not int or not 0 <= slot < len(model.textures):
+        if type(slot) is not int or not (0 <= slot < len(model.textures) or slot == UNTEXTURED):
             raise ImportError(f'Choose an existing texture slot for material {face.material!r}')
-        info = current.textures[slot]
-        if not 0 <= info.texture_id < len(refs):
-            raise ImportError('Texture ID outside the ROM table')
-        h = refs[info.texture_id].header
+        if slot == UNTEXTURED:
+            h = None
+            translucent = False
+        else:
+            info = current.textures[slot]
+            if not 0 <= info.texture_id < len(refs):
+                raise ImportError('Texture ID outside the ROM table')
+            h = refs[info.texture_id].header
+            translucent = refs[info.texture_id].translucent
         corners = tuple(reversed(face.corners)) if options.reverse_winding else face.corners
         face_points = positions[[c.vertex for c in corners]]
         if collapsed_faces(face_points[None])[0]:
@@ -559,42 +666,49 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
         verts: list[tuple[int,...]] = []
         texels: list[tuple[float,float]] = []
         for c in corners:
-            color = tuple(int(round(v*255)) for v in mesh.colors[c.vertex])
-            if color[:2] == (1,1):
-                color = (0,*color[1:])  # Nearest literal RGB; R=G=1 is a loader sentinel.
+            color = vertex_color(mesh.colors[c.vertex])
             point = tuple(map(int,positions[c.vertex]))
             verts.append((*point,*color))
-            pair = mesh.uvs[c.uv] if c.uv is not None else tuple((np.asarray(point)[axes]-uv_lower)/uv_extent)
-            texels.append((pair[0]*h.width,(1-pair[1])*h.height))
-        uv = wrap_uvs(texels,h.width,h.height,h.clamp_u,h.clamp_v)
+            if h is not None:
+                pair = mesh.uvs[c.uv] if c.uv is not None else tuple((np.asarray(point)[axes]-uv_lower)/uv_extent)
+                texels.append((pair[0]*h.width,(1-pair[1])*h.height))
+        uv = wrap_uvs(texels,h.width,h.height,h.clamp_u,h.clamp_v) if h is not None else (0,)*6
         if any(v < -32768 or v > 32767 for v in uv):
             raise ImportError('UVs exceed signed s10.5 storage. Whole texture repeats are already removed for '
                               'wrapping textures, so one triangle spans too many repeats (or uses a clamped '
                               'texture far outside 0..1). Split large faces or reduce UV tiling.')
         # Second-pass (non-opaque) batches follow the opaque ones (render_level_segment).
         face_flags = BACKFACE_DRAW if options.double_sided or material_two_sided(face.material) else 0
-        records.append((int(not renders_opaque(refs[info.texture_id].translucent,batch_flags)),slot,batch_flags,
-                        tuple(verts),tuple(uv),face_flags))
+        if any(v[6] < 255 for v in verts):
+            batch_flags |= VERTEX_ALPHA  # The game reads vertex alpha only in these batches.
+        first.setdefault((slot,batch_flags),len(first))
+        grouped.setdefault(face.group,[]).append((slot,batch_flags))
+        named = starts.get(face.material) if starts is not None else texture_name(face.material)
+        start = start_offset(named,batch_flags,info.texture_id if h is not None else None,refs)
+        records.append((int(not renders_opaque(translucent,batch_flags)),slot,batch_flags,
+                        tuple(verts),tuple(uv),face_flags,start))
     if not records:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     # Decals draw over surfaces already in the depth buffer, so they follow every
     # other first-pass batch, as in all 55 stock tracks.
-    records.sort(key=lambda r:(r[0],bool(r[2]&DECAL),r[1],r[2]))
+    if order is None:
+        order = batch_order(list(grouped.values()))
+    records.sort(key=lambda r:(r[0],bool(r[2]&DECAL),order.get((r[1],r[2]),len(order)+first[r[1],r[2]])))
     vertices: list[tuple[int,...]] = []
     triangles: list[tuple[int,...]] = []
     batches: list[tuple[int,...]] = []
     batch_vertices: dict[tuple[int,...],int] = {}
-    active: tuple[int,int] = (-1,-1)
+    active: tuple[int,int,int] = (-1,-1,-1)
     batch_start = 0
     opaque = 0
-    for translucent,slot,batch_flags,verts,uv,face_flags in records:
+    for translucent,slot,batch_flags,verts,uv,face_flags,start in records:
         new = {v for v in verts if v not in batch_vertices}
-        if ((slot,batch_flags) != active or len(batch_vertices)+len(new)>MAX_BATCH_VERTICES
+        if ((slot,batch_flags,start) != active or len(batch_vertices)+len(new)>MAX_BATCH_VERTICES
                 or len(triangles)-batch_start >= MAX_BATCH_FACES):
-            active = (slot,batch_flags)
+            active = (slot,batch_flags,start)
             batch_vertices = {}
             batch_start = len(triangles)
-            batches.append((slot,0,len(vertices),len(triangles),255,0,batch_flags))
+            batches.append((slot,0,len(vertices),len(triangles),batch_misc_data(batch_flags),start,batch_flags))
             opaque += not translucent
         indices: list[int] = []
         for v in verts:
@@ -603,6 +717,7 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
                 vertices.append(v)
             indices.append(batch_vertices[v])
         triangles.append((face_flags,*indices,*uv))
+    set_water_levels(vertices,triangles,batches,water_levels)
     points = np.asarray([tuple(v[:3] for v in r[3]) for r in records],np.int32)
     topology = collision_topology(points,[collidable_batch(r[2]) for r in records])
     facets,shared,boundary = topology.facets,topology.shared,topology.boundary+topology.unlinked
@@ -645,12 +760,33 @@ def batch_collidable(segment, count: int | None = None) -> np.ndarray:
 WATER_SURFACES = (11, 15)  # Calm water surfaces, read even from hidden/no-collision batches.
 
 
+def vertex_color(rgba: Sequence[float]) -> tuple[int,int,int,int]:
+    """Stored RGBA for a track vertex. Stock tracks fade surfaces out (alpha 0 at
+    836 vertices in 14 tracks) with a loader encoding (generate_track): R = G = 1
+    holds alpha in B, and the loader rewrites such a vertex to grey 0x80 with
+    that alpha and turns on its batch's vertex alpha (VERTEX_ALPHA). An import
+    stores what the loader produces instead: literal RGBA, in a VERTEX_ALPHA
+    batch (compile_obj), which keeps the colour of clip points between a faded
+    and an opaque corner. R = G = 1 itself moves to the nearest other colour."""
+    r,g,b,a = (min(255,max(0,int(round(v*255)))) for v in rgba)
+    return (0,g,b,a) if (r,g) == (1,1) else (r,g,b,a)
+
+
 def _xz_area(tri: np.ndarray) -> float:
     return abs((tri[1,0]-tri[0,0])*(tri[2,2]-tri[0,2])-(tri[2,0]-tri[0,0])*(tri[1,2]-tri[0,2]))/2
 
 
-def false_water(model: LevelModel, depth: int = 10) -> tuple[tuple[int,int,tuple[int,int,int],float],...]:
+SHORE = 160  # XZ units from water within which floor below it counts as lake bed or shore (false_water).
+
+
+def false_water(model: LevelModel, depth: int = 10,
+                original: tuple[tuple[np.ndarray,int,bool],...] = ()) -> tuple[tuple[int,int,tuple[int,int,int],float],...]:
     """Faces at the wrong water level: (segment, water level, sample point, XZ area).
+
+    `original` (from original_water) lists the original track's own such faces
+    with their levels: a face whose sample point lies on one of them (floor at
+    about the same level; water at any level) is how the original plays and is
+    not reported.
 
     func_8002C71C stores the highest first-vertex Y of a segment's Water
     batches, and get_level_segment_waves adds a water plane at that height for
@@ -660,7 +796,9 @@ def false_water(model: LevelModel, depth: int = 10) -> tuple[tuple[int,int,tuple
     (at or above it, within `depth`) yet more than `depth` units below its
     segment's level. Both happen when water at two heights shares a segment;
     stock tracks keep them apart. Floor below its nearest water (lake beds,
-    shallow shores) is left alone.
+    shallow shores) is left alone when that water is within SHORE units; floor
+    further away is dry land that the segment's water plane would flood (a
+    large cell holding a pool and lower ground far from it).
     """
     water = []
     for s in model.segments:
@@ -686,7 +824,8 @@ def false_water(model: LevelModel, depth: int = 10) -> tuple[tuple[int,int,tuple
                 up = np.cross(surface[:,1]-surface[:,0],surface[:,2]-surface[:,0])
                 flat = np.abs(up[:,1]) > .9*np.linalg.norm(up,axis=1)  # Not waterfalls.
                 for tri in surface[flat & (np.abs(surface[:,:,1].mean(axis=1)-level) > 16)]:
-                    found.append((s.index,level,tuple(int(round(v)) for v in tri.mean(axis=0)),_xz_area(tri)))
+                    if not _as_original(tri.mean(axis=0),level,original,water=True):
+                        found.append((s.index,level,tuple(int(round(v)) for v in tri.mean(axis=0)),_xz_area(tri)))
         floors = []
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
             if (b.flags & (NO_COLLISION|WATER) or not 0 <= b.texture_index < len(model.textures)
@@ -709,6 +848,7 @@ def false_water(model: LevelModel, depth: int = 10) -> tuple[tuple[int,int,tuple
             continue
         points,owner = points[below],owner[below]
         nearest = np.empty(len(points))
+        away = np.empty(len(points))
         for start in range(0,len(points),512):
             q = points[start:start+512,None,None,[0,2]]          # (m,1,1,2)
             a = corners[None]                                    # (1,w,3,2)
@@ -721,11 +861,66 @@ def false_water(model: LevelModel, depth: int = 10) -> tuple[tuple[int,int,tuple
             distance[inside] = 0
             closest = distance.min(axis=1,keepdims=True)
             nearest[start:start+512] = np.where(distance <= closest+1e-6,levels[None],-np.inf).max(axis=1)
-        dry = points[:,1] >= nearest-depth
+            away[start:start+512] = closest[:,0]
+        dry = (points[:,1] >= nearest-depth) | (away > SHORE)
         for face in np.unique(owner[dry]):
             point = points[dry][owner[dry]==face][0]
-            found.append((s.index,level,tuple(int(round(v)) for v in point),_xz_area(faces[face])))
+            if not _as_original(point,level,original,water=False):
+                found.append((s.index,level,tuple(int(round(v)) for v in point),_xz_area(faces[face])))
     return tuple(found)
+
+
+def original_water(template: bytes, depth: int = 10) -> tuple[tuple[np.ndarray,int,bool],...]:
+    """The original track's own wrong-level faces (false_water) as (triangle, level, is water).
+    Stock tracks have some (lake beds the check takes for dry floor): an import
+    may reproduce them, since that is how the original plays."""
+    model = LevelModel.from_bytes(template)
+    found = false_water(model,depth)
+    if not found:
+        return ()
+    result = []
+    for s in model.segments:
+        tris = s.vertices[s.indices].astype(np.float64)
+        water = np.zeros(len(tris),bool)
+        for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
+            water[b.faces_offset:e.faces_offset] = bool(b.flags & WATER)
+        for segment,level,point,_ in found:
+            if segment != s.index:
+                continue
+            p = np.asarray(point,np.float64)
+            for tri,wet in zip(tris,water):
+                if _on_triangle(p,tri,2.0,8.0):
+                    result.append((tri,level,bool(wet)))
+                    break
+    return tuple(result)
+
+
+def _on_triangle(point: np.ndarray, tri: np.ndarray, margin: float, rise: float) -> bool:
+    """point within `margin` of tri in XZ and within `rise` of its plane in Y."""
+    a,b,c = tri[:,[0,2]]
+    q = point[[0,2]]
+    lo,hi = np.minimum(np.minimum(a,b),c)-margin,np.maximum(np.maximum(a,b),c)+margin
+    if np.any(q < lo) or np.any(q > hi):
+        return False
+    m = np.array([b-a,c-a]).T
+    det = float(np.linalg.det(m))
+    if abs(det) < 1e-9:
+        return False
+    u,v = np.linalg.solve(m,q-a)
+    scale = margin/max(float(np.sqrt(abs(det))),1.0)
+    if u < -scale or v < -scale or u+v > 1+scale:
+        return False
+    y = tri[0,1]+u*(tri[1,1]-tri[0,1])+v*(tri[2,1]-tri[0,1])
+    return abs(point[1]-y) <= rise
+
+
+def _as_original(point, level: int, original: tuple[tuple[np.ndarray,int,bool],...], water: bool) -> bool:
+    """A sloped water face keeps its own surface whatever the segment level
+    (get_wave_properties takes the lowest water within reach), so it matches
+    the original at any level; floor floods at its segment's level."""
+    p = np.asarray(point,np.float64)
+    return any(wet == water and (water or abs(level-l) <= 16) and _on_triangle(p,tri,2.0,8.0)
+               for tri,l,wet in original)
 
 
 def false_water_note(found: Sequence[tuple[int,int,tuple[int,int,int],float]]) -> str:
@@ -777,12 +972,13 @@ def validate_compiled_track(original: bytes, raw: bytes, refs: tuple[TextureRefe
     transparent_seen = decal_seen = False
     for i,b in enumerate(s.batches):
         following = (*s.batches[1:],s.terminal_batch)[i]
-        if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset
-                or b.flags & ~CARRIED_BATCH_FLAGS or b.flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS
+        if (b.vertex_override or b.misc_data!=batch_misc_data(b.flags) or (b.texture_index!=255 and b.texture_index>=len(model.textures))
+                or not valid_start(b.texture_offset,b.flags,model.textures[b.texture_index].texture_id if b.texture_index!=255 else None,refs)
+                or b.flags & ~carried_flags(original) or b.flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS
                 or not 1 <= following.vertices_offset-b.vertices_offset <= ENCODED_BATCH_VERTICES
                 or not 1 <= following.faces_offset-b.faces_offset <= MAX_BATCH_FACES):
             raise ImportError('Imported batch exceeds the static microcode envelope')
-        transparent = not renders_opaque(refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
+        transparent = not renders_opaque(b.texture_index!=255 and refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
         if not transparent:
             if transparent_seen or (decal_seen and not b.flags & DECAL):
                 raise ImportError('Imported batches must preserve opaque/decal/transparent pass order')

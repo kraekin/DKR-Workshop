@@ -123,29 +123,59 @@ every face.
 | `100`+`200` | Hidden and no collision | Never used by the game: the faces are dropped |
 | `2000` | Water | Drawn in the second (transparent) pass, as `render_level_segment` does |
 | `800` | Decal | Drawn in the first pass even when translucent or water, after every other first-pass batch of its segment (as in all 55 stock tracks; a decal drawn earlier has no surface under it yet) |
-| `10000` | Animated texture | Flip-book frames; the header count (0x1E) is set so `track_tex_anim` runs |
+| `10000` | Animated texture | Flip-book frames; the header count (0x1E) is set so `track_tex_anim` runs. The start frame comes from the `frame_M` part of the name (two stock tracks start mid-animation) |
+| `80000000` | Animation sub-frame | Kept; `miscData` is stored as 0 (`track_tex_anim` keeps the sub-frame there; without the bit slow animations never advance) |
+| `40000` | Pulsing lights | Kept only on tracks whose original uses it (the colours come from the level header's pulse data) |
 | `4000` | No shadow | Kept |
 | `1 2 4 8 10`, `80000`–`200000`, `400000`, `1000000`, `2000000`, `8000000` | AA, depth compare, semi-transparent, fog, cutout, shading and wave bits, animation direction, vertex alpha | Kept as stored |
 
-Not carried: bits that come from the texture (palette `20`, clamp `40`/`80`,
-line swap `400`), env-map `8000`, pulsing lights `40000` (needs the level
-header's pulse data), the env-colour index (bits 28–30) and bit 31 (animation
-sub-frame kept in `miscData`). Imported segments have no wave data (segment
-`hasWaves` is 0), so the game turns wave generation off and draws water batches
-as flat water; wave bits only matter once wave generation exists (Phase 11).
+Not carried: bits that come from the texture (`material_set` ORs palette `20`,
+clamp `40`/`80` and line swap `400` in from it), env-map `8000` and the
+env-colour index (bits 28–30); no stock track batch uses those.
+
+**Vertex alpha.** Stock tracks fade surfaces out with a loader encoding: a
+vertex with R = G = 1 holds its alpha in B, and the loader turns it into grey
+`80` with that alpha and turns on vertex alpha (`8000000`) for its batch
+(`generate_track`). The exporter writes the loaded colour and alpha (a fourth
+colour value on `v` lines, only where alpha is below 1) and names the batch
+with `8000000`. An import stores literal RGBA in a vertex-alpha batch, which
+also gives clipped points between a faded and an opaque corner their blended
+colour.
+
+**Untextured faces.** Materials named `untextured` (as the exporter names
+batches with no texture) stay untextured: drawn in vertex colour only, and
+never hit by collision, since the game takes the surface type from the
+texture. The import dialog offers **No texture (vertex colours, no collision)**
+for any material.
+
+**Draw order.** Batches keep the order their materials appear in (the exporter
+writes one group per original segment, in batch order; a topological sort over
+those orders gives one order for every cell). See-through faces do not write
+depth, so this keeps them blending as in the original. A material that is
+named nowhere else draws after the others of its pass.
 
 **One water level per segment.** The game takes a segment's water level from
 the highest first vertex of its Water batches (`func_8002C71C`) and applies it
 to the whole segment (`get_level_segment_waves`). Water at two heights in one
 segment therefore misbehaves: dry floor below the level counts as underwater,
 and the other water floats at the wrong height or not at all. The segmented
-compiler checks every layout for this (`false_water`). When a layout mixes
-levels, Automatic tries the stock track's own segment grid (Crescent Island:
-2,551 units), then shifted grid origins at the same size, and keeps the layout
-with the least affected area. If none separates them, the preview says so. A
-one-unit strip (20,000 square units in total) is tolerated where stock grid and
-stock boxes differ by a unit. Two stock tracks (models 10 and 29) mix levels in
-their own layouts; their notes report it.
+compiler checks every layout for this (`false_water`): floor more than 10
+units below its segment's level counts as wrongly flooded unless water lies
+above it within 160 units (lake beds and shores). Floor the original itself
+treats that way, at about the same level, is accepted (stock models 10 and 29
+have some). When a layout mixes levels, Automatic tries the stock track's own
+segment grid (most common box width, within 3 units, on the most common box
+corner: Crescent Island 2,551 units), then shifted grid origins at the same
+size, then smaller cells, and keeps the layout with the least affected area. If
+none separates them, the preview says so. A one-unit strip (20,000 square units
+in total) is tolerated.
+
+Because the level is the highest *first* vertex of the Water batches, the
+compiler also picks each Water batch's first vertex: the original segment's
+level when its water is in the cell, else the first Water batch's own level,
+with every other Water batch starting at or below it. Without this, a sloped
+river split into two batches (model 10: -115 to -21, level -112) could start a
+batch at -30 and flood the floor beside it.
 
 **Waves.** 25 stock tracks (Whale Bay, Crescent Island, the Central Area
 and others) use the game's wave system. In single player, the game skips the
@@ -158,8 +188,9 @@ a Water batch with flag `1000000`, at the height of its last Water batch with
 `400000`. Automatic therefore tries the original's wave grid first (Whale Bay:
 1,290 units). On that grid, segments whose original tile had waves and that
 hold water get `hasWaves`, and the reference segment gets a box of exactly one
-cell so the game's tiles match the cells. Two stock tracks (models 23 and 43)
-cannot keep waves; the preview says so, and their water is drawn flat.
+cell so the game's tiles match the cells. Model 43 cannot keep waves (its wave
+tiles are 2,388 × 2,393 units, not square); the preview says so, and its water
+is drawn flat. Models 4 and 50 drop one or two wave tiles that hold no water.
 
 **Void segments.** Levels with `useVoid` (most of them, the hub included) fill
 whatever a slice 250 units ahead of the camera does not cross with collidable

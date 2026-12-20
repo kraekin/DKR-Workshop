@@ -49,7 +49,11 @@ def test_all_stock_exports_are_compact_without_mutation(rom: RomImage, tmp_path:
     output = export_obj(model, tmp_path/f'{index}.obj')
     # Stock assets can contain faces the stricter custom-topology reader refuses.
     rows = [line.split() for line in output.path.read_text().splitlines()]
-    vertices = np.asarray([[float(v) for v in row[1:]] for row in rows if row and row[0] == 'v'])
+    lines = [[float(v) for v in row[1:]] for row in rows if row and row[0] == 'v']
+    vertices = np.asarray([line[:6] for line in lines])
+    # Vertex alpha (the loader's R=G=1 encoding) is a fourth colour value, only where below 1.
+    alpha = np.asarray([line[6] if len(line) == 7 else 1.0 for line in lines])
+    np.testing.assert_allclose(alpha, before[0][:, 6], atol=1e-6)
     xyz = vertices[:, :3]
     np.testing.assert_allclose(xyz, before[0][:, :3].astype(np.float64)/100, rtol=0, atol=1e-10)
     np.testing.assert_array_equal(np.rint(xyz*100), before[0][:, :3])

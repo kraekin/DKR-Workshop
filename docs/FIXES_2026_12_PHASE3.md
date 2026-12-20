@@ -104,6 +104,41 @@ Fourth test ROM (compiler version 5):
   has water. Whale Bay goes back to the original's 1,290-unit grid (53
   segments, 1,835 triangles, 301 drawn batches instead of 498).
 
+Full import audit (compiler version 6). Every stock track was exported and
+re-imported with defaults and compared with the original: header and texture
+tables, per-texture/flag face area, each face's position, UVs, colour, alpha
+and winding, batch order per pass, triangle flags, wave tiles, void flags,
+water levels (which floor counts as underwater), animated-texture data, and
+collision heights and surfaces sampled every 32 units with an exact
+point-in-triangle test. Found and fixed:
+- **Vertex alpha (14 tracks, 836 vertices):** faded-out surfaces came back
+  opaque. The exporter now writes alpha, imports store it in vertex-alpha
+  batches.
+- **Translucent draw order (16 tracks):** batches were sorted by texture slot;
+  they now keep the original order, so see-through faces blend as before.
+- **Untextured geometry (models 8, 19, 44, 47):** got a texture and collision;
+  it now stays untextured and passable, as in the original.
+- **Animation sub-frame bit (models 33, 34, 52), pulsing lights (model 18),
+  start frames (models 43, 44):** were dropped; now carried.
+- **Dropped face pieces:** a clip folded by rounding dropped a whole piece
+  (the Central Area's lavender shell lost 49,936 square units); the fold is
+  now removed corner by corner.
+- **UVs and colours of clipped points:** now taken from the source triangle's
+  own mapping at the rounded point (model 51 had 23 faces off).
+- **Wrongly flooded floor:** water batches could start on a high vertex of
+  sloped water (model 10: 1.16M square units of floor treated as underwater),
+  the stock grid origin came from a trimmed edge box (model 23: 1.44M), and
+  large cells put a pool and dry ground far from it in one segment (models 29
+  and 52: 3.1M and 1.0M; the check took that ground for lake bed). All now
+  match the original.
+
+What remains, all checked: two very stretched faces on model 39 have UVs
+several texels off (16-unit faces spanning 2,000 texels; rounding a clip point
+by a fraction of a unit moves the UV); 3 tracks have opaque-batch order cycles
+in the original (opaque faces write depth, so order does not show); collision
+points that differ are within one unit of an edge (clip points round to whole
+units) or on near-vertical walls.
+
 ## Tiled UVs (M8)
 On wrapping textures, whole texture repeats are removed per triangle before the
 s10.5 range check. Ordinary tiling (U 0→100) now fits. Triangles that already

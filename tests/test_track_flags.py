@@ -33,7 +33,10 @@ def test_material_names_carry_flags() -> None:
     assert flagged_material_name('texture_72_frame_0', 0x4102) == 'texture_72_frame_0_flags_4102'
     assert flagged_material_name('texture_72_frame_0', 0) == 'texture_72_frame_0'
     # Texture-derived and level-header bits are not carried.
-    assert flagged_material_name('untextured', 0x80000040) == 'untextured'
+    assert flagged_material_name('untextured', 0x70008040) == 'untextured'
+    # Animation sub-frame (bit 31) and pulsing lights are carried; pulsing lights
+    # compile only on tracks whose original uses them (pulse_allowed).
+    assert flagged_material_name('untextured', 0x80040000) == 'untextured_flags_80040000'
     assert material_flags('texture_72_frame_0_flags_4102') == 0x4102
     assert material_flags('texture_72_frame_0_flags_4102.001') == 0x4102  # Blender copy suffix
     assert material_flags('texture_72_frame_0_flags_ffffffff') == CARRIED_BATCH_FLAGS
@@ -142,9 +145,11 @@ def test_segmented_import_keeps_flags_beside_seam_helpers(source: EditSession) -
 
 
 def _carried(model: LevelModel, rom: RomImage) -> set[tuple[int, int]]:
-    return {(model.textures[b.texture_index].texture_id, b.flags & CARRIED_BATCH_FLAGS)
-            for _, b, _ in _batches(model) if b.texture_index != 255
-            and b.flags & HELPER_BATCH_FLAGS != HELPER_BATCH_FLAGS}
+    """(texture, flags) as the game loads them: R=G=1 vertices turn on vertex alpha."""
+    from src.core.exporter import _loaded_flags
+    return {(model.textures[b.texture_index].texture_id, _loaded_flags(s, b, e) & CARRIED_BATCH_FLAGS)
+            for s in model.segments for b, e in zip(s.batches, (*s.batches[1:], s.terminal_batch))
+            if b.texture_index != 255 and b.flags & HELPER_BATCH_FLAGS != HELPER_BATCH_FLAGS}
 
 
 def test_stock_hub_round_trip_keeps_hidden_collision_and_water_flags(rom: RomImage, source: EditSession,
@@ -255,8 +260,8 @@ def test_two_water_levels_never_share_a_segment(rom: RomImage, source: EditSessi
                                    default_materials(mesh, stock))
     model = LevelModel.from_bytes(result.raw)
     from src.core.track_segments import WET_AREA_TOLERANCE, template_grid
-    # The stock 2,551-unit grid keeps the two levels apart; a one-unit strip remains.
-    assert template_grid(source.track_base(11)) == (2551, (-6474, -7653)) and result.cell_size == 2551
+    # The stock 2,551-unit grid (on the stock segment borders) keeps the two levels apart.
+    assert template_grid(source.track_base(11)) == (2551, (1178, 0)) and result.cell_size == 2551
     assert sum(w[3] for w in false_water(model)) <= WET_AREA_TOLERANCE
     assert drawn_batches(model)*DRAW_COMMANDS_PER_BATCH <= FRAME_COMMANDS[0]
     assert import_project_version(source.track_base(11), result.raw, source.material_references,
@@ -377,3 +382,110 @@ def test_tracks_without_waves_never_get_them(source: EditSession) -> None:
     model = LevelModel.from_bytes(result.raw)
     pointer = struct.unpack_from('>I', result.raw, 4)[0]
     assert all(result.raw[pointer+s.index*0x44+0x2B] == 0 for s in model.segments)
+
+
+# --- Full-audit fixes: alpha, untextured, flags, order, folded clips ----------------
+
+def _round_trip(rom: RomImage, source: EditSession, index: int, tmp_path: Path):
+    stock = source.track_model(index)
+    mesh = read_obj(export_obj(stock, tmp_path/f'm{index}.obj', textures=load_model_textures(rom, stock)).path, max_faces=6000)
+    result = compile_segmented_obj(mesh, source.track_base(index), source.material_references, default_materials(mesh, stock))
+    return stock, mesh, LevelModel.from_bytes(result.raw)
+
+
+def test_vertex_alpha_survives_export_and_import(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    """The loader's R=G=1 encoding fades surfaces out (alpha 0) in 14 stock tracks; an
+    import stores the loaded result (grey, alpha 0) in a vertex-alpha batch."""
+    from src.core.materials import VERTEX_ALPHA
+    from src.core.track_import import vertex_color
+    assert vertex_color((128/255, 128/255, 128/255, 0.0)) == (128, 128, 128, 0)
+    assert vertex_color((1/255, 1/255, 0.5, 1.0)) == (0, 1, 128, 255)  # R=G=1 would turn on the encoding.
+    stock, mesh, imported = _round_trip(rom, source, 0, tmp_path)
+    faded = lambda m: sum(int((s.render_colors[:, 3] < 255).sum()) for s in m.segments)
+    assert faded(stock) == 83 and faded(imported) >= 80  # Batches share identical vertices.
+    for s in imported.segments:
+        for b, e in zip(s.batches, (*s.batches[1:], s.terminal_batch)):
+            if (s.render_colors[b.vertices_offset:e.vertices_offset, 3] < 255).any():
+                assert b.flags & VERTEX_ALPHA
+    alphas = {int(a) for s in imported.segments for a in s.render_colors[:, 3]}
+    assert {0, 255} <= alphas  # Clip points between faded and opaque corners fall in between.
+
+
+def test_untextured_geometry_stays_untextured(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    """Model 19 has untextured geometry: vertex colour only, never hit by collision."""
+    stock, mesh, imported = _round_trip(rom, source, 19, tmp_path)
+    assert any(material_base_name(name) == 'untextured' for name in mesh.materials)
+    area = lambda m: sum(float(np.linalg.norm(np.cross(*(s.vertices[s.indices[f]][1:]-s.vertices[s.indices[f]][0]))))/2
+                         for s, b, faces in _batches(m) if b.texture_index == 255 for f in faces)
+    assert area(stock) > 1_500_000 and abs(area(imported)-area(stock)) < area(stock)*0.002
+
+
+def test_animation_subframe_and_pulsing_lights_are_kept(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    from src.core.track_import import pulse_allowed
+    for index, flag in ((33, 0x80000000), (18, 0x40000)):
+        stock, mesh, imported = _round_trip(rom, source, index, tmp_path)
+        assert any(b.flags & flag for _, b, _ in _batches(stock)) and any(b.flags & flag for _, b, _ in _batches(imported))
+    assert pulse_allowed(source.track_base(18)) and not pulse_allowed(source.track_base(5))
+    slot = _opaque_slot(source)
+    mesh = parse_obj(strip(slot, (0x40000,)))
+    plain = compile_obj(mesh, source.track_base(5), source.material_references,
+                        default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0))
+    assert all(not b.flags & 0x40000 for b in LevelModel.from_bytes(plain.raw).segments[0].batches)
+
+
+def test_batches_keep_the_order_their_materials_appear_in(source: EditSession) -> None:
+    model = source.track_model(5)
+    slots = [i for i, t in enumerate(model.textures) if source.material_references[t.texture_id].translucent][:2]
+    if len(slots) < 2:
+        pytest.skip('Needs two translucent slots')
+    high, low = max(slots), min(slots)
+    lines = ['v -5500 150 -11000', 'v -5500 150 -10400', 'v -4900 150 -11000', 'v -4900 150 -10400',
+             'v -4300 150 -11000', 'v -4300 150 -10400', 'vt 0 0', 'vt 0 1', 'vt 1 1', 'vt 1 0',
+             f'usemtl slot_{high}', 'f 1/1 2/2 4/3 3/4', f'usemtl slot_{low}', 'f 3/1 4/2 6/3 5/4']
+    mesh = parse_obj('\n'.join(lines)+'\n')
+    result = compile_obj(mesh, source.track_base(5), source.material_references, default_materials(mesh, model),
+                         ImportOptions(scale=1.0))
+    assert [b.texture_index for b in LevelModel.from_bytes(result.raw).segments[0].batches] == [high, low]
+
+
+def test_a_clip_folded_by_rounding_keeps_the_rest_of_its_piece(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    """A Central Area collision-shell face crossing a cell edge one unit before its
+    corner folded after rounding; the whole 49,936-unit piece used to be dropped."""
+    stock, mesh, imported = _round_trip(rom, source, 0, tmp_path)
+    def area(m):
+        return sum(float(np.linalg.norm(np.cross(*(s.vertices[s.indices[f]][1:]-s.vertices[s.indices[f]][0]).astype(float))))/2
+                   for s, b, faces in _batches(m) if b.texture_index != 255 and m.textures[b.texture_index].texture_id == 72
+                   and b.flags != HELPER_BATCH_FLAGS for f in faces)
+    assert abs(area(imported)-area(stock)) < 1000  # Whole-unit rounding only (was 49,936 short).
+
+
+def test_water_batches_start_at_the_original_water_level(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    """The game's water level is the highest first vertex of a segment's Water batches.
+    Model 10's sloped river (-115 to -21) uses -112; a split batch starting at -30
+    used to flood the floor beside it."""
+    from src.core.track_import import false_water, original_water, set_water_levels
+    stock, mesh, imported = _round_trip(rom, source, 10, tmp_path)
+    # Was 1.16M square units of dry floor treated as underwater; one-unit border strips remain.
+    assert sum(w[3] for w in false_water(imported, original=original_water(source.track_base(10)))) < 1000
+    vertices = [(0, -30, 0), (5, -112, 0), (0, -112, 5), (9, -60, 9), (9, -25, 0), (0, -110, 9)]
+    triangles = [(0, 0, 1, 2, 0, 0, 0, 0, 0, 0), (0, 0, 1, 2, 0, 0, 0, 0, 0, 0)]
+    batches = [(0, 0, 0, 0, 255, 0, 0x2000), (0, 0, 3, 1, 255, 0, 0x2000)]
+    set_water_levels(vertices, triangles, batches, (-112,))
+    assert [vertices[0][1], vertices[3][1]] == [-112, -110]
+    assert triangles[0][1:4] == (1, 0, 2) and triangles[1][1:4] == (2, 1, 0)
+
+
+def test_the_stock_grid_sits_on_the_stock_segment_borders(source: EditSession) -> None:
+    """Model 23's lowest box corner (Z -7,063) is a trimmed edge box, not a grid line."""
+    from src.core.track_segments import template_grid
+    assert template_grid(source.track_base(23)) == (1920, (0, 0))
+    assert template_grid(source.track_base(10)) == (1250, (0, 0))  # Widths 1,250-1,253.
+
+
+def test_animated_batches_keep_their_start_frame_and_subframe(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    for index, offset in ((43, 140), (44, 8)):
+        stock, mesh, imported = _round_trip(rom, source, index, tmp_path)
+        assert {b.texture_offset for _, b, _ in _batches(imported) if b.flags & 0x10000} == {offset}
+    stock, mesh, imported = _round_trip(rom, source, 52, tmp_path)
+    animated = [b for _, b, _ in _batches(imported) if b.flags & 0x80000000]
+    assert animated and all(b.misc_data == 0 for b in animated)  # track_tex_anim ORs it into the frame.

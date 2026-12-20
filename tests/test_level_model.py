@@ -141,8 +141,9 @@ def read_obj(path: Path) -> tuple[np.ndarray, np.ndarray, dict[str, list[list[in
         if not parts or parts[0].startswith("#"):
             continue
         if parts[0] == "v":
-            assert len(parts) == 7
-            vertices.append([float(value) for value in parts[1:]])
+            # XYZ RGB, plus alpha where the loader fades the vertex (R=G=1 encoding).
+            assert len(parts) in (7, 8)
+            vertices.append([float(value) for value in parts[1:7]])
         elif parts[0] == "g":
             current = parts[1]
             groups[current] = []

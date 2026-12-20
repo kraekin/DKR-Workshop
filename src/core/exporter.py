@@ -19,7 +19,15 @@ from src.core.textures import Texture, model_uvs, load_model_textures
 from src.core.object_models import ObjectModel
 from src.core.rom import RomImage
 from src.core.track_segments import collision_helper_faces
-from src.core.materials import BACKFACE_DRAW, CARRIED_BATCH_FLAGS, flagged_material_name
+from src.core.materials import BACKFACE_DRAW, CARRIED_BATCH_FLAGS, VERTEX_ALPHA, flagged_material_name
+
+
+def _loaded_flags(segment, batch, end) -> int:
+    """Batch flags as the game loads them: an R=G=1 vertex (alpha in B) turns on
+    vertex alpha for its whole batch (tracks.c generate_track)."""
+    colors = segment.colors[batch.vertices_offset:end.vertices_offset]
+    encoded = bool(((colors[:, 0] == 1) & (colors[:, 1] == 1)).any())
+    return batch.flags | (VERTEX_ALPHA if encoded else 0)
 
 
 @dataclass(frozen=True)
@@ -95,7 +103,8 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                     key = (texture_id, textures[texture_id].frame_index(batch.texture_offset))
                     keys.add(key)
                 sides = {bool(f & BACKFACE_DRAW) for f in segment.triangle_flags[batch.faces_offset:end.faces_offset]} or {False}
-                variants.setdefault(key, set()).update((batch.flags & CARRIED_BATCH_FLAGS, two) for two in sides)
+                variants.setdefault(key, set()).update((_loaded_flags(segment, batch, end) & CARRIED_BATCH_FLAGS, two)
+                                                       for two in sides)
     # Sidecar names contain no spaces, so OBJ/MTL readers need no quote extension.
     prefix = re.sub(r"[^A-Za-z0-9_-]", "_", path.stem)[:80] or "track"
     mtl_stem = path.stem if re.fullmatch(r"[A-Za-z0-9_.-]+", path.stem) else prefix + "_" + hashlib.sha256(path.stem.encode()).hexdigest()[:8]
@@ -176,8 +185,11 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                     x, y, z, r, g, b = (float(value) for value in vertex[:6])
                     x, y, z = (value * OBJ_UNITS_PER_GAME_UNIT for value in (x, y, z))
                     alpha = f' {float(vertex[6]):.9g}' if object_artwork else ''
+                    # Track vertex alpha (the loader's R=G=1 encoding, tracks.c generate_track)
+                    # is written only where it is below 1, as a fourth colour value.
+                    track_alpha = f' {float(vertex[6]):.6f}' if float(vertex[6]) < 1 else ''
                     stream.write(f"v {x:.9g} {y:.9g} {z:.9g} {r:.9g} {g:.9g} {b:.9g}{alpha}\n" if object_artwork
-                                 else f"v {x:.9g} {y:.9g} {z:.9g} {r:.6f} {g:.6f} {b:.6f}\n")
+                                 else f"v {x:.9g} {y:.9g} {z:.9g} {r:.6f} {g:.6f} {b:.6f}{track_alpha}\n")
                 if uv is not None:
                     for u, v in uv.reshape(-1, 2):
                         stream.write(f"vt {u:.9g} {v:.9g}\n")
@@ -197,8 +209,9 @@ def _export_mesh(model: LevelModel, destination: Path | str,
                                 texture_id = model.textures[batch.texture_index].texture_id
                                 frame_index = textures[texture_id].frame_index(batch.texture_offset)
                                 material = f"texture_{texture_id}_frame_{frame_index}"
-                            names = (flagged_material_name(material, batch.flags),
-                                     flagged_material_name(material, batch.flags, True))
+                            loaded = _loaded_flags(segment, batch, following)
+                            names = (flagged_material_name(material, loaded),
+                                     flagged_material_name(material, loaded, True))
                             surface = model.textures[batch.texture_index].surface_type if batch.texture_index != 255 else None
                             stream.write(f"# DKR segment {segment.index} batch {batch_index} texture_slot {batch.texture_index} surface {surface} flags 0x{batch.flags:08X}\n")
                             current = None

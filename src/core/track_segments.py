@@ -18,14 +18,14 @@ import numpy as np
 from src.core.geometry import TRACK_HEAP, runtime_track_bytes, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
 from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, TEX_ANIM, SURFACES, TextureReference,
-    TWO_SIDED, WATER, collidable_batch, material_flags, material_two_sided, renders_opaque)
+    TWO_SIDED, UNTEXTURED, VERTEX_ALPHA, WATER, batch_misc_data, collidable_batch, material_flags, material_two_sided, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
 from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, CompiledTrack, ImportError, ImportOptions,
     ObjCorner, ObjFace, ObjMesh, _bounds, batch_collidable, collapsed_faces, collision_facets, collision_topology,
     VOID_SEGMENT, compile_obj, false_water, false_water_note, validate_compiled_track, validate_import_runtime,
-    void_boxes, void_flag, HAS_WAVES, WAVE_LEVEL, WAVE_REFERENCE, WaveGrid, wave_grid, wave_tiles)
+    void_boxes, void_flag, batch_order, carried_flags, original_water, texture_name, valid_start, HAS_WAVES, WAVE_LEVEL, WAVE_REFERENCE, WaveGrid, wave_grid, wave_tiles)
 
 MAX_INPUT_FACES = 6000
 # Stored triangles including clipping and seam helpers. The game's limit is the
@@ -146,6 +146,9 @@ class _Face:
     slot: int
     flags: int = 0  # Carried batch flags (materials.CARRIED_BATCH_FLAGS).
     two_sided: bool = False  # Triangle flag BACKFACE_DRAW, from a _twosided material name.
+    group: int = 0  # OBJ group (one per original segment): sets the batch draw order.
+    alpha: bool = False  # A corner below full alpha: drawn in a VERTEX_ALPHA batch.
+    start: tuple[int,int] | None = None  # (texture ID, frame) its texture_N_frame_M name gives (start_offset).
 
 
 @dataclass(frozen=True)
@@ -160,7 +163,8 @@ class _Segment:
     waves: int = 0  # Segment 0x2B hasWaves (HAS_WAVES where the stock tile has waves).
 
 
-def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,int]) -> tuple[list[_Face],tuple[str,...]]:
+def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,int],
+                  template: bytes) -> tuple[list[_Face],tuple[str,...]]:
     if not 1 <= len(mesh.faces) <= MAX_INPUT_FACES:
         raise ImportError(f'Segmented import needs 1..{MAX_INPUT_FACES:,} input triangles')
     if (not math.isfinite(options.scale) or options.scale<=0 or len(options.offset)!=3
@@ -171,8 +175,9 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
         raise ImportError('Transformed OBJ coordinates exceed signed16 storage')
     faces: list[_Face] = []
     collapsed = unseen = 0
+    carried = carried_flags(template)
     for face in mesh.faces:
-        flags = material_flags(face.material)
+        flags = material_flags(face.material) & carried
         if flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS:
             unseen += 1  # Hidden and no collision: the game never uses it.
             continue
@@ -189,7 +194,8 @@ def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,
         slot = materials.get(face.material)
         if type(slot) is not int:
             raise ImportError(f'Choose a texture slot for {face.material!r}')
-        faces.append(_Face(data,slot,flags,material_two_sided(face.material)))
+        faces.append(_Face(data,slot,flags,material_two_sided(face.material),face.group,
+                           any(c.color[3] < 1 for c in data),texture_name(face.material) if flags & TEX_ANIM else None))
     if not faces:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
     points = np.asarray([[c.position for c in f.corners] for f in faces],np.int32)
@@ -209,6 +215,9 @@ def _appearance(template: bytes, appearance: bytes, refs: Sequence[TextureRefere
     textures = list(current.textures)
     result: dict[str,int] = {}
     for name,slot in materials.items():
+        if slot == UNTEXTURED:
+            result[name] = slot  # Vertex colour only; no surface, no collision queries.
+            continue
         if type(slot) is not int or not 0<=slot<len(current.textures):
             raise ImportError(f'Invalid existing texture slot for {name!r}')
         surface = surfaces.get(name,current.textures[slot].surface_type)
@@ -242,21 +251,39 @@ ORIGIN_SHIFTS = 8  # Grid origins tried at one cell size when a layout mixes wat
 WET_AREA_TOLERANCE = 20_000
 
 
+GRID_SLACK = 3  # Units stock segment widths vary by on one grid.
+
+
 def template_grid(template: bytes) -> tuple[int,tuple[int,int]] | None:
     """(size, origin) of the stock segment grid, when the stock segments sit on
     a regular square grid (most stock tracks: Crescent Island 2,551, Central
     Area 2,020). Stock boxes are trimmed to their geometry, so the grid comes
-    from the most common box width and the lowest box corner."""
+    from the most common box width, and the origin from the most common box
+    corner (modulo that width) among boxes of that width: a trimmed edge box
+    (model 23: the lowest Z corner is -7,063 on a grid through -5,760) must not
+    move the grid off the stock segment borders."""
     model = LevelModel.from_bytes(template)
     if len(model.segments) < 2:
         return None
     widths = np.array([[s.bounds.maximum[0]-s.bounds.minimum[0],s.bounds.maximum[2]-s.bounds.minimum[2]]
                        for s in model.segments],np.int64)
-    values,counts = np.unique(widths.ravel(),return_counts=True)
-    size = int(values[np.argmax(counts)])
-    if not CELL_SIZES[-1] <= size <= CELL_SIZES[0] or counts.max() < len(model.segments)//2:
+    # Widths within GRID_SLACK units count together (model 10: 1,250-1,253).
+    flat = widths.ravel()
+    values = np.unique(flat)
+    near = np.array([int((np.abs(flat-v) <= GRID_SLACK).sum()) for v in values])
+    best = values[np.argmax(near)]
+    cluster,hits = np.unique(flat[np.abs(flat-best) <= GRID_SLACK],return_counts=True)
+    size = int(cluster[np.argmax(hits)])  # The most common width of that group.
+    if not CELL_SIZES[-1] <= size <= CELL_SIZES[0] or near.max() < len(model.segments)//2:
         return None
-    return size,(int(min(s.bounds.minimum[0] for s in model.segments)),int(min(s.bounds.minimum[2] for s in model.segments)))
+    origin = []
+    for axis,column in ((0,0),(2,1)):
+        corners = [int(s.bounds.minimum[axis]) % size for s,w in zip(model.segments,widths) if abs(w[column]-size) <= GRID_SLACK]
+        if not corners:
+            corners = [int(min(s.bounds.minimum[axis] for s in model.segments)) % size]
+        residues,hits = np.unique(corners,return_counts=True)
+        origin.append(int(residues[np.argmax(hits)]))
+    return size,(origin[0],origin[1])
 
 
 WAVE_GRID_SLACK = 4  # Units a cell may differ from a stock wave tile.
@@ -302,6 +329,44 @@ def _wave_flags(stock: WaveGrid | None, size: int, origin: tuple[int,int], boxes
     return ref,waves
 
 
+def _stock_water(template: bytes) -> tuple[tuple[int,int,int,int,int],...]:
+    """(min X, min Z, max X, max Z, water level) of the original's segments with water."""
+    result = []
+    for s in LevelModel.from_bytes(template).segments:
+        heights = [int(s.vertices[b.vertices_offset][1]) for b in s.batches if b.flags & WATER]
+        if heights:
+            lo,hi = s.bounds.minimum,s.bounds.maximum
+            result.append((int(lo[0]),int(lo[2]),int(hi[0]),int(hi[2]),max(heights)))
+    return tuple(result)
+
+
+def _preferred_levels(faces: Sequence[_Face], stock: Sequence[tuple[int,int,int,int,int]]) -> tuple[int,...]:
+    """Original water levels for a cell, most water area first: the levels of the
+    original segments holding this cell's Water faces (set_water_levels)."""
+    area: dict[int,float] = {}
+    for f in faces:
+        if not f.flags & WATER:
+            continue
+        p = np.asarray([c.position for c in f.corners],np.float64)
+        x,z = p[:,0].mean(),p[:,2].mean()
+        size = abs((p[1,0]-p[0,0])*(p[2,2]-p[0,2])-(p[2,0]-p[0,0])*(p[1,2]-p[0,2]))/2
+        for x0,z0,x1,z1,level in stock:
+            if x0 <= x <= x1 and z0 <= z <= z1:
+                area[level] = area.get(level,0.)+size
+    return tuple(sorted(area,key=lambda l:(-area[l],l)))
+
+
+def _start_ok(batch, model: LevelModel, refs: Sequence[TextureReference]) -> bool:
+    """texOffset 0, or an animated batch's start frame (start_offset)."""
+    texture = model.textures[batch.texture_index].texture_id if batch.texture_index != 255 else None
+    return valid_start(batch.texture_offset,batch.flags,texture,refs)
+
+
+def _face_flags(face: _Face) -> int:
+    """Batch flags; a face with a faded corner keeps VERTEX_ALPHA in every clipped piece."""
+    return face.flags | (VERTEX_ALPHA if face.alpha else 0)
+
+
 def _origin(faces: Sequence[_Face], size: int, shift: int = 0,
             grid: tuple[int,int] | None = None) -> tuple[int,int]:
     """Grid origin; shift 1..7 moves it back by shift/8 of a cell in X and
@@ -316,8 +381,22 @@ def _origin(faces: Sequence[_Face], size: int, shift: int = 0,
             int(points[:,:,2].min())-2-(size*((3*shift)%ORIGIN_SHIFTS))//ORIGIN_SHIFTS)
 
 
+def _attributes(point: tuple[int,int,int], source: Sequence[_Corner]) -> tuple[tuple[float,...],tuple[float,...]]:
+    """Colour and UV of the source triangle's own mapping at a (rounded) point,
+    so rounding a clip point to whole units never shifts the texture."""
+    p = np.array([c.position for c in source],np.float64)
+    drop = int(np.argmax(np.abs(np.cross(p[1]-p[0],p[2]-p[0]))))
+    keep = [i for i in range(3) if i != drop]
+    m = np.column_stack((p[1,keep]-p[0,keep],p[2,keep]-p[0,keep]))
+    v,w = np.linalg.solve(m,np.asarray(point,np.float64)[keep]-p[0,keep])
+    weights = (1-v-w,v,w)
+    color = tuple(min(1.0,max(0.0,sum(k*c.color[i] for k,c in zip(weights,source)))) for i in range(len(source[0].color)))
+    uv = tuple(sum(k*c.uv[i] for k,c in zip(weights,source)) for i in range(2))
+    return color,uv
+
+
 def _clip(poly: list[_Corner], axis: int, cut: int, keep_greater: bool,
-          cache: dict[tuple,tuple[int,int,int]]) -> list[_Corner]:
+          cache: dict[tuple,tuple[int,int,int]], source: Sequence[_Corner] | None = None) -> list[_Corner]:
     out: list[_Corner] = []
     for a,b in zip(poly,(*poly[1:],poly[0])):
         da,db = a.position[axis]-cut,b.position[axis]-cut
@@ -332,8 +411,11 @@ def _clip(poly: list[_Corner], axis: int, cut: int, keep_greater: bool,
                 xyz = np.rint(np.asarray(a.position)+(np.asarray(b.position)-a.position)*t).astype(int)
                 xyz[axis] = cut
                 point = tuple(map(int,xyz));cache[key] = point
-            color = tuple((1-t)*x+t*y for x,y in zip(a.color,b.color))
-            uv = tuple((1-t)*x+t*y for x,y in zip(a.uv,b.uv))
+            if source is not None:
+                color,uv = _attributes(point,source)
+            else:
+                color = tuple((1-t)*x+t*y for x,y in zip(a.color,b.color))
+                uv = tuple((1-t)*x+t*y for x,y in zip(a.uv,b.uv))
             out.append(_Corner(point,color,uv))
     clean = [c for i,c in enumerate(out) if not i or c.position!=out[i-1].position]
     if len(clean)>1 and clean[-1].position==clean[0].position:
@@ -341,9 +423,15 @@ def _clip(poly: list[_Corner], axis: int, cut: int, keep_greater: bool,
     return clean
 
 
-def _triangulate(poly: list[_Corner], normal: np.ndarray) -> list[tuple[_Corner,_Corner,_Corner]]:
-    """Convex ear removal retains collinear boundary points at cell junctions."""
+def _triangulate(poly: list[_Corner], normal: np.ndarray) -> tuple[list[tuple[_Corner,_Corner,_Corner]],int]:
+    """Convex ear removal retains collinear boundary points at cell junctions.
+
+    Also returns the longest extent of the folds dropped (0 when none). Rounding
+    clip points to whole units can fold a piece where two of its corners lie a
+    unit apart; only the fold (the corner whose triangle has the least area) is
+    dropped, never the rest of the piece."""
     result = []
+    dropped = 0
     while len(poly)>3:
         for i in range(len(poly)):
             a,b,c = poly[i-1],poly[i],poly[(i+1)%len(poly)]
@@ -357,14 +445,19 @@ def _triangulate(poly: list[_Corner], normal: np.ndarray) -> list[tuple[_Corner,
             result.append((a,b,c));poly=remaining
             break
         else:
-            # Folded after rounding: the rest is thinner than one game unit.
-            # The caller reports it as a dropped sliver.
-            return result
+            # Folded after rounding: drop the corner with the thinnest triangle.
+            p = np.array([v.position for v in poly],np.float64)
+            areas = [abs(float(np.cross(p[i]-p[i-1],p[(i+1)%len(p)]-p[i-1])@normal)) for i in range(len(p))]
+            i = int(np.argmin(areas))
+            dropped = max(dropped,int(np.ptp(p[[i-1,i,(i+1)%len(p)]],axis=0).max()))
+            poly = poly[:i]+poly[i+1:]
     if len(poly)==3:
         p = np.array([c.position for c in poly],np.float64)
         if float(np.cross(p[1]-p[0],p[2]-p[0])@normal)>1e-6:
             result.append(tuple(poly))
-    return result
+        else:
+            dropped = max(dropped,int(np.ptp(p,axis=0).max()))
+    return result,dropped
 
 
 def _partition(faces: Sequence[_Face], size: int, dense: bool = False, shift: int = 0,
@@ -397,17 +490,17 @@ def _partition(faces: Sequence[_Face], size: int, dense: bool = False, shift: in
             for z in range(int(lower[1]),int(upper[1])+1):
                 poly = list(face.corners)
                 for axis,start in ((0,origin[0]+x*size),(2,origin[1]+z*size)):
-                    if poly:poly = _clip(poly,axis,start,True,cache)
-                    if poly:poly = _clip(poly,axis,start+size,False,cache)
+                    if poly:poly = _clip(poly,axis,start,True,cache,face.corners)
+                    if poly:poly = _clip(poly,axis,start+size,False,cache,face.corners)
                 if len(poly)<3:
                     continue
-                tris = _triangulate(poly,normal)
+                tris,dropped = _triangulate(poly,normal)
                 if len(tris) < len(poly)-2:
-                    slivers.append(int(np.ptp(np.array([c.position for c in poly]),axis=0).max()))
+                    slivers.append(dropped)
                 if not tris:
                     continue
                 data = cells.setdefault((x,z),[])
-                data.extend(_Face(t,face.slot,face.flags,face.two_sided) for t in tris)
+                data.extend(_Face(t,face.slot,face.flags,face.two_sided,face.group,face.alpha,face.start) for t in tris)
                 total += len(tris)
                 if len(data)>(MAX_DENSE_CELL_FACES if dense else MAX_CELL_FACES):
                     raise ImportError(f'Cell ({x},{z}) needs {len(data)} faces; dense cells hold at most {MAX_DENSE_CELL_FACES:,}. '
@@ -502,9 +595,9 @@ def _check_dense_queries(capacity: tuple[int,int]) -> None:
                           f'after the game’s 8×8 segment grid filter; the game keeps 500. Try smaller cells or reduce dense detail.')
 
 
-def _importable_flags(flags: int) -> bool:
+def _importable_flags(flags: int, original: bytes) -> bool:
     """Carried flags only; Hidden + No collision together only on seam helpers."""
-    return flags==HELPER_BATCH_FLAGS or not (flags & ~CARRIED_BATCH_FLAGS
+    return flags==HELPER_BATCH_FLAGS or not (flags & ~carried_flags(original)
                                              or flags & HELPER_BATCH_FLAGS == HELPER_BATCH_FLAGS)
 
 
@@ -655,7 +748,11 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                           appearance: bytes | None = None, surfaces: Mapping[str,int] | None = None,
                           cell_size: int = 0) -> SegmentedTrack:
     appearance,mapping = _appearance(template,appearance or template,refs,materials,surfaces or {})
-    faces,notes = _source_faces(mesh,options,mapping)
+    faces,notes = _source_faces(mesh,options,mapping,template)
+    groups: dict[int,list[tuple[int,int]]] = {}
+    for f in faces:
+        groups.setdefault(f.group,[]).append((f.slot,_face_flags(f)))
+    order = batch_order(list(groups.values()))
     errors: list[str] = []
     if cell_size and cell_size not in CELL_SIZES:
         raise ImportError('Choose an available cell size or Automatic')
@@ -670,9 +767,12 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
     # mixes water levels, so every other mesh compiles exactly as before. If
     # no shift separates them, the layout with the fewest wet floors is kept.
     fallback = None
+    expanded = False
     wet: tuple = ()
     stock_grid = template_grid(template) if not cell_size else None
     stock_waves = wave_grid(template)
+    stock_wet = original_water(template)
+    stock_water = _stock_water(template)
     attempts: list[tuple[bool,int,int,tuple[int,int]|None]] = [(dense,size,0,None) for dense in (False,True) for size in sizes]
     if stock_waves is not None and not cell_size and CELL_SIZES[-1] <= stock_waves.size_x <= CELL_SIZES[0]:
         # The stock wave grid first: only there can segments keep their waves.
@@ -705,13 +805,15 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                 vertices = tuple(c.position for f in data for c in f.corners)
                 colors = tuple(c.color for f in data for c in f.corners)
                 uvs = tuple(c.uv for f in data for c in f.corners)
-                key = lambda f: f'{f.slot}:{f.flags}'+(TWO_SIDED if f.two_sided else '')
+                key = lambda f: f'{f.slot}:{_face_flags(f)}:{f.start}'+(TWO_SIDED if f.two_sided else '')
                 parts = tuple(ObjFace(tuple(ObjCorner(i*3+j,i*3+j) for j in range(3)),key(f)) for i,f in enumerate(data))
                 local = ObjMesh(vertices,colors,uvs,parts)
                 # Partitioned vertices are already transformed and rounded game coordinates.
                 compiled = compile_obj(local,appearance,refs,{key(f):f.slot for f in data},
                                        ImportOptions(scale=1.0,double_sided=options.double_sided),
-                                       flags={key(f):f.flags for f in data},_staging=True)
+                                       flags={key(f):_face_flags(f) for f in data},order=order,
+                                       water_levels=_preferred_levels(data,stock_water),
+                                       starts={key(f):f.start for f in data},_staging=True)
                 segments.append(_segment(compiled.raw,boxes[x,z]))
             segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
             voids = void_boxes(template)
@@ -728,16 +830,21 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
         except CapacityError as error:
             errors.append(f'{label}: {error}')
             continue
-        wet = false_water(model)
+        wet = false_water(model,original=stock_wet)
         area = sum(w[3] for w in wet)
         if area > WET_AREA_TOLERANCE:
             if fallback is None or area < sum(w[3] for w in fallback[-1]):
                 fallback = (dense,size,slivers,segments,shared,boundary,seams,raw,model,wet)
-            if shift == 0 and grid is None:
+            if shift == 0 and grid is None and not expanded:
                 # The stock grid keeps the stock water levels apart; then this
-                # size's shifted origins. Smaller cells only add batches.
+                # size's shifted origins; then the smaller sizes, whose cells
+                # hold less ground per water level (models 29 and 52 put a pool
+                # and dry ground 1,000+ units away into one 4,096-unit cell).
+                expanded = True
+                remaining = [a for a in attempts if a[2] == 0 and a[3] is None and a[1] < size]
                 attempts = ([(d,stock_grid[0],0,stock_grid[1]) for d in (False,True)] if stock_grid else [])
                 attempts += [(dense,size,k,None) for k in range(1,ORIGIN_SHIFTS)]
+                attempts += remaining
             continue
         break
     else:
@@ -952,15 +1059,16 @@ def validate_segmented_track(original: bytes, raw: bytes, refs: tuple[TextureRef
         batches=tuple(BATCH_STRUCT.iter_unpack(raw[bp:bp+12*len(s.batches)]))
         opaque=0;transparent_seen=False;helper_seen=False;decal_seen=False
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
-            if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset
-                    or not _importable_flags(b.flags)
+            if ((b.texture_index!=255 and b.texture_index>=len(model.textures)) or b.vertex_override
+                    or b.misc_data!=batch_misc_data(b.flags) or not _start_ok(b,model,refs)
+                    or not _importable_flags(b.flags,original)
                     or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES or not 1<=e.faces_offset-b.faces_offset<=MAX_BATCH_FACES):
                 raise ImportError('Invalid static segmented batch')
             if b.flags==HELPER_BATCH_FLAGS:
                 helper_seen=True
                 continue
             if helper_seen:raise ImportError('Collision helper batches must follow rendered batches')
-            transparent=not renders_opaque(refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
+            transparent=not renders_opaque(b.texture_index!=255 and refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
             if not transparent and (transparent_seen or (decal_seen and not b.flags&DECAL)):
                 raise ImportError('Invalid segmented render pass order')
             decal_seen |= not transparent and bool(b.flags&DECAL)
@@ -1024,8 +1132,9 @@ def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[Texture
         raise ImportError('Imported segment void flags are invalid')
     for s in model.segments:
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
-            if (b.texture_index==255 or b.texture_index>=len(model.textures) or b.vertex_override or b.texture_offset
-                    or not _importable_flags(b.flags) or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES
+            if ((b.texture_index!=255 and b.texture_index>=len(model.textures)) or b.vertex_override or not _start_ok(b,model,refs)
+                    or b.misc_data not in (batch_misc_data(b.flags),0xFF)
+                    or not _importable_flags(b.flags,original) or not 1<=e.vertices_offset-b.vertices_offset<=ENCODED_BATCH_VERTICES
                     or not 1<=e.faces_offset-b.faces_offset<=MAX_BATCH_FACES):
                 raise ImportError('Imported batch exceeds the static microcode envelope')
         if any(int(f) not in (0,0x40) for f in s.triangle_flags):

@@ -28,7 +28,8 @@ from src.core.track_controllers import options as controller_options
 from src.core.track_import import (CompiledTrack, ImportOptions, ObjMesh,
     compile_obj, default_materials, matched_materials, read_obj)
 from src.core.track_segments import CELL_SIZES, MAX_INPUT_FACES, SegmentedTrack, compile_segmented_obj
-from src.core.materials import SURFACES, TextureReference, describe_flags, material_flags, material_two_sided
+from src.core.materials import (SURFACES, UNTEXTURED, TextureReference, describe_flags, material_flags,
+    material_two_sided)
 from src.renderer.viewport import Viewport
 
 LOGGER = logging.getLogger(__name__)
@@ -331,7 +332,7 @@ class TrackImportDialog(QDialog):
                 continue
             if data <= -2:
                 result.add(-2-data)
-            elif data >= 0 and name not in self._fallback:
+            elif 0 <= data != UNTEXTURED and name not in self._fallback:
                 result.add(self.current.textures[data].texture_id)
         return result
 
@@ -398,7 +399,8 @@ class TrackImportDialog(QDialog):
                 for i, slot in enumerate(self.current.textures):
                     ref = self.session.material_references[slot.texture_id]
                     combo.addItem(f'{i}: {ref.label}', i)
-                combo.setCurrentIndex(defaults[name])
+                combo.addItem('No texture (vertex colours, no collision)', UNTEXTURED)
+                combo.setCurrentIndex(max(0, combo.findData(defaults[name])))
                 combo.addItem('New PNG / color',-1)
                 material=sidecars.get(name,ObjMaterial(name))
                 p=np.full((1,1,4),255,np.uint8)

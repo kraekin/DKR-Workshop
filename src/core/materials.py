@@ -27,13 +27,26 @@ EDITABLE_BATCH_FLAGS = sum(mask for mask, _ in BATCH_FLAGS)
 # Batch flags (textures_sprites.h RENDER_*) a track import carries from OBJ
 # material names ending in _flags_<hex>, as the track exporter writes them.
 # Left out: texture-derived bits (palette 0x20, clamp 0x40/0x80, line swap
-# 0x400), envmap 0x8000, pulsing lights 0x40000 (needs the level header's pulse
-# data), the env-colour index (bits 28-30, level header colours) and bit 31
-# (animation sub-frame kept in miscData, which imports do not store).
-# Wave bits 0x400000/0x1000000 are read only when wave generation is on.
+# 0x400; material_set ORs them in from the texture), envmap 0x8000 and the
+# env-colour index (bits 28-30); no stock track batch uses those.
+# Pulsing lights 0x40000 read the level header's pulse data, so an import keeps
+# them only where the original track uses them (pulse_allowed). Bit 31 keeps
+# an animated texture's sub-frame in miscData (track_tex_anim); without it slow
+# flip-book animations never advance. Wave bits 0x400000/0x1000000 drive waves.
+PULSING_LIGHTS, ANIM_SUBFRAME, VERTEX_ALPHA = 0x40000, 0x80000000, 0x08000000
+
+
+def batch_misc_data(flags: int) -> int:
+    """miscData an import stores: 0 where bit 31 keeps the animation sub-frame
+    there (as in every stock track), else 0xFF."""
+    return 0 if flags & ANIM_SUBFRAME else 0xFF
 CARRIED_BATCH_FLAGS = (0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x100 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x10000
-                       | 0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x1000000 | 0x2000000 | 0x08000000)
+                       | PULSING_LIGHTS | 0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x1000000 | 0x2000000 | 0x08000000
+                       | ANIM_SUBFRAME)
 HIDDEN, NO_COLLISION, DECAL, WATER, TEX_ANIM = 0x100, 0x200, 0x800, 0x2000, 0x10000
+# Texture slot of an untextured batch: drawn in vertex colour, and never hit by
+# collision queries, since the surface type lives in the texture (collision.c).
+UNTEXTURED = 255
 # Imported collision seam helpers are exactly Hidden + No collision.
 HELPER_BATCH_FLAGS = HIDDEN | NO_COLLISION
 _FLAG_SUFFIX = re.compile(r'_flags_([0-9A-Fa-f]{1,8})$')
@@ -69,6 +82,7 @@ def flagged_material_name(name: str, flags: int, two_sided: bool = False) -> str
 CARRIED_FLAG_NAMES = ((0x1, 'Anti-aliased'), (0x2, 'Depth compare'), (0x4, 'Semi-transparent'), (0x8, 'Fog'),
                       (0x10, 'Cutout'), (HIDDEN, 'Hidden'), (NO_COLLISION, 'No collision'), (DECAL, 'Decal'),
                       (WATER, 'Water'), (0x4000, 'No shadow'), (TEX_ANIM, 'Animated texture'),
+                      (PULSING_LIGHTS, 'Pulsing lights'), (ANIM_SUBFRAME, 'Animation sub-frame'),
                       (0x80000, 'Shading bit 19'), (0x100000, 'Shading bit 20'), (0x200000, 'Shading bit 21'),
                       (0x400000, 'Wave bit 22'), (0x1000000, 'Wave bit 24'), (0x2000000, 'Animation direction'),
                       (0x08000000, 'Vertex alpha'))
