@@ -1,34 +1,39 @@
-# Review fixes and data editors, Phase 6 of 15 (2026-12-20)
+# Review fixes and data editors, Phase 7 of 15 (2026-12-20)
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
-and Phase 5 (MISC section, magic codes) is 134a9e6. The user confirmed the
-Phase 4 and Phase 5 test ROMs work. Details: `docs/FIXES_2026_12_PHASE1.md`
-to `docs/FIXES_2026_12_PHASE6.md`.
+Phase 5 (MISC section, magic codes) is 134a9e6, and Phase 6 (level headers,
+AI presets, object headers) is 68f037d. The user confirmed the Phase 4-6 test
+ROMs work. Details: `docs/FIXES_2026_12_PHASE1.md` to
+`docs/FIXES_2026_12_PHASE7.md`.
 
-Phase 6 (`docs/FIXES_2026_12_PHASE6.md`):
-- Level headers: 172 of 0xC8 bytes editable in the Settings tab (level type,
-  world, boss setup, height ceiling, AI skill per character, challenge AI
-  chances, frame-rate caps, special sky, colour cycles, pulsing light, void,
-  HUD, voice limit, all water-wave fields). Save budgets (34 progress levels,
-  47 time records, both full) are enforced, and save-layout changes are
-  warned about. Geometry and object-map IDs stay locked.
-- AI behaviour presets (section 0): banana values and the 4 × 4 chance table,
-  in Game Data.
-- Object headers: shadow and water-effect groups and textures, real shadow
-  bounds (0x42/0x44), cull radius, held egg point, MISC asset IDs (same kind
-  only), UV scrolling, five known flags, particle emitters and vehicle parts.
-  The properties are grouped.
-- Fixed labels: Adventure AI preset order; 0x46/0x48 are water-effect bounds,
-  not shadow bounds.
-- AI node and info point entry labels.
+Phase 7 (`docs/FIXES_2026_12_PHASE7.md`):
+- Particles (section 41) and emitters (43): every field named, one field per
+  row, with checks from particles.c (spawn interval at least 1, kinds, texture
+  and sprite ranges, locked runtime bits, colour cycles). New entries can be
+  added, up to 255 per table; object headers are checked against the live
+  counts.
+- A preview-only CPU particle model in the window, paired with the emitters
+  or particles object headers use.
+- HUD (17), menu (18), weather (19) and particle-sprite (47) ID lists: named
+  slots, fixed type bits, artwork pictures, frame-count and table checks.
+- Bit-mask fields and picture columns in data schemas.
+- Fixed: projects load new section entries before the object headers that
+  use them.
 
-Test ROM: `artifacts/phase6-test/DKR_phase6_headers.z64` plus CHECKLIST.md.
+Test ROM: `artifacts/phase7-test/DKR_phase7_particles.z64` plus CHECKLIST.md.
 
-Next: user in-game check of Phase 6, then Phase 7 (particles, emitters, ID
-lists).
+Next: user in-game check of Phase 7, then Phase 8 (menu text, game text,
+fonts).
+
+## Phase 6: level headers, AI presets, object headers (2026-12-20)
+
+- Level headers: 172 of 0xC8 bytes editable; save budgets enforced.
+- AI behaviour presets (section 0) in Game Data.
+- Object headers: shadow, water effect, cull radius, MISC assets, UV
+  scrolling, flags, particle emitters, vehicle parts. Commit 68f037d.
 
 ## Phase 5: MISC section (2026-12-20)
 

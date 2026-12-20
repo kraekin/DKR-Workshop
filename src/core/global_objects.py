@@ -113,8 +113,9 @@ FIELD_BY_KEY = {field.key: field for field in FIELDS}
 FLAG_MASK = 0x01 | 0x10 | 0x20 | 0x40 | 0x80  # Bits 0x02/0x04/0x08 and 0x100+ have no known reader.
 MISC_KINDS = (frozenset(range(33, 46)), frozenset((46, 47, 48, 49, 50)), frozenset(range(51, 56)))
 TEXTURE_FIELDS = ('shadow_texture', 'water_texture')
-PARTICLE_BEHAVIOURS = 75  # particles.h; Phase 7 may add more.
-PARTICLE_DESCRIPTORS = 70
+# Both IDs are bytes in the header; the live table counts are checked in _check_new_fields.
+PARTICLE_BEHAVIOURS = 255
+PARTICLE_DESCRIPTORS = 255
 
 
 def array_fields(raw: bytes) -> tuple[HeaderField, ...]:
@@ -372,6 +373,10 @@ def _check_new_fields(original: bytes, raw: bytes, new: ObjectDefinition, resour
             old_type = RomImage.read_asset(resources.source, AssetType.OBJECTS, before)[0x53] if 0 <= before < objects else None
             if RomImage.read_asset(resources.source, AssetType.OBJECTS, value)[0x53] != old_type:
                 raise ValueError(f'{field.label}: the replacement header must use the same artwork type')
+        elif field.key.endswith('_behaviour') and value >= resources.source.count(AssetType.PARTICLE_BEHAVIORS):
+            raise ValueError(f'{field.label}: emitter {value} does not exist')
+        elif field.key.endswith('_descriptor') and value >= resources.source.count(AssetType.PARTICLES):
+            raise ValueError(f'{field.label}: particle {value} does not exist')
         elif field.key.endswith('_point') and (attach_points is None or value >= attach_points):
             raise ValueError(f'{field.label}: must be below the models\' {attach_points or 0} attach points')
 

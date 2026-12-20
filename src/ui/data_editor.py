@@ -7,13 +7,15 @@ data is visible before an editor for it exists.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHeaderView,
+import struct
+
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from src.core import ai_behaviour, magic_codes, misc_tables
+from src.core import ai_behaviour, magic_codes, misc_tables, particles
 from src.core.data_schema import SECTION_DESCRIPTIONS, Field, Schema, schema_for, section_title
 from src.core.editing import EditSession
 from src.core.rom import INDEX_TABLES, AssetError, AssetType, RomImage
@@ -43,15 +45,11 @@ class _FieldDelegate(QStyledItemDelegate):
         self.window = window
         self.header = header
 
-    def _field(self, column: int) -> Field | None:
-        schema = self.window.schema
-        if schema is None:
-            return None
-        fields = schema.header if self.header else schema.fields
-        return fields[column] if column < len(fields) else None
+    def _field(self, row: int, column: int) -> Field | None:
+        return self.window.field_at(row, column, header=self.header)
 
     def createEditor(self, parent, option, index):  # noqa: N802 - Qt override
-        field = self._field(index.column())
+        field = self._field(index.row(), index.column())
         if field is None or field.read_only:
             return None
         choices = self.window.choices(field)
@@ -182,6 +180,130 @@ class CurvePlot(QWidget):
             self.update()
 
 
+class ParticlePreviewWidget(QWidget):
+    """Side view of one emitter releasing one particle kind (approximate preview, not the game renderer)."""
+
+    def __init__(self, window: GameDataWindow, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.window = window
+        self.setObjectName("gameDataParticlePreview")
+        self.setMinimumHeight(200)
+        self.model: particles.ParticlePreview | None = None
+        self.scale = 1.0
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.partner_label = QLabel("Paired with", self)
+        self.partner = QComboBox(self)
+        self.partner.setAccessibleName("Preview partner")
+        self.partner.setMaximumWidth(320)
+        self.partner.currentIndexChanged.connect(lambda _: self.restart())
+        restart = QPushButton("Restart", self)
+        restart.clicked.connect(self.restart)
+        row.addWidget(self.partner_label)
+        row.addWidget(self.partner, 1)
+        row.addWidget(restart)
+        column.addLayout(row)
+        self.canvas = QWidget(self)
+        self.canvas.setMinimumHeight(170)
+        self.canvas.paintEvent = self._paint  # type: ignore[method-assign]
+        column.addWidget(self.canvas, 1)
+        note = QLabel("Preview only: a still emitter seen from the side; parent motion, the camera and the game "
+                      "renderer are not modelled.", self)
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #94a3b8;")
+        column.addWidget(note)
+        self.timer = QTimer(self)
+        self.timer.setInterval(33)
+        self.timer.timeout.connect(self._tick)
+
+    def show_entry(self, section: AssetType, index: int) -> None:
+        session = self.window.session
+        other = particles.BEHAVIOURS if section == particles.DESCRIPTORS else particles.DESCRIPTORS
+        kind = "descriptor" if section == particles.DESCRIPTORS else "behaviour"
+        partners = sorted(set(particles.header_pairs(session).get((kind, index), [])))
+        count = session.section_count(other)
+        self.partner.blockSignals(True)
+        self.partner.clear()
+        name = "Emitter" if other == particles.BEHAVIOURS else "Particle"
+        for value in partners + [i for i in range(count) if i not in partners]:
+            if value < count:
+                self.partner.addItem(f"{name} {value}" + (" (used together in an object)" if value in partners else ""), value)
+        self.partner.blockSignals(False)
+        self.section, self.index = section, index
+        self.restart()
+
+    def restart(self) -> None:
+        session = self.window.session
+        value = self.partner.currentData()
+        if value is None:
+            self.model = None
+            self.timer.stop()
+            self.canvas.update()
+            return
+        if self.section == particles.DESCRIPTORS:
+            descriptor = session.current_asset(particles.DESCRIPTORS, self.index)
+            behaviour = session.current_asset(particles.BEHAVIOURS, int(value))
+        else:
+            behaviour = session.current_asset(particles.BEHAVIOURS, self.index)
+            descriptor = session.current_asset(particles.DESCRIPTORS, int(value))
+        loop = struct.unpack_from(">i", behaviour, 0x9C)[0]
+        colours: tuple[tuple[int, int, int], ...] = ()
+        if loop in particles.COLOUR_CYCLES:
+            cycle = session.current_asset(AssetType.MISC, loop)
+            count = struct.unpack_from(">i", cycle, 0)[0]
+            colours = tuple(tuple(cycle[0x14 + 8 * k:0x17 + 8 * k]) for k in range(max(0, min(count, (len(cycle) - 0x14) // 8))))
+        self.model = particles.ParticlePreview(descriptor, behaviour, colours)  # type: ignore[arg-type]
+        self.scale = 1.0
+        if self.isVisible():
+            self.timer.start()
+        self.canvas.update()
+
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        super().showEvent(event)
+        if self.model is not None:
+            self.timer.start()
+
+    def hideEvent(self, event):  # noqa: N802 - Qt override
+        super().hideEvent(event)
+        self.timer.stop()
+
+    def _tick(self) -> None:
+        if self.model is not None:
+            self.model.step(2)  # The game usually runs two 60 Hz ticks per frame.
+            self.canvas.update()
+
+    def _paint(self, event) -> None:
+        painter = QPainter(self.canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.canvas.rect()
+        painter.fillRect(rect, QColor("#141a22"))
+        cx, cy = rect.width() / 2, rect.height() * 0.6
+        painter.setPen(QColor("#303b4b"))
+        painter.drawLine(0, int(cy), rect.width(), int(cy))
+        painter.drawLine(int(cx), 0, int(cx), rect.height())
+        if self.model is None:
+            painter.setPen(self.palette().text().color())
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "Nothing to preview")
+            return
+        extent = max([20.0] + [max(abs(p.x), abs(p.y)) for p in self.model.particles])
+        target = min(cx, cy) * 0.9 / extent
+        self.scale = target if target < self.scale else self.scale + (target - self.scale) * 0.05
+        painter.setPen(Qt.PenStyle.NoPen)
+        for p in self.model.particles:
+            r, g, b = p.colour
+            if not any((r, g, b)):
+                r = g = b = 200
+            colour = QColor(int(r), int(g), int(b), max(0, min(255, int(p.opacity))))
+            painter.setBrush(colour)
+            radius = max(1.5, min(30.0, 4 * p.scale * self.scale))
+            painter.drawEllipse(QPointF(cx + p.x * self.scale, cy - p.y * self.scale), radius, radius)
+        painter.setPen(QColor("#e5e7eb"))
+        painter.drawText(8, 16, f"{len(self.model.particles)} particles · tick {self.model.tick}")
+
+
 class GameDataWindow(QDialog):
     """Non-modal browser/editor for data sections."""
     data_changed = Signal()
@@ -199,6 +321,8 @@ class GameDataWindow(QDialog):
         self.schema: Schema | None = None
         self._loading = False
         self._signature = ""
+        self.transposed = False
+        self._thumbs: dict[tuple[str, int], QIcon | None] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
@@ -212,6 +336,7 @@ class GameDataWindow(QDialog):
         split.setSizes([380, 800])
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
         buttons.addButton(self.revert, QDialogButtonBox.ButtonRole.ResetRole)
+        buttons.addButton(self.add_copy, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.rejected.connect(self.close)
         layout.addWidget(buttons)
         for keys, redo in ((QKeySequence.StandardKey.Undo, False), (QKeySequence.StandardKey.Redo, True)):
@@ -265,6 +390,9 @@ class GameDataWindow(QDialog):
         self.plot = CurvePlot(self.table_page)
         self.plot.point_moved.connect(self._plot_moved)
         records.addWidget(self.plot)
+        self.preview = ParticlePreviewWidget(self, self.table_page)
+        self.preview.hide()
+        records.addWidget(self.preview)
         self.header_table = self._make_table("gameDataHeader", "Entry fields", header=True)
         self.header_table.setRowCount(1)
         self.header_table.verticalHeader().setVisible(False)
@@ -309,6 +437,9 @@ class GameDataWindow(QDialog):
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         column.addWidget(self.status)
+        self.add_copy = QPushButton("Add a &copy as a new entry", panel)
+        self.add_copy.setToolTip("Append a copy of this entry to the end of the table (one undoable step)")
+        self.add_copy.clicked.connect(self._add_copy)
         self.revert = QPushButton("&Revert entry", panel)
         self.revert.setToolTip("Restore this entry's original bytes (one undoable step)")
         self.revert.clicked.connect(self._revert)
@@ -489,6 +620,14 @@ class GameDataWindow(QDialog):
             self.pages.setCurrentWidget(self.hex)
         appended = editable and SECTION_SPECS[section].kind != "record" and index >= self.session.rom.count(section)
         self.revert.setEnabled(editable and not appended and raw != self.session.original_asset(section, index))
+        spec = SECTION_SPECS.get(section)
+        growable = spec is not None and spec.kind == "indexed" and spec.max_appends > 0
+        self.add_copy.setVisible(growable)
+        self.add_copy.setEnabled(growable and len(self.session.section_appends(section)) < spec.max_appends)
+        showing = self.schema is not None and section in (particles.DESCRIPTORS, particles.BEHAVIOURS)
+        self.preview.setVisible(showing)
+        if showing:
+            self.preview.show_entry(section, index)
 
     def choices(self, field: Field) -> list[tuple[int, str]]:
         """Values a field may take, for a pick list (empty: type a value)."""
@@ -581,11 +720,26 @@ class GameDataWindow(QDialog):
             self.header_table.setFixedHeight(self.header_table.horizontalHeader().height()
                                              + self.header_table.rowHeight(0) + 2 * self.header_table.frameWidth())
         self.table.clear()
-        self._set_headers(self.table, schema.fields, len(schema.colours))
-        self.table.setRowCount(count)
-        for row in range(count):
-            self.table.setVerticalHeaderItem(row, QTableWidgetItem(schema.label(row, raw)))
-            self._fill_row(self.table, row, schema.fields, raw, original, schema.base(row, raw), schema.colours)
+        self.transposed = count == 1 and len(schema.fields) > 8
+        if self.transposed:
+            self._fill_transposed(schema, raw, original)
+        else:
+            thumbs = 1 if schema.thumbnail else 0
+            self._set_headers(self.table, schema.fields, len(schema.colours))
+            if thumbs:
+                self.table.setColumnCount(self.table.columnCount() + 1)
+                self.table.setHorizontalHeaderItem(self.table.columnCount() - 1, QTableWidgetItem("Preview"))
+            self.table.setRowCount(count)
+            for row in range(count):
+                self.table.setVerticalHeaderItem(row, QTableWidgetItem(schema.label(row, raw)))
+                self._fill_row(self.table, row, schema.fields, raw, original, schema.base(row, raw), schema.colours)
+                if thumbs:
+                    self._set_thumbnail(row, self.table.columnCount() - 1, schema.thumbnail(raw, row))
+            if thumbs:
+                self.table.verticalHeader().setDefaultSectionSize(40)
+                self.table.setIconSize(QSize(64, 32))
+            else:
+                self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 12)
         self._fit_columns(self.table)
         self.plot.setVisible(bool(schema.plot))
         if schema.plot:
@@ -593,6 +747,104 @@ class GameDataWindow(QDialog):
             self.plot.set_values([float(schema.value(raw, i, key)) for i in range(shown)],
                                  [float(schema.value(original, i, key)) for i in range(shown)] if original else [])
         self._loading = False
+
+    def field_at(self, row: int, column: int, *, header: bool = False) -> Field | None:
+        """The field a table cell edits (records are rows, or fields are rows when transposed)."""
+        schema = self.schema
+        if schema is None:
+            return None
+        fields = schema.header if header else schema.fields
+        index = row if (self.transposed and not header) else column
+        return fields[index] if 0 <= index < len(fields) else None
+
+    def _fill_transposed(self, schema: Schema, raw: bytes, original: bytes | None) -> None:
+        """One record with many fields: one row per field."""
+        self.table.setColumnCount(1)
+        self.table.setHorizontalHeaderItem(0, QTableWidgetItem("Value"))
+        rows = len(schema.fields) + len(schema.colours)
+        self.table.setRowCount(rows)
+        bold = QFont(self.table.font())
+        bold.setBold(True)
+        base = schema.base(0, raw)
+        picture = schema.thumbnail(raw, 0) if schema.thumbnail else None
+        for row, field in enumerate(schema.fields):
+            header = QTableWidgetItem(field.label + (f" ({field.unit})" if field.unit else ""))
+            header.setToolTip("\n".join(t for t in (field.note, f"Offset 0x{field.offset:X}, {field.kind}"
+                                                      + (f", bits 0x{field.mask:X}" if field.mask else "")) if t))
+            self.table.setVerticalHeaderItem(row, header)
+            cell = QTableWidgetItem(self._cell_text(field, raw, base))
+            flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+            if not field.read_only:
+                flags |= Qt.ItemFlag.ItemIsEditable
+            cell.setFlags(flags)
+            cell.setToolTip(field.note)
+            if original is not None and len(original) == len(raw) and field.read_stored(raw, base) != field.read_stored(original, base):
+                cell.setFont(bold)
+                cell.setToolTip(f"Original: {self._cell_text(field, original, base)}")
+            if picture is not None and field.key == "texture":
+                icon = self._thumbnail(*picture)
+                if icon is not None:
+                    cell.setIcon(icon)
+            self.table.setItem(row, 0, cell)
+        for n, triple in enumerate(schema.colours):
+            rgb = [int(schema.field(key).read_stored(raw, base)) for key in triple]
+            self.table.setVerticalHeaderItem(len(schema.fields) + n, QTableWidgetItem("Colour"))
+            swatch = QTableWidgetItem("")
+            swatch.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            swatch.setBackground(QColor(*rgb))
+            self.table.setItem(len(schema.fields) + n, 0, swatch)
+        self.table.setIconSize(QSize(48, 24))
+        self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 12)
+
+    def _thumbnail(self, kind: str, ident: int) -> QIcon | None:
+        key = (kind, ident)
+        if key in self._thumbs:
+            return self._thumbs[key]
+        icon = None
+        try:
+            from src.core.image_assets import sprite_canvas
+            from src.core.textures import load_texture
+            if kind == "sprite":
+                pixels = sprite_canvas(self.source, ident).pixels
+            elif kind == "texture":
+                table = AssetType.TEXTURES_3D if ident & 0x8000 else AssetType.TEXTURES_2D
+                pixels = load_texture(self.source, ident & 0x7FFF, asset_type=table).frames[0].pixels
+            else:
+                pixels = None
+            if pixels is not None:
+                from src.ui.image_browser import image_pixmap
+                icon = QIcon(image_pixmap(pixels, QSize(64, 32)))
+        except Exception:  # Missing or broken artwork just has no picture.
+            icon = None
+        self._thumbs[key] = icon
+        return icon
+
+    def _set_thumbnail(self, row: int, column: int, picture: tuple[str, int] | None) -> None:
+        cell = QTableWidgetItem("")
+        cell.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        if picture is not None:
+            icon = self._thumbnail(*picture)
+            if icon is not None:
+                cell.setIcon(icon)
+            else:
+                cell.setText({"model": "Model", "object": "Object"}.get(picture[0], "Missing"))
+            cell.setToolTip(f"{picture[0]} {picture[1] & 0x7FFF if picture[0] == 'texture' else picture[1]}"
+                            + (" (3D table)" if picture[0] == "texture" and picture[1] & 0x8000 else ""))
+        self.table.setItem(row, column, cell)
+
+    def _add_copy(self) -> None:
+        if self.section is None or self.index is None:
+            return
+        try:
+            added = self.session.append_section_entry(self.section, self.session.current_asset(self.section, self.index))
+        except ValueError as error:
+            self.status.setText(f"Not added: {error}")
+            return
+        self._signature = self.session._signature()
+        self._refresh_sizes()
+        self.data_changed.emit()
+        self.select_entry(self.section, added)
+        self.status.setText(f"Added entry {added}. Object headers can now use it; Ctrl+Z removes it.")
 
     def _fill_codes(self, raw: bytes) -> None:
         try:
@@ -656,12 +908,11 @@ class GameDataWindow(QDialog):
         """Write one typed or picked value; returns True when the entry changed."""
         if self._loading or self.schema is None or self.section is None or self.index is None:
             return False
-        fields = self.schema.header if header else self.schema.fields
-        if column >= len(fields):
+        field = self.field_at(row, column, header=header)
+        if field is None or field.read_only:
             return False
-        field = fields[column]
-        if field.read_only:
-            return False
+        if self.transposed and not header:
+            row = 0
         raw = self.session.current_asset(self.section, self.index)
         if field.reference == "level" and ":" in text:
             text = text.split(":", 1)[0]

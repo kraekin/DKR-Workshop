@@ -19,23 +19,26 @@ from src.core.section_writer import (ROM_SIZES, SECTION_SPECS, SectionSpec, rebu
 MIB = 1024 * 1024
 
 
+STAND_IN_SECTIONS = (AssetType.MISC, AssetType.PARTICLES, AssetType.WEATHER_PARTICLES)
+
+
 @contextmanager
-def without_misc_layouts():
-    """Take the real MISC writer and layouts out while a test installs stand-ins."""
+def without_misc_layouts(sections: tuple[AssetType, ...] = STAND_IN_SECTIONS):
+    """Take the real writers and layouts of these sections out while a test installs stand-ins."""
     from src.core.data_schema import SCHEMAS
-    spec = SECTION_SPECS.pop(AssetType.MISC, None)
-    layouts = {key: value for key, value in SCHEMAS.items() if key[0] == AssetType.MISC}
+    specs = {section: SECTION_SPECS.pop(section) for section in sections if section in SECTION_SPECS}
+    layouts = {key: value for key, value in SCHEMAS.items() if key[0] in sections}
     for key in layouts:
         del SCHEMAS[key]
     try:
         yield
     finally:
-        SECTION_SPECS.pop(AssetType.MISC, None)
-        for key in [k for k in SCHEMAS if k[0] == AssetType.MISC]:
+        for section in sections:
+            SECTION_SPECS.pop(section, None)
+        for key in [k for k in SCHEMAS if k[0] in sections]:
             del SCHEMAS[key]
         SCHEMAS.update(layouts)
-        if spec is not None:
-            SECTION_SPECS[AssetType.MISC] = spec
+        SECTION_SPECS.update(specs)
 
 
 @pytest.fixture(scope="module")
@@ -106,11 +109,12 @@ def test_misc_spans_are_word_offsets(rom: RomImage) -> None:
 
 def test_unregistered_sections_cannot_be_written(rom: RomImage) -> None:
     session = EditSession(rom)
+    fonts = rom.section(AssetType.FONTS)
     with pytest.raises(EditError, match="not enabled"):
-        session.set_section_entry(AssetType.HUD_ELEMENT_IDS, 0, bytes(144))
-    assert session.original_asset(AssetType.HUD_ELEMENT_IDS, 0) == rom.section(AssetType.HUD_ELEMENT_IDS)
+        session.set_section_entry(AssetType.FONTS, 0, bytes(len(fonts)))
+    assert session.original_asset(AssetType.FONTS, 0) == fonts
     with pytest.raises(EditError):
-        session.original_asset(AssetType.HUD_ELEMENT_IDS, 1)
+        session.original_asset(AssetType.FONTS, 1)
 
 
 def test_spec_rules_are_checked_when_registered() -> None:
@@ -234,8 +238,8 @@ def test_growing_the_rom_only_adds_padding(rom: RomImage) -> None:
 def test_edits_that_do_not_fit_ask_for_a_bigger_rom(rom: RomImage) -> None:
     big = SectionSpec(AssetType.PARTICLES, "indexed", "Particle", "particles.h", max_appends=1,
                       validate_append=lambda s, i, o, r: None)
-    register(big)
-    try:
+    with without_misc_layouts((AssetType.PARTICLES,)):
+        register(big)
         session = EditSession(rom)
         session.append_section_entry(AssetType.PARTICLES, bytes(2 * MIB))
         report = session.export_report()
@@ -256,8 +260,6 @@ def test_edits_that_do_not_fit_ask_for_a_bigger_rom(rom: RomImage) -> None:
         for encode, apply in ((encode_bps, apply_bps), (encode_xdelta, apply_generated_xdelta)):
             patch = encode(rom.data, data)
             assert apply(rom.data, patch) == data and len(patch) < MIB
-    finally:
-        unregister(AssetType.PARTICLES)
 
 
 def test_required_sizes() -> None:

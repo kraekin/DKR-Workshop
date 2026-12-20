@@ -27,6 +27,10 @@ from src.core.misc_tables import register_misc
 register_misc()  # Phase 5: the MISC tables (src/core/misc_tables.py).
 from src.core.ai_behaviour import register_ai_behaviour
 register_ai_behaviour()  # Phase 6: AI behaviour presets (section 0).
+from src.core.id_lists import register_id_lists
+from src.core.particles import register_particles
+register_id_lists()  # Phase 7: HUD, menu, weather and particle-sprite ID lists.
+register_particles()  # Phase 7: particle descriptors and emitters (sections 41/43).
 from src.core.misc_tables import set_level_names
 from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.level_header import LevelHeader, LevelNames, load_level_catalog

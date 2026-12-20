@@ -66,6 +66,8 @@ class Field:
     bias: int = 0  # shown = stored * scale + bias (e.g. fog distances stored minus 900)
     # "time": frames at 60 Hz shown as M:SS.hh; "initials": three letters packed 5 bits each.
     display: str = ""
+    # Nonzero: the value is these bits of the stored word (other bits are kept on write).
+    mask: int = 0
 
     def __post_init__(self) -> None:
         if self.kind not in FIELD_KINDS:
@@ -84,6 +86,12 @@ class Field:
                 raise ValueError(f"{self.key}: enum value {value} does not fit {self.kind}")
         if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
             raise ValueError(f"{self.key}: minimum above maximum")
+        if self.mask and (self.is_float or self.kind.startswith("s") or self.mask > high):
+            raise ValueError(f"{self.key}: bit masks need an unsigned integer field")
+
+    @property
+    def shift(self) -> int:
+        return (self.mask & -self.mask).bit_length() - 1 if self.mask else 0
 
     @property
     def size(self) -> int:
@@ -100,6 +108,8 @@ class Field:
     @property
     def stored_range(self) -> tuple[Value, Value]:
         low, high = _limits(self.kind)
+        if self.mask:
+            low, high = 0, self.mask >> self.shift
         if self.minimum is not None:
             low = max(low, self.minimum if self.is_float else math.ceil((self.minimum - self.bias) / self.scale - 1e-9))
         if self.maximum is not None:
@@ -119,7 +129,8 @@ class Field:
         return stored * self.scale + self.bias
 
     def read_stored(self, raw: bytes, base: int = 0) -> Value:
-        return struct.unpack_from(self.format, raw, base + self.offset)[0]
+        value = struct.unpack_from(self.format, raw, base + self.offset)[0]
+        return (value & self.mask) >> self.shift if self.mask else value
 
     def read(self, raw: bytes, base: int = 0) -> Value:
         return self._shown(self.read_stored(raw, base))
@@ -190,7 +201,11 @@ class Field:
         if self.read_only:
             raise ValueError(f"{self.label} is read-only")
         out = bytearray(raw)
-        struct.pack_into(self.format, out, base + self.offset, self.to_stored(value))
+        stored = self.to_stored(value)
+        if self.mask:
+            word = struct.unpack_from(self.format, raw, base + self.offset)[0]
+            stored = (word & ~self.mask) | (int(stored) << self.shift)
+        struct.pack_into(self.format, out, base + self.offset, stored)
         return bytes(out)
 
 
@@ -225,6 +240,9 @@ class Schema:
     # ``bases`` returns each record's offset, ``row_labels`` their names.
     bases: Callable[[bytes], tuple[int, ...]] | None = None
     row_labels: Callable[[bytes], tuple[str, ...]] | None = None
+    # (kind, id) of the asset a record shows, for a thumbnail: kind is "texture"
+    # (bit 15 = 3D table), "sprite", "model" or "object"; None for no picture.
+    thumbnail: Callable[[bytes, int], tuple[str, int] | None] | None = None
 
     def __post_init__(self) -> None:
         if self.record_size <= 0 or self.start < 0:
@@ -242,14 +260,15 @@ class Schema:
         for key in self.plot:
             if key not in keys or not FIELD_KINDS[self.field(key).kind]:
                 raise ValueError(f"{self.title}: plot field {key} does not exist")
-        used: dict[int, str] = {}
-        for item in self.fields:
+        for n, item in enumerate(self.fields):
             if item.offset + item.size > self.record_size:
                 raise ValueError(f"{self.title}: {item.key} runs past the {self.record_size}-byte record")
-            for byte in range(item.offset, item.offset + item.size):
-                if byte in used:
-                    raise ValueError(f"{self.title}: {item.key} overlaps {used[byte]}")
-                used[byte] = item.key
+            for other in self.fields[:n]:
+                if item.offset < other.offset + other.size and other.offset < item.offset + item.size:
+                    # Fields may share a word only as disjoint bit masks of the same word.
+                    if not (item.mask and other.mask and item.offset == other.offset and item.size == other.size
+                            and not item.mask & other.mask):
+                        raise ValueError(f"{self.title}: {item.key} overlaps {other.key}")
 
     def field(self, key: str) -> Field:
         for item in (*self.fields, *self.header):
@@ -398,9 +417,9 @@ SECTION_DESCRIPTIONS: dict[AssetType, str] = {
     AssetType.SPRITES: "Sprite frame tables. Edit them in the Texture & Sprite Browser.",
     AssetType.EMPTY_14: "Empty in USA Rev 1.",
     AssetType.MISC: "70 tables: racer stats, acceleration curves, weapon tables, track lists, magic codes and more.",
-    AssetType.HUD_ELEMENT_IDS: "Texture and sprite IDs used by the HUD.",
-    AssetType.MENU_ELEMENT_IDS: "Texture and sprite IDs used by menus.",
-    AssetType.WEATHER_PARTICLES: "Particle IDs used by weather effects.",
+    AssetType.HUD_ELEMENT_IDS: "Artwork for every HUD element (70 slots).",
+    AssetType.MENU_ELEMENT_IDS: "Artwork for menus and the title screen (106 slots).",
+    AssetType.WEATHER_PARTICLES: "Snow and rain textures and the rain splash sprite.",
     AssetType.LEVEL_OBJECT_MAPS: "Object placements per map. Edit them in the viewport and inspector.",
     AssetType.LEVEL_HEADERS: "Level settings. Edit them in the Level panel.",
     AssetType.LEVEL_NAMES: "Course names. Edit them with Course Names.",
@@ -412,11 +431,11 @@ SECTION_DESCRIPTIONS: dict[AssetType, str] = {
     AssetType.LEVEL_OBJECT_TRANSLATION_TABLE: "Maps object-map IDs to object definitions.",
     AssetType.EMPTY_37: "Empty in USA Rev 1.",
     AssetType.AUDIO: "Sound banks, music sequences and sound tables.",
-    AssetType.PARTICLES: "Particle descriptors (70 × 24 B).",
-    AssetType.PARTICLE_BEHAVIORS: "Particle emitters (75 × 160 B).",
+    AssetType.PARTICLES: "Particle looks: kind, texture, lifetime, fade, colour (24 B each; new ones can be added).",
+    AssetType.PARTICLE_BEHAVIORS: "Particle emitters: timing, direction, speed, randomness (160 B each; new ones can be added).",
     AssetType.FONTS: "Font metrics.",
     AssetType.JAPANESE_FONTS: "Japanese font glyphs (not used by the USA game).",
-    AssetType.DUMMY_PARTICLE_IDS: "Particle ID list.",
+    AssetType.DUMMY_PARTICLE_IDS: "Sprites kept loaded for particles.",
     AssetType.TTGHOSTS: "Staff time-trial ghosts.",
 }
 

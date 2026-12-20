@@ -176,6 +176,23 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             raw[offset] = _integer(change.get("value"), 0, 255)
         model = _raw_map(session.current_map(key[0]))
         session._install(key[0], model[:obj.offset] + raw + model[obj.offset + obj.byte_size:])
+    # New section entries go in first (checked further down, once every other edit
+    # is loaded): object headers may already refer to new particles and emitters.
+    appends = document.get('section_appends', [])
+    if not isinstance(appends, list) or len(appends) > 50:
+        raise EditError('Invalid section append list')
+    appended_sections: set[AssetType] = set()
+    for row in appends:
+        if not isinstance(row, dict):
+            raise EditError('Invalid section append record')
+        section = AssetType(_integer(row.get('section'), 0, 49))
+        spec = SECTION_SPECS.get(section)
+        entries = row.get('entries')
+        if (spec is None or not _generic(section) or section in appended_sections or not isinstance(entries, list)
+                or not 0 < len(entries) <= spec.max_appends):
+            raise EditError('Section cannot take these new entries')
+        appended_sections.add(section)
+        session._install_section_appends(section, tuple(_hex_entry(v, 'appended entry') for v in entries))
     asset_edits = document.get("asset_edits", [])
     if not isinstance(asset_edits, list) or len(asset_edits) > sum(session.asset_source.count(section) for section in WRITABLE_ASSETS) or (document["version"] == 1 and asset_edits):
         raise EditError("Invalid project asset edit list")
@@ -318,21 +335,6 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
     if type(rom_size) is not int or rom_size not in ROM_SIZES or rom_size < len(session.rom.data):
         raise EditError('Invalid project ROM size')
     session.rom_size = rom_size
-    appends = document.get('section_appends', [])
-    if not isinstance(appends, list) or len(appends) > 50:
-        raise EditError('Invalid section append list')
-    appended_sections: set[AssetType] = set()
-    for row in appends:
-        if not isinstance(row, dict):
-            raise EditError('Invalid section append record')
-        section = AssetType(_integer(row.get('section'), 0, 49))
-        spec = SECTION_SPECS.get(section)
-        entries = row.get('entries')
-        if (spec is None or not _generic(section) or section in appended_sections or not isinstance(entries, list)
-                or not 0 < len(entries) <= spec.max_appends):
-            raise EditError('Section cannot take these new entries')
-        appended_sections.add(section)
-        session._install_section_appends(section, tuple(_hex_entry(v, 'appended entry') for v in entries))
     for section in appended_sections:
         base = session.rom.count(section)
         for offset, raw in enumerate(session.section_appends(section)):
