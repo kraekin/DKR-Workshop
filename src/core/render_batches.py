@@ -154,7 +154,8 @@ def rebatch_track(raw: bytes, *, segmented: bool) -> bytes:
         opaque = sum(b[3] < opaque_end for b in batches[:-1])
         facets = np.frombuffer(raw, '>u2', s.triangle_count*4, fp).reshape(-1, 4).copy()
         bounds = tuple(map(int, (*s.bounds.minimum, *s.bounds.maximum)))
-        segments.append(_Segment(vertices, triangles, batches[:-1], opaque, bounds, facets))
+        void = struct.unpack_from('>I', raw, segptr+s.index*0x44+0x3C)[0]  # Kept as stored.
+        segments.append(_Segment(vertices, triangles, batches[:-1], opaque, bounds, facets, void))
     if not changed:
         return raw
     if segmented:
@@ -166,7 +167,8 @@ def rebatch_track(raw: bytes, *, segmented: bool) -> bytes:
         if len(segments) != 1:
             raise ValueError('Single-segment rebatch received multiple segments')
         s = segments[0]
-        output = assemble_single(raw, model.textures, s.vertices, s.triangles, s.batches, s.opaque, s.bounds, s.facets)
+        output = assemble_single(raw, model.textures, s.vertices, s.triangles, s.batches, s.opaque, s.bounds, s.facets,
+                                 s.void)
         validate_import_runtime(LevelModel.from_bytes(output))
     return output
 

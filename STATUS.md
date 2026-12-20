@@ -3,7 +3,7 @@
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, and Phase 3 is b9f29f4 plus follow-ups (dense
-cells, triangle cap, animator matching, batch flags on re-import). Details:
+cells, triangle cap, animator matching, batch flags, decals/water levels/void). Details:
 `docs/FIXES_2026_12_PHASE1.md`, `docs/FIXES_2026_12_PHASE2.md` and
 `docs/FIXES_2026_12_PHASE3.md`.
 
@@ -28,6 +28,9 @@ Phase 3 fixed:
 - Batch flags survive export and re-import through `_flags_<hex>` material
   names: hidden collision shells stay hidden, no-collision decorations stay
   passable, water, decals, shadows and animated textures keep working.
+- Decals draw after their surfaces; one water level per segment is respected
+  (stock grid or shifted origins when needed); void segment flags follow the
+  stock ones (compiler version 3).
 
 Stock round trip (export OBJ, re-import with Automatic): all 55 stock tracks
 import with their batch flags (3 before Phase 3); 28 use dense cells. Dense

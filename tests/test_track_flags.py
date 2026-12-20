@@ -181,3 +181,99 @@ def test_plain_material_names_still_compile_without_flags(source: EditSession) -
                         default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0),
                         flags={f'slot_{slot}': 0x4000})
     assert {b.flags for b in LevelModel.from_bytes(named.raw).segments[0].batches} == {0x4000}
+
+
+# --- Decal order, void segments and water levels ---------------------------------
+
+def test_decals_follow_every_other_first_pass_batch(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    other = next(i for i, t in enumerate(source.track_model(5).textures)
+                 if i > slot and not source.material_references[t.texture_id].translucent)
+    text = strip(slot, (0x800, 0, 0x800)).replace(f'usemtl slot_{slot}\n', f'usemtl slot_{other}\n', 1)
+    mesh = parse_obj(text)
+    compiled = compile_obj(mesh, source.track_base(5), source.material_references,
+                           default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0))
+    segment = LevelModel.from_bytes(compiled.raw).segments[0]
+    opaque = [b.flags & 0x800 for b in segment.batches[:segment.opaque_batch_count]]
+    assert opaque == sorted(opaque) and opaque[-1]  # Decals last, as in all stock tracks.
+    raw = bytearray(compiled.raw)
+    seg = struct.unpack_from('>I', raw, 4)[0]
+    batch = struct.unpack_from('>I', raw, seg+12)[0]
+    first, last = raw[batch:batch+12], raw[batch+12*(segment.opaque_batch_count-1):batch+12*segment.opaque_batch_count]
+    if first[8:12] != last[8:12]:  # Swap flags only: a decal ahead of a solid batch is refused.
+        raw[batch+8:batch+12], raw[batch+12*(segment.opaque_batch_count-1)+8:batch+12*segment.opaque_batch_count] = \
+            last[8:12], first[8:12]
+        with pytest.raises(ValueError):
+            validate_compiled_track(source.track_base(5), bytes(raw), source.material_references,
+                                    source.minimap_references)
+
+
+def _void_values(raw: bytes) -> list[int]:
+    model = LevelModel.from_bytes(raw)
+    pointer = struct.unpack_from('>I', raw, 4)[0]
+    return [struct.unpack_from('>I', raw, pointer+s.index*0x44+0x3C)[0] for s in model.segments]
+
+
+def test_void_segments_cover_at_least_the_stock_void_area(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    from src.core.track_import import VOID_SEGMENT, void_boxes, void_flag
+    stock_boxes = void_boxes(source.track_base(0))
+    assert len(stock_boxes) == 16 and not void_boxes(source.track_base(5))
+    stock = source.track_model(0)
+    exported = export_obj(stock, tmp_path/'hub.obj', textures=load_model_textures(rom, stock))
+    mesh = read_obj(exported.path, max_faces=6000)
+    result = compile_segmented_obj(mesh, source.track_base(0), source.material_references,
+                                   default_materials(mesh, stock))
+    imported = LevelModel.from_bytes(result.raw)
+    values = _void_values(result.raw)
+    assert set(values) == {0, VOID_SEGMENT}
+    for s, value in zip(imported.segments, values):
+        box = tuple(map(int, (*s.bounds.minimum, *s.bounds.maximum)))
+        assert value == void_flag(box, stock_boxes)
+    # Every flagged stock box lies inside the union of flagged imported boxes (sampled).
+    flagged = [s for s, v in zip(imported.segments, values) if v]
+    for x1, z1, x2, z2 in stock_boxes:
+        for x, z in ((x1+1, z1+1), (x2-1, z2-1), ((x1+x2)//2, (z1+z2)//2)):
+            assert any(s.bounds.minimum[0] <= x <= s.bounds.maximum[0] and s.bounds.minimum[2] <= z <= s.bounds.maximum[2]
+                       for s in flagged)
+    # A level without void segments gets none.
+    small = compile_obj(parse_obj(strip(_opaque_slot(source), (0,))), source.track_base(5), source.material_references,
+                        default_materials(parse_obj(strip(_opaque_slot(source), (0,))), source.track_model(5)),
+                        ImportOptions(scale=1.0))
+    assert _void_values(small.raw) == [0]
+
+
+def test_two_water_levels_never_share_a_segment(rom: RomImage, source: EditSession, tmp_path: Path) -> None:
+    from src.core.track_import import false_water
+    from src.core.track_segments import drawn_batches, FRAME_COMMANDS, DRAW_COMMANDS_PER_BATCH
+    # Stock tracks keep their water levels apart (model 10's own layout has a few wet floors).
+    for index in (0, 8, 11, 21):
+        assert not false_water(LevelModel.from_bytes(source.track_base(index)))
+    stock = source.track_model(11)  # Crescent Island: water at -2358 and -2227.
+    exported = export_obj(stock, tmp_path/'crescent.obj', textures=load_model_textures(rom, stock))
+    mesh = read_obj(exported.path, max_faces=6000)
+    result = compile_segmented_obj(mesh, source.track_base(11), source.material_references,
+                                   default_materials(mesh, stock))
+    model = LevelModel.from_bytes(result.raw)
+    from src.core.track_segments import WET_AREA_TOLERANCE, template_grid
+    # The stock 2,551-unit grid keeps the two levels apart; a one-unit strip remains.
+    assert template_grid(source.track_base(11)) == (2551, (-6474, -7653)) and result.cell_size == 2551
+    assert sum(w[3] for w in false_water(model)) <= WET_AREA_TOLERANCE
+    assert drawn_batches(model)*DRAW_COMMANDS_PER_BATCH <= FRAME_COMMANDS[0]
+    assert import_project_version(source.track_base(11), result.raw, source.material_references,
+                                  source.minimap_references) == 10
+
+
+def test_single_segment_reports_mixed_water_levels(source: EditSession) -> None:
+    slot = _opaque_slot(source)
+    # Low water, dry floor between the two levels, high water: one segment, one level.
+    lines = []
+    for x, y in ((-5500, 100), (-4990, 150), (-4000, 200)):  # The floor is next to the low water.
+        lines += [f'v {x} {y} -11000', f'v {x} {y} -10400', f'v {x+500} {y} -10400', f'v {x+500} {y} -11000']
+    lines += ['vt 0 0', 'vt 0 1', 'vt 1 1', 'vt 1 0']
+    for i, flags in enumerate((0x2000, 0, 0x2000)):
+        a = 4*i+1
+        lines += [f'usemtl {flagged_material_name(f"slot_{slot}", flags)}', f'f {a}/1 {a+1}/2 {a+2}/3 {a+3}/4']
+    mesh = parse_obj('\n'.join(lines)+'\n')
+    compiled = compile_obj(mesh, source.track_base(5), source.material_references,
+                           default_materials(mesh, source.track_model(5)), ImportOptions(scale=1.0))
+    assert any('wrong water level' in note for note in compiled.notes)

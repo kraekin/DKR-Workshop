@@ -115,7 +115,7 @@ never merged into one batch. Plain material names import with no flags.
 | `200` | No collision | Drawn; never a collision candidate, never linked to collidable faces |
 | `100`+`200` | Hidden and no collision | Never used by the game: the faces are dropped |
 | `2000` | Water | Drawn in the second (transparent) pass, as `render_level_segment` does |
-| `800` | Decal | Drawn in the first pass even when translucent or water |
+| `800` | Decal | Drawn in the first pass even when translucent or water, after every other first-pass batch of its segment (as in all 55 stock tracks; a decal drawn earlier has no surface under it yet) |
 | `10000` | Animated texture | Flip-book frames; the header count (0x1E) is set so `track_tex_anim` runs |
 | `4000` | No shadow | Kept |
 | `1 2 4 8 10`, `80000`–`200000`, `400000`, `1000000`, `2000000`, `8000000` | AA, depth compare, semi-transparent, fog, cutout, shading and wave bits, animation direction, vertex alpha | Kept as stored |
@@ -126,6 +126,26 @@ header's pulse data), the env-colour index (bits 28–30) and bit 31 (animation
 sub-frame kept in `miscData`). Imported segments have no wave data (segment
 `hasWaves` is 0), so the game turns wave generation off and draws water batches
 as flat water; wave bits only matter once wave generation exists (Phase 11).
+
+**One water level per segment.** The game takes a segment's water level from
+the highest first vertex of its Water batches (`func_8002C71C`) and applies it
+to the whole segment (`get_level_segment_waves`). Water at two heights in one
+segment therefore misbehaves: dry floor below the level counts as underwater,
+and the other water floats at the wrong height or not at all. The segmented
+compiler checks every layout for this (`false_water`). When a layout mixes
+levels, Automatic tries the stock track's own segment grid (Crescent Island:
+2,551 units), then shifted grid origins at the same size, and keeps the layout
+with the least affected area. If none separates them, the preview says so. A
+one-unit strip (20,000 square units in total) is tolerated where stock grid and
+stock boxes differ by a unit. Two stock tracks (models 10 and 29) mix levels in
+their own layouts; their notes report it.
+
+**Void segments.** Levels with `useVoid` (most of them, the hub included) fill
+whatever a slice 250 units ahead of the camera does not cross with collidable
+geometry or a segment flagged in byte 0x3C (bit 2). Stock tracks flag the
+segments around their seas, which have no collision. An imported segment gets
+the flag when its box overlaps a flagged stock segment, so the void never covers
+more than in the original.
 
 ## Compiler and validation
 

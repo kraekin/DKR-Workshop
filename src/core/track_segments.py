@@ -17,14 +17,15 @@ import numpy as np
 
 from src.core.geometry import TRACK_HEAP, runtime_track_bytes, verify_geometry_stream
 from src.core.level_model import BATCH_STRUCT, LevelModel, TextureInfo
-from src.core.materials import (CARRIED_BATCH_FLAGS, HELPER_BATCH_FLAGS, TEX_ANIM, SURFACES, TextureReference,
+from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, TEX_ANIM, SURFACES, TextureReference,
     collidable_batch, material_flags, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
 from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, CompiledTrack, ImportError, ImportOptions,
     ObjCorner, ObjFace, ObjMesh, _bounds, batch_collidable, collapsed_faces, collision_facets, collision_topology,
-    compile_obj, validate_compiled_track, validate_import_runtime)
+    VOID_SEGMENT, compile_obj, false_water, false_water_note, validate_compiled_track, validate_import_runtime,
+    void_boxes, void_flag)
 
 MAX_INPUT_FACES = 6000
 # Stored triangles including clipping and seam helpers. The game's limit is the
@@ -154,6 +155,7 @@ class _Segment:
     opaque: int
     bounds: tuple[int,...]
     facets: np.ndarray
+    void: int = 0  # Segment 0x3C (VOID_SEGMENT bit for the void renderer).
 
 
 def _source_faces(mesh: ObjMesh, options: ImportOptions, materials: Mapping[str,int]) -> tuple[list[_Face],tuple[str,...]]:
@@ -232,9 +234,41 @@ def _appearance(template: bytes, appearance: bytes, refs: Sequence[TextureRefere
     return bytes(out),result
 
 
-def _origin(faces: Sequence[_Face], size: int) -> tuple[int,int]:
+ORIGIN_SHIFTS = 8  # Grid origins tried at one cell size when a layout mixes water levels.
+# Wrong-water-level XZ area a layout may keep (one-unit strips where a stock
+# grid and the stock segment boxes differ by a unit).
+WET_AREA_TOLERANCE = 20_000
+
+
+def template_grid(template: bytes) -> tuple[int,tuple[int,int]] | None:
+    """(size, origin) of the stock segment grid, when the stock segments sit on
+    a regular square grid (most stock tracks: Crescent Island 2,551, Central
+    Area 2,020). Stock boxes are trimmed to their geometry, so the grid comes
+    from the most common box width and the lowest box corner."""
+    model = LevelModel.from_bytes(template)
+    if len(model.segments) < 2:
+        return None
+    widths = np.array([[s.bounds.maximum[0]-s.bounds.minimum[0],s.bounds.maximum[2]-s.bounds.minimum[2]]
+                       for s in model.segments],np.int64)
+    values,counts = np.unique(widths.ravel(),return_counts=True)
+    size = int(values[np.argmax(counts)])
+    if not CELL_SIZES[-1] <= size <= CELL_SIZES[0] or counts.max() < len(model.segments)//2:
+        return None
+    return size,(int(min(s.bounds.minimum[0] for s in model.segments)),int(min(s.bounds.minimum[2] for s in model.segments)))
+
+
+def _origin(faces: Sequence[_Face], size: int, shift: int = 0,
+            grid: tuple[int,int] | None = None) -> tuple[int,int]:
+    """Grid origin; shift 1..7 moves it back by shift/8 of a cell in X and
+    (3*shift mod 8)/8 in Z, so cell borders fall elsewhere. The lowest point
+    stays in cell 0 on both axes, so validation derives the same origin."""
     points = np.asarray([[c.position for c in f.corners] for f in faces],np.int32)
-    return int(points[:,:,0].min())-2,int(points[:,:,2].min())-2
+    if grid is not None:
+        # A stock grid origin, moved by whole cells so the lowest point is in cell 0.
+        low = int(points[:,:,0].min())-2,int(points[:,:,2].min())-2
+        return tuple(g+((l-g)//size)*size for g,l in zip(grid,low))
+    return (int(points[:,:,0].min())-2-(size*shift)//ORIGIN_SHIFTS,
+            int(points[:,:,2].min())-2-(size*((3*shift)%ORIGIN_SHIFTS))//ORIGIN_SHIFTS)
 
 
 def _clip(poly: list[_Corner], axis: int, cut: int, keep_greater: bool,
@@ -288,7 +322,8 @@ def _triangulate(poly: list[_Corner], normal: np.ndarray) -> list[tuple[_Corner,
     return result
 
 
-def _partition(faces: Sequence[_Face], size: int, dense: bool = False
+def _partition(faces: Sequence[_Face], size: int, dense: bool = False, shift: int = 0,
+               grid: tuple[int,int] | None = None
                ) -> tuple[dict[tuple[int,int],list[_Face]],tuple[int,int],tuple[int,...]]:
     """Clip faces into cells. Also returns the extents of dropped slivers.
 
@@ -300,7 +335,7 @@ def _partition(faces: Sequence[_Face], size: int, dense: bool = False
     rounds away (thinner than one game unit), so fewer than corners-2 triangles
     survive triangulation.
     """
-    origin = _origin(faces,size)
+    origin = _origin(faces,size,shift,grid)
     cells: dict[tuple[int,int],list[_Face]] = {}
     cache: dict[tuple,tuple[int,int,int]] = {}
     slivers: list[int] = []
@@ -547,6 +582,7 @@ def _assemble(template: bytes, textures: Sequence[TextureInfo], segments: Sequen
         struct.pack_into('>3h',out,p+0x1c,len(s.vertices),len(s.triangles),len(s.batches))
         struct.pack_into('>h',out,p+0x28,i*((len(segments)+7)//8))
         out[p+0x40] = s.opaque
+        struct.pack_into('>I',out,p+0x3C,s.void)
     boxes = append(b''.join(struct.pack('>6h',*s.bounds) for s in segments))
     width = (len(segments)+7)//8
     row = ((1<<len(segments))-1).to_bytes(width,'little')
@@ -582,10 +618,21 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
     sizes = (cell_size,) if cell_size else CELL_SIZES
     # Every size under the cell-count rule first, so meshes that fit it compile
     # exactly as before; then dense cells checked through the game's grids.
-    for dense,size in [(False,s) for s in sizes]+[(True,s) for s in sizes]:
-        label = f'{size} dense' if dense else f'{size}'
+    # A layout that puts dry floor below a segment's water level (one level per
+    # segment, func_8002C71C) is kept only if no other layout avoids that.
+    # Shifted grid origins are tried only after an unshifted layout fits but
+    # mixes water levels, so every other mesh compiles exactly as before. If
+    # no shift separates them, the layout with the fewest wet floors is kept.
+    fallback = None
+    wet: tuple = ()
+    stock_grid = template_grid(template) if not cell_size else None
+    attempts: list[tuple[bool,int,int,tuple[int,int]|None]] = [(dense,size,0,None) for dense in (False,True) for size in sizes]
+    while attempts:
+        dense,size,shift,grid = attempts.pop(0)
+        label = (f'{size} dense' if dense else f'{size}')+(f' shift {shift}/{ORIGIN_SHIFTS}' if shift else '')+(
+            ' stock grid' if grid else '')
         try:
-            cells,origin,slivers = _partition(faces,size,dense)
+            cells,origin,slivers = _partition(faces,size,dense,shift,grid)
             # Larger cells reach further past the mesh; Automatic moves on to a
             # smaller size when a cell box or its collision grid overflows.
             boxes = {cell:_cell_bounds(cell,origin,size,envelope) for cell in cells}
@@ -612,6 +659,8 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
                                        flags={f'{f.slot}:{f.flags}':f.flags for f in data},_staging=True)
                 segments.append(_segment(compiled.raw,boxes[x,z]))
             segments,textures,shared,boundary,seams=_add_helpers(segments,LevelModel.from_bytes(appearance).textures)
+            voids = void_boxes(template)
+            segments = tuple(replace(s,void=void_flag(s.bounds,voids)) for s in segments)
             limit = MAX_OUTPUT_FACES if dense else CELL_RULE_OUTPUT_FACES
             if sum(len(s.triangles) for s in segments)>limit:
                 raise CapacityError(f'Geometry plus seam helpers exceeds {limit:,} stored triangles')
@@ -624,9 +673,23 @@ def compile_segmented_obj(mesh: ObjMesh, template: bytes, refs: Sequence[Texture
         except CapacityError as error:
             errors.append(f'{label}: {error}')
             continue
+        wet = false_water(model)
+        area = sum(w[3] for w in wet)
+        if area > WET_AREA_TOLERANCE:
+            if fallback is None or area < sum(w[3] for w in fallback[-1]):
+                fallback = (dense,size,slivers,segments,shared,boundary,seams,raw,model,wet)
+            if shift == 0 and grid is None:
+                # The stock grid keeps the stock water levels apart; then this
+                # size's shifted origins. Smaller cells only add batches.
+                attempts = ([(d,stock_grid[0],0,stock_grid[1]) for d in (False,True)] if stock_grid else [])
+                attempts += [(dense,size,k,None) for k in range(1,ORIGIN_SHIFTS)]
+            continue
         break
     else:
-        raise ImportError('Cannot fit this mesh into the spatial collision envelope.\n'+'\n'.join(errors))
+        if fallback is None:
+            raise ImportError('Cannot fit this mesh into the spatial collision envelope.\n'+'\n'.join(errors))
+        dense,size,slivers,segments,shared,boundary,seams,raw,model,wet = fallback
+        notes += (false_water_note(wet),)
     if slivers:
         notes += (f'{len(slivers)} clipped sliver(s) thinner than one game unit were dropped at cell borders '
                   f'(longest {max(slivers):,} units). If a gap shows up near a cell border, move or '
@@ -755,7 +818,7 @@ def _check_helpers(model: LevelModel, baseline: LevelModel | None = None) -> Non
 def _grid_parameters(model: LevelModel, baseline: LevelModel | None = None) -> tuple[int,tuple[int,int],tuple[tuple[int,int],...]]:
     boxes = [tuple(map(int,(*s.bounds.minimum,*s.bounds.maximum))) for s in model.segments]
     size = boxes[0][3]-boxes[0][0]-2
-    if size not in CELL_SIZES or len(boxes)>MAX_SEGMENTS:
+    if not CELL_SIZES[-1] <= size <= CELL_SIZES[0] or len(boxes)>MAX_SEGMENTS:
         raise ImportError('Unsupported spatial grid/segment count')
     origin = min(b[0]+1 for b in boxes),min(b[2]+1 for b in boxes)
     cells = []
@@ -822,7 +885,7 @@ def validate_segmented_track(original: bytes, raw: bytes, refs: tuple[TextureRef
         vertices=tuple(struct.iter_unpack('>hhhBBBB',raw[vp:vp+10*s.vertex_count]))
         triangles=tuple(struct.iter_unpack('>BBBBhhhhhh',raw[tp:tp+16*s.triangle_count]))
         batches=tuple(BATCH_STRUCT.iter_unpack(raw[bp:bp+12*len(s.batches)]))
-        opaque=0;transparent_seen=False;helper_seen=False
+        opaque=0;transparent_seen=False;helper_seen=False;decal_seen=False
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
             if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset
                     or not _importable_flags(b.flags)
@@ -833,12 +896,14 @@ def validate_segmented_track(original: bytes, raw: bytes, refs: tuple[TextureRef
                 continue
             if helper_seen:raise ImportError('Collision helper batches must follow rendered batches')
             transparent=not renders_opaque(refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
-            if not transparent and transparent_seen:raise ImportError('Invalid segmented render pass order')
+            if not transparent and (transparent_seen or (decal_seen and not b.flags&DECAL)):
+                raise ImportError('Invalid segmented render pass order')
+            decal_seen |= not transparent and bool(b.flags&DECAL)
             opaque+=not transparent;transparent_seen |= transparent
         if any(t[0] not in (0,0x40) for t in triangles):raise ImportError('Invalid segmented face flags')
         facets,_,_ = collision_facets(s.vertices[s.indices],batch_collidable(s,_owned_counts(model)[s.index]))
         box=tuple(map(int,(*s.bounds.minimum,*s.bounds.maximum)))
-        segments.append(_Segment(vertices,triangles,batches,opaque,box,facets))
+        segments.append(_Segment(vertices,triangles,batches,opaque,box,facets,void_flag(box,void_boxes(original))))
     envelope=_bounds(base,np.concatenate([s.vertices[s.indices] for s in model.segments]))
     if any((s.bounds[1],s.bounds[4])!=(envelope[1],envelope[4]) for s in segments):
         raise ImportError('Segment vertical bounds do not match the generated envelope')
@@ -882,6 +947,9 @@ def validate_imported_structure(original: bytes, raw: bytes, refs: tuple[Texture
         permitted.update((b.width,b.height,b.format) for b in base.textures if b.texture_id==t.texture_id)
         if (t.width,t.height,t.format) not in permitted:
             raise ImportError('Invalid imported texture metadata')
+    pointer = struct.unpack_from('>I',raw,4)[0]
+    if any(struct.unpack_from('>I',raw,pointer+s.index*0x44+0x3C)[0] not in (0,VOID_SEGMENT) for s in model.segments):
+        raise ImportError('Imported segment void flags are invalid')
     for s in model.segments:
         for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
             if (b.texture_index==255 or b.texture_index>=len(model.textures) or b.vertex_override or b.texture_offset

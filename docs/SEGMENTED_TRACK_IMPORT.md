@@ -118,6 +118,9 @@ triangulation retains boundary points, avoiding extra gaps at cell junctions.
 Each cell's batches retain24-vertex/16-face source-compatible limits and opaque-before-
 translucent ordering. A cell needing more than255 opaque batches (the game's byte
 field) makes Automatic try the next cell size. A balanced X/Z BSP orders the occupied cells.
+A layout that puts water at two heights in one segment (see "One water level per
+segment" in CUSTOM_TRACK_IMPORT.md) makes Automatic try the stock segment grid and
+shifted grid origins first; cell sizes between 512 and 4,096 are valid.
 
 Serialized8-byte facet records reference local base/neighbor planes. For an edge
 crossing a segment seam, the neighboring triangle is copied as a **collision

@@ -19,8 +19,8 @@ import numpy as np
 
 from src.core.geometry import TRACK_HEAP, collision_base_planes, verify_geometry_stream
 from src.core.level_model import LevelModel, TextureInfo, BATCH_STRUCT
-from src.core.materials import (CARRIED_BATCH_FLAGS, HELPER_BATCH_FLAGS, TEX_ANIM, TextureReference, SURFACES,
-    collidable_batch, material_base_name, material_flags, renders_opaque)
+from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, NO_COLLISION, TEX_ANIM, WATER,
+    TextureReference, SURFACES, collidable_batch, material_base_name, material_flags, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.obj_units import GAME_UNITS_PER_OBJ_UNIT
 from src.core.track_rebuild import RuntimeTrack, runtime_track
@@ -38,7 +38,7 @@ MAX_DENSE_CELL_FACES = 2000
 # imported baseline; older baselines that are no longer canonical are then
 # checked structurally instead of byte-for-byte (see track_segments).
 # 2: whole-repeat UV wrapping, relaxed collision topology, dropped degenerate faces.
-COMPILER_VERSION = 2
+COMPILER_VERSION = 3
 
 
 class ImportError(ValueError):
@@ -392,9 +392,31 @@ def wrap_uvs(texels: Sequence[tuple[float,float]], width: int, height: int,
     return [value for pair in zip(us,vs) for value in pair]
 
 
+VOID_SEGMENT = 2  # LevelModelSegment 0x3C bit read by the void renderer (tracks.c:571).
+
+
+def void_boxes(template: bytes) -> tuple[tuple[int,int,int,int],...]:
+    """XZ boxes (x1,z1,x2,z2) of the stock segments flagged for the void renderer.
+
+    Levels with useVoid fill everything a slice 250 units ahead of the camera
+    does not cross with collidable geometry or a flagged segment box. Stock
+    tracks flag the segments around their non-collidable seas."""
+    model = LevelModel.from_bytes(template)
+    pointer = struct.unpack_from('>I',template,4)[0]
+    return tuple((int(s.bounds.minimum[0]),int(s.bounds.minimum[2]),int(s.bounds.maximum[0]),int(s.bounds.maximum[2]))
+                 for s in model.segments if struct.unpack_from('>I',template,pointer+s.index*0x44+0x3C)[0] & VOID_SEGMENT)
+
+
+def void_flag(bounds: Sequence[int], boxes: Sequence[tuple[int,int,int,int]]) -> int:
+    """VOID_SEGMENT when an imported segment box (x1,y1,z1,x2,y2,z2) overlaps a
+    flagged stock box, so void coverage is never smaller than the original's."""
+    x1,_,z1,x2,_,z2 = bounds
+    return VOID_SEGMENT if any(min(x2,b[2])>max(x1,b[0]) and min(z2,b[3])>max(z1,b[1]) for b in boxes) else 0
+
+
 def _assemble(template: bytes, textures: tuple[TextureInfo,...], vertices: Sequence[tuple[int,...]],
               triangles: Sequence[tuple[int,...]], batches: Sequence[tuple[int,...]], opaque: int,
-              bounds: tuple[int,...], facets: np.ndarray) -> bytes:
+              bounds: tuple[int,...], facets: np.ndarray, void: int = 0) -> bytes:
     """Canonical zero-padded serialized layout, with source runtime members zeroed."""
     output = bytearray(template[:0x4C])
     def append(data: bytes) -> int:
@@ -415,6 +437,7 @@ def _assemble(template: bytes, textures: tuple[TextureInfo,...], vertices: Seque
     struct.pack_into('>6I',output,0,texture_pointer,segment_pointer,box_pointer,empty_pointer,pvs_pointer,empty_pointer)
     # numberOfAnimatedTextures (0x1E): track_tex_anim runs only when it is nonzero.
     struct.pack_into('>4h',output,0x18,len(textures),1,0,sum(1 for b in batches if b[6]&TEX_ANIM))
+    struct.pack_into('>I',output,segment_pointer+0x3C,void)
     x0,y0,z0,x1,y1,z1 = bounds
     struct.pack_into('>6h',output,0x3C,x0,x1,y0,y1,z0,z1)
     struct.pack_into('>i',output,0x48,len(output))
@@ -500,7 +523,9 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
                         tuple(verts),tuple(uv)))
     if not records:
         raise ImportError('Every triangle collapses after rounding to game units; check the import scale')
-    records.sort(key=lambda r:(r[0],r[1],r[2]))
+    # Decals draw over surfaces already in the depth buffer, so they follow every
+    # other first-pass batch, as in all 55 stock tracks.
+    records.sort(key=lambda r:(r[0],bool(r[2]&DECAL),r[1],r[2]))
     vertices: list[tuple[int,...]] = []
     triangles: list[tuple[int,...]] = []
     batches: list[tuple[int,...]] = []
@@ -538,12 +563,16 @@ def compile_obj(mesh: ObjMesh, template: bytes, refs: Sequence[TextureReference]
     header = bytearray(template[:0x4C])
     for f in MINIMAP_FIELDS:
         header[f.offset:f.offset+f.size] = (appearance or template)[f.offset:f.offset+f.size]
-    raw = _assemble(bytes(header),current.textures,vertices,triangles,batches,opaque,bounds,facets)
+    raw = _assemble(bytes(header),current.textures,vertices,triangles,batches,opaque,bounds,facets,
+                    void_flag(bounds,void_boxes(template)))
     from src.core.editing import compress_asset
     runtime = validate_import_runtime(LevelModel.from_bytes(raw))
     packed = compress_asset(raw)
     if not _staging:
         verify_geometry_stream(raw,packed)
+        wet = false_water(LevelModel.from_bytes(raw))
+        if wet:
+            notes += (false_water_note(wet),)
     return CompiledTrack(raw,len(triangles),len(vertices),len(batches),shared,boundary,runtime.byte_size,len(packed),notes=notes)
 
 
@@ -557,6 +586,100 @@ def batch_collidable(segment, count: int | None = None) -> np.ndarray:
     if count is not None:
         mask[count:] = True
     return mask
+
+
+WATER_SURFACES = (11, 15)  # Calm water surfaces, read even from hidden/no-collision batches.
+
+
+def _xz_area(tri: np.ndarray) -> float:
+    return abs((tri[1,0]-tri[0,0])*(tri[2,2]-tri[0,2])-(tri[2,0]-tri[0,0])*(tri[1,2]-tri[0,2]))/2
+
+
+def false_water(model: LevelModel, depth: int = 10) -> tuple[tuple[int,int,tuple[int,int,int],float],...]:
+    """Faces at the wrong water level: (segment, water level, sample point, XZ area).
+
+    func_8002C71C stores the highest first-vertex Y of a segment's Water
+    batches, and get_level_segment_waves adds a water plane at that height for
+    the whole segment. Reported: flat Water faces more than 16 units from
+    their segment's level (that water floats at the wrong height, or not at
+    all), and collidable floor that is dry next to its nearest water surface
+    (at or above it, within `depth`) yet more than `depth` units below its
+    segment's level. Both happen when water at two heights shares a segment;
+    stock tracks keep them apart. Floor below its nearest water (lake beds,
+    shallow shores) is left alone.
+    """
+    water = []
+    for s in model.segments:
+        for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
+            if e.faces_offset > b.faces_offset and (b.flags & WATER or (0 <= b.texture_index < len(model.textures)
+                    and model.textures[b.texture_index].surface_type in WATER_SURFACES)):
+                water.append(s.vertices[s.indices[b.faces_offset:e.faces_offset]])
+    if not water:
+        return ()
+    tris = np.concatenate(water).astype(np.float64)
+    corners = tris[:,:,[0,2]]
+    levels = tris[:,:,1].mean(axis=1)
+    found = []
+    for s in model.segments:
+        heights = [int(s.vertices[b.vertices_offset][1]) for b in s.batches if b.flags & WATER]
+        if not heights:
+            continue
+        level = max(heights)
+        # Water at another height in the same segment: the game uses `level` there.
+        for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
+            if b.flags & WATER:
+                surface = s.vertices[s.indices[b.faces_offset:e.faces_offset]].astype(np.float64)
+                up = np.cross(surface[:,1]-surface[:,0],surface[:,2]-surface[:,0])
+                flat = np.abs(up[:,1]) > .9*np.linalg.norm(up,axis=1)  # Not waterfalls.
+                for tri in surface[flat & (np.abs(surface[:,:,1].mean(axis=1)-level) > 16)]:
+                    found.append((s.index,level,tuple(int(round(v)) for v in tri.mean(axis=0)),_xz_area(tri)))
+        floors = []
+        for b,e in zip(s.batches,(*s.batches[1:],s.terminal_batch)):
+            if (b.flags & (NO_COLLISION|WATER) or not 0 <= b.texture_index < len(model.textures)
+                    or model.textures[b.texture_index].surface_type in WATER_SURFACES):
+                continue
+            floors.append(s.vertices[s.indices[b.faces_offset:e.faces_offset]])
+        if not floors:
+            continue
+        faces = np.concatenate(floors).astype(np.float64)
+        normal = np.cross(faces[:,1]-faces[:,0],faces[:,2]-faces[:,0])
+        faces = faces[normal[:,1] > .3*np.linalg.norm(normal,axis=1)]
+        if not len(faces):
+            continue
+        centre = faces.mean(axis=1,keepdims=True)
+        samples = np.concatenate((faces,centre,(faces+np.roll(faces,1,axis=1))/2),axis=1)*.9+centre*.1
+        owner = np.repeat(np.arange(len(faces)),samples.shape[1])
+        points = samples.reshape(-1,3)
+        below = points[:,1] < level-depth
+        if not below.any():
+            continue
+        points,owner = points[below],owner[below]
+        nearest = np.empty(len(points))
+        for start in range(0,len(points),512):
+            q = points[start:start+512,None,None,[0,2]]          # (m,1,1,2)
+            a = corners[None]                                    # (1,w,3,2)
+            b2 = np.roll(corners,-1,axis=1)[None]
+            edge = b2-a
+            t = np.clip(((q-a)*edge).sum(-1)/np.maximum((edge*edge).sum(-1),1e-9),0,1)
+            distance = np.linalg.norm(q-(a+t[...,None]*edge),axis=-1).min(axis=-1)   # (m,w)
+            cross = edge[...,0]*(q-a)[...,1]-edge[...,1]*(q-a)[...,0]                 # (m,w,3)
+            inside = (cross >= 0).all(axis=-1) | (cross <= 0).all(axis=-1)
+            distance[inside] = 0
+            closest = distance.min(axis=1,keepdims=True)
+            nearest[start:start+512] = np.where(distance <= closest+1e-6,levels[None],-np.inf).max(axis=1)
+        dry = points[:,1] >= nearest-depth
+        for face in np.unique(owner[dry]):
+            point = points[dry][owner[dry]==face][0]
+            found.append((s.index,level,tuple(int(round(v)) for v in point),_xz_area(faces[face])))
+    return tuple(found)
+
+
+def false_water_note(found: Sequence[tuple[int,int,tuple[int,int,int],float]]) -> str:
+    segment,level,point,_ = found[0]
+    return (f'{len(found)} face(s) get the wrong water level (first: segment {segment}, level {level}, at {point}). '
+            'The game uses one water level per segment: dry floor below it is treated as underwater, and water '
+            'at another height in that segment floats at that level or not at all. No cell layout keeps these '
+            'water surfaces apart; move one of them, or raise the floor there.')
 
 
 def validate_import_runtime(model: LevelModel) -> RuntimeTrack:
@@ -597,7 +720,7 @@ def validate_compiled_track(original: bytes, raw: bytes, refs: tuple[TextureRefe
     triangles = tuple(struct.iter_unpack('>BBBBhhhhhh',raw[tp:tp+s.triangle_count*16]))
     batches = tuple(BATCH_STRUCT.iter_unpack(raw[bp:bp+len(s.batches)*12]))
     opaque = 0
-    transparent_seen = False
+    transparent_seen = decal_seen = False
     for i,b in enumerate(s.batches):
         following = (*s.batches[1:],s.terminal_batch)[i]
         if (b.texture_index==255 or b.vertex_override or b.misc_data!=255 or b.texture_offset
@@ -607,8 +730,9 @@ def validate_compiled_track(original: bytes, raw: bytes, refs: tuple[TextureRefe
             raise ImportError('Imported batch exceeds the static microcode envelope')
         transparent = not renders_opaque(refs[model.textures[b.texture_index].texture_id].translucent,b.flags)
         if not transparent:
-            if transparent_seen:
-                raise ImportError('Imported batches must preserve opaque/transparent pass order')
+            if transparent_seen or (decal_seen and not b.flags & DECAL):
+                raise ImportError('Imported batches must preserve opaque/decal/transparent pass order')
+            decal_seen |= bool(b.flags & DECAL)
             opaque += 1
         transparent_seen |= transparent
     if any(t[0] not in (0,0x40) for t in triangles):
@@ -618,7 +742,8 @@ def validate_compiled_track(original: bytes, raw: bytes, refs: tuple[TextureRefe
         raise ImportError('Degenerate imported triangle')
     facets,_,_ = collision_facets(points,batch_collidable(s))
     bounds = _bounds(base,points)
-    expected_raw = _assemble(bytes(template),model.textures,vertices,triangles,batches,opaque,bounds,facets)
+    expected_raw = _assemble(bytes(template),model.textures,vertices,triangles,batches,opaque,bounds,facets,
+                             void_flag(bounds,void_boxes(original)))
     if raw != expected_raw:
         raise ImportError('Imported layout, collision links, bounds, visibility or protected metadata is not canonical')
     validate_import_runtime(model)

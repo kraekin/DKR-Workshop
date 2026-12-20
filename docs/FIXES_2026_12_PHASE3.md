@@ -72,6 +72,21 @@ and water stopped being water.
   "Batch flags".
 - Stock round trip with flags: all 55 tracks still import.
 
+Second test ROM, three more issues traced to the import (compiler version 3):
+- **Whale Bay waterfall partly missing:** decal batches were sorted among the
+  other first-pass batches, so some drew before the surface under them. Decals
+  now follow every other first-pass batch, as in all 55 stock tracks.
+- **Crescent Island "in water" on a beach:** a large cell held water at -2358
+  and -2227; the game uses one water level per segment (the highest), so the
+  beach between them was underwater. Layouts are now checked for this, and
+  Automatic tries the stock grid (2,551 units here, 24 segments as in the
+  original) and shifted origins until the levels are apart.
+- **Central Area black screen areas:** the hub uses the game's void fill, which
+  stock tracks bound with a segment flag (0x3C bit 2) around the sea. Imports
+  wrote 0; once the sea kept its No collision flag, the void showed through.
+  Imported segments now get the flag where they overlap flagged stock segments.
+- Baselines from compiler versions 1 and 2 still load (structural checks).
+
 ## Tiled UVs (M8)
 On wrapping textures, whole texture repeats are removed per triangle before the
 s10.5 range check. Ordinary tiling (U 0→100) now fits. Triangles that already
