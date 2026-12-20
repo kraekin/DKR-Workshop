@@ -106,6 +106,10 @@ class SectionSpec:
                   section and its table are rebuilt with ``rebuild_indexed``.
       ``record``  a section without an index table, edited as one entry
                   (index 0) that keeps its size, such as the raw ID lists.
+      ``blocks``  a section with its own table format (menu and game text):
+                  ``split(table, data)`` cuts the stored entries out and
+                  ``join(table, data, updates)`` rebuilds both sections.
+                  Entries may change size; none can be added.
     ``validate`` raises ValueError for bytes the game cannot use. It receives
     the session, the entry index, the original entry and the candidate.
     ``validate_append`` does the same for a new entry (original is empty).
@@ -120,13 +124,20 @@ class SectionSpec:
     align_data: int = 16
     notes: tuple[str, ...] = field(default=())
     describe: Describer | None = None
+    table: AssetType | None = None
+    split: Callable[[bytes, bytes], tuple[bytes, ...]] | None = None
+    join: Callable[[bytes, bytes, Mapping[int, bytes]], tuple[bytes, bytes]] | None = None
 
     def changes(self, index: int, original: bytes, raw: bytes) -> tuple[str, ...]:
         return self.describe(index, original, raw) if self.describe is not None else byte_changes(original, raw)
 
     def __post_init__(self) -> None:
-        if self.kind not in ("fixed", "indexed", "record"):
+        if self.kind not in ("fixed", "indexed", "record", "blocks"):
             raise ValueError(f"Unknown section writer kind {self.kind!r}")
+        if self.kind == "blocks":
+            if self.table is None or self.split is None or self.join is None or self.max_appends:
+                raise ValueError("Block sections need a table, split and join, and cannot grow")
+            return
         if self.kind != "record" and self.section not in INDEX_TABLES:
             raise ValueError(f"{self.section.name} has no plain index table")
         if self.kind == "record" and self.section in INDEX_TABLES:

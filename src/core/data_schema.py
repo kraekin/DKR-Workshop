@@ -251,7 +251,7 @@ class Schema:
         if len(set(keys)) != len(keys):
             raise ValueError(f"{self.title}: duplicate field keys")
         for item in self.header:
-            if item.offset + item.size > self.start:
+            if self.bases is None and item.offset + item.size > self.start:
                 raise ValueError(f"{self.title}: header field {item.key} overlaps the records")
         for triple in self.colours:
             for key in triple:

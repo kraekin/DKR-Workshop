@@ -350,7 +350,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         if not _generic(section):
             raise EditError(f'Editing {section.name} is not enabled')
         spec = SECTION_SPECS[section]
-        last = 0 if spec.kind == 'record' else session.rom.count(section) - 1
+        last = session.stored_count(section) - 1
         key = section, _integer(row.get('index'), 0, last)
         if key in section_keys:
             raise EditError('Duplicate section edit')

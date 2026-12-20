@@ -31,6 +31,12 @@ from src.core.id_lists import register_id_lists
 from src.core.particles import register_particles
 register_id_lists()  # Phase 7: HUD, menu, weather and particle-sprite ID lists.
 register_particles()  # Phase 7: particle descriptors and emitters (sections 41/43).
+from src.core.fonts import register_fonts
+from src.core.game_text import register_game_text
+from src.core.menu_text import register_menu_text
+register_fonts()  # Phase 8: font metrics (section 44).
+register_menu_text()  # Phase 8: menu strings (sections 8/9).
+register_game_text()  # Phase 8: textboxes and subtitles (sections 6/7).
 from src.core.misc_tables import set_level_names
 from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.level_header import LevelHeader, LevelNames, load_level_catalog
@@ -329,7 +335,8 @@ class EditSession:
         self._structures: dict[int, tuple[EntryIdentity, ...]] = {}
         self._next_identity: dict[int, int] = {}
         self._object_catalog: tuple[ObjectTemplate, ...] | None = None
-        self._name_fonts: tuple[NameFont,...] | None = None
+        self._name_fonts: tuple[bytes, tuple[NameFont,...]] | None = None
+        self._block_cache: dict[AssetType, tuple[bytes, ...]] = {}
         self._object_resources: ObjectResources | None = None
         self.structure_warnings: tuple[str, ...] = ()
         self.experiment_name = ""
@@ -586,8 +593,28 @@ class EditSession:
         original = self.original_asset(section, index)
         return self._assets.get((section, index), original)
 
+    def stored_count(self, section: AssetType) -> int:
+        """Entries the ROM itself stores for a registered section (no appended ones)."""
+        spec = self.section_spec(section)
+        if spec.kind == "record":
+            return 1
+        if spec.kind == "blocks":
+            return len(self._blocks(spec))
+        return self.rom.count(section)
+
+    def _blocks(self, spec: SectionSpec) -> tuple[bytes, ...]:
+        cached = self._block_cache.get(spec.section)
+        if cached is None:
+            assert spec.split is not None and spec.table is not None
+            cached = spec.split(self.rom.section(spec.table), self.rom.section(spec.section))
+            self._block_cache[spec.section] = cached
+        return cached
+
     def original_asset(self, section: AssetType, index: int) -> bytes:
         spec = SECTION_SPECS.get(section)
+        if spec is not None and spec.kind == "blocks":
+            blocks = self._blocks(spec)
+            return blocks[_integer(index, 0, len(blocks) - 1)]
         if spec is not None and spec.kind != "record" and index >= self.rom.count(section):
             appended = self._section_appends.get(section, ())
             return appended[_integer(index - self.rom.count(section), 0, len(appended) - 1)]
@@ -1001,9 +1028,7 @@ class EditSession:
 
     def section_count(self, section: AssetType) -> int:
         """Entries in a section, including appended ones."""
-        if self.section_spec(section).kind == "record":
-            return 1
-        return self.rom.count(section) + len(self._section_appends.get(section, ()))
+        return self.stored_count(section) + len(self._section_appends.get(section, ()))
 
     def section_appends(self, section: AssetType) -> tuple[bytes, ...]:
         return self._section_appends.get(section, ())
@@ -1015,7 +1040,7 @@ class EditSession:
             _integer(index, 0, 0)
         else:
             _integer(index, 0, self.section_count(spec.section) - 1)
-        appended = spec.kind != "record" and index >= self.rom.count(spec.section)
+        appended = index >= self.stored_count(spec.section)
         original = b"" if appended else self.original_asset(spec.section, index)
         if spec.kind in ("fixed", "record") and len(raw) != len(original):
             raise EditError(f"{spec.label} entries keep their size ({len(original)} B)")
@@ -1032,23 +1057,23 @@ class EditSession:
         """Replace one entry of a registered section, as one undoable step."""
         spec = self.section_spec(section)
         label = label or f"Edit {spec.label} {index}"
-        if spec.kind != "record" and index >= self.rom.count(section):
+        if index >= self.stored_count(section):
             self._validate_section_entry(spec, index, raw)
             entries = list(self.section_appends(section))
-            entries[index - self.rom.count(section)] = raw
+            entries[index - self.stored_count(section)] = raw
             return self.set_section_appends(section, tuple(entries), label)
         return self._replace_asset((section, index), raw, label)
 
     def set_section_entries(self, section: AssetType, updates: dict[int, bytes], label: str) -> bool:
         """Replace several stored entries of one section as one undoable step."""
         spec = self.section_spec(section)
-        if spec.kind != "record" and any(i >= self.rom.count(section) for i in updates):
+        if any(i >= self.stored_count(section) for i in updates):
             raise EditError("Change appended entries one at a time")
         return self._replace_assets({(section, i): raw for i, raw in updates.items()}, label)
 
     def revert_section_entry(self, section: AssetType, index: int) -> bool:
         spec = self.section_spec(section)
-        if spec.kind != "record" and index >= self.rom.count(section):
+        if index >= self.stored_count(section):
             raise EditError("Appended entries have no original; remove them instead")
         return self._replace_asset((section, index), self.original_asset(section, index),
                                    f"Revert {spec.label} {index}")
@@ -1130,8 +1155,11 @@ class EditSession:
 
     @property
     def name_fonts(self) -> tuple[NameFont,...]:
-        if self._name_fonts is None:self._name_fonts=load_name_fonts(self.rom.section(AssetType.FONTS))
-        return self._name_fonts
+        # Follows font edits (section 44), so course names are checked against the fonts that will ship.
+        raw = self.asset_source.section(AssetType.FONTS)
+        if self._name_fonts is None or self._name_fonts[0] != raw:
+            self._name_fonts = raw, load_name_fonts(raw)
+        return self._name_fonts[1]
 
     def course_names(self, index: int) -> LevelNames:
         return NameRecord.parse(self.current_asset(AssetType.LEVEL_NAMES,index)).values
@@ -1752,6 +1780,20 @@ class EditSession:
             else:
                 diffs.append(AssetDiff(int(section), index, f"{section.name} {index}", len(base), len(raw), len(base), len(raw), uses, changes))
         for section, spec in sorted(SECTION_SPECS.items()):
+            if spec.kind != "blocks":
+                continue
+            updates = {i: raw for (s, i), raw in self._assets.items() if s == section}
+            if not updates:
+                continue
+            assert spec.table is not None and spec.join is not None
+            for i, raw in sorted(updates.items()):
+                self._validate_asset((section, i), raw)
+                base = self.original_asset(section, i)
+                diffs.append(AssetDiff(int(section), i, f"{spec.label} {i}", len(base), len(raw), len(base), len(raw),
+                                       (), spec.changes(i, base, raw)))
+            sections[int(spec.table)], sections[int(section)] = spec.join(
+                sections[int(spec.table)], sections[int(section)], updates)
+        for section, spec in sorted(SECTION_SPECS.items()):
             if spec.kind != "indexed" or section in WRITABLE_ASSETS:
                 continue
             updates = {i: raw for (s, i), raw in self._assets.items() if s == section}
@@ -1985,7 +2027,7 @@ class EditedRom(RomImage):
             return self.session.current_asset(asset_type,index)
         spec = SECTION_SPECS.get(asset_type)
         if spec is not None and asset_type not in WRITABLE_ASSETS and (
-                spec.kind == "record" or index >= self.session.rom.count(asset_type)):
+                spec.kind in ("record", "blocks") or index >= self.session.rom.count(asset_type)):
             return self.session.current_asset(asset_type, index)
         if asset_type == AssetType.LEVEL_OBJECT_MAPS and index in self.session._modified:
             raw = _raw_map(self.session.current_map(index))

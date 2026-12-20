@@ -15,11 +15,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from src.core import ai_behaviour, magic_codes, misc_tables, particles
+from src.core import ai_behaviour, game_text, magic_codes, menu_text, misc_tables, particles
 from src.core.data_schema import SECTION_DESCRIPTIONS, Field, Schema, schema_for, section_title
 from src.core.editing import EditSession
 from src.core.rom import INDEX_TABLES, AssetError, AssetType, RomImage
 from src.core.section_writer import SECTION_SPECS
+from src.ui.text_pages import GameTextPage, GlyphPainter, MenuTextPage
 
 ROLE = int(Qt.ItemDataRole.UserRole)
 MAX_HEX_BYTES = 64 * 1024  # Larger entries show their first 64 KiB.
@@ -419,6 +420,13 @@ class GameDataWindow(QDialog):
         self.codes_space.setWordWrap(True)
         codes.addWidget(self.codes_space)
         self.pages.addWidget(self.codes_page)
+        self.glyphs = GlyphPainter(self.session)
+        self.menu_page = MenuTextPage(self.glyphs, self.pages)
+        self.menu_page.commit.connect(self.commit_menu_string)
+        self.pages.addWidget(self.menu_page)
+        self.text_page = GameTextPage(self.glyphs, self.pages)
+        self.text_page.apply.connect(self.apply_game_text)
+        self.pages.addWidget(self.text_page)
         self.hex = QPlainTextEdit(self.pages)
         self.hex.setObjectName("gameDataHex")
         self.hex.setAccessibleName("Entry bytes")
@@ -498,6 +506,8 @@ class GameDataWindow(QDialog):
             return "Editable"
         if self._is_codes(section, index):
             return "Codes"
+        if section in (AssetType.MENU_TEXT, AssetType.GAME_TEXT):
+            return "Text"
         return "Table" if schema_for(section, index) is not None else ""
 
     @staticmethod
@@ -509,6 +519,13 @@ class GameDataWindow(QDialog):
         title = schema.title if schema is not None else misc_tables.TITLES.get(entry, "") if section == AssetType.MISC else ""
         if section == AssetType.AI_BEHAVIOUR:
             title = ai_behaviour.preset_name(entry)
+        if section == AssetType.MENU_TEXT and section in SECTION_SPECS:
+            return menu_text.LANGUAGES[entry] if entry < len(menu_text.LANGUAGES) else str(entry)
+        if section == AssetType.GAME_TEXT and section in SECTION_SPECS:
+            raw = self.session.current_asset(section, entry)
+            first = game_text.first_line(raw, game_text.is_subtitle(self.session.rom.section(AssetType.GAME_TEXT_TABLE), entry)) \
+                if entry // game_text.PER_LANGUAGE in game_text.EDITABLE_LANGUAGES else ""
+            return game_text.label(entry) + (f"  “{first[:28]}”" if first else "")
         return f"{entry}" + (f"  {title}" if title else "")
 
     def _expand(self, item: QTreeWidgetItem) -> None:
@@ -603,7 +620,7 @@ class GameDataWindow(QDialog):
         if editable:
             spec = SECTION_SPECS[section]
             details.append(f"Read by {spec.source}" if spec.source else "")
-            appended = spec.kind != "record" and index >= self.session.rom.count(section)
+            appended = index >= self.session.stored_count(section)
             details.append("New entry" if appended else "Edited" if raw != self.session.original_asset(section, index) else "Original")
         else:
             details.append("View only")
@@ -612,13 +629,28 @@ class GameDataWindow(QDialog):
         if self._is_codes(section, index):
             self._fill_codes(raw)
             self.pages.setCurrentWidget(self.codes_page)
+        elif editable and section == AssetType.MENU_TEXT:
+            self.menu_page.show_block(index, raw, self.session.original_asset(section, index))
+            self.pages.setCurrentWidget(self.menu_page)
+            self.status.setText("\n".join(menu_text.warnings(self.session, raw, self.session.original_asset(section, index))
+                                          if index in menu_text.EDITABLE else ()) or
+                                "Edit a string in the table. Only English and French can be chosen in the USA game; "
+                                "German is reachable through save data.")
+        elif editable and section == AssetType.GAME_TEXT:
+            subtitle = game_text.is_subtitle(self.session.rom.section(AssetType.GAME_TEXT_TABLE), index)
+            editable_text = index // game_text.PER_LANGUAGE in game_text.EDITABLE_LANGUAGES
+            self.text_page.show_entry(raw, subtitle, editable_text)
+            self.pages.setCurrentWidget(self.text_page)
+            found = game_text.warnings(self.session, index, raw) if editable_text else ()
+            self.status.setText("\n".join(("Check: " + w for w in found)) or
+                                ("Voice subtitle" if subtitle else "Textbox") + f" · {len(raw)} B")
         elif self.schema is not None:
             self._fill_table(raw)
             self.pages.setCurrentWidget(self.table_page)
         else:
             self.hex.setPlainText(hex_dump(raw))
             self.pages.setCurrentWidget(self.hex)
-        appended = editable and SECTION_SPECS[section].kind != "record" and index >= self.session.rom.count(section)
+        appended = editable and index >= self.session.stored_count(section)
         self.revert.setEnabled(editable and not appended and raw != self.session.original_asset(section, index))
         spec = SECTION_SPECS.get(section)
         growable = spec is not None and spec.kind == "indexed" and spec.max_appends > 0
@@ -696,7 +728,7 @@ class GameDataWindow(QDialog):
 
     def _original(self) -> bytes | None:
         assert self.section is not None and self.index is not None
-        appended = SECTION_SPECS[self.section].kind != "record" and self.index >= self.session.rom.count(self.section)
+        appended = self.index >= self.session.stored_count(self.section)
         return None if appended else self.session.original_asset(self.section, self.index)
 
     def _fill_table(self, raw: bytes) -> None:
@@ -717,8 +749,11 @@ class GameDataWindow(QDialog):
             self._set_headers(self.header_table, schema.header)
             self._fill_row(self.header_table, 0, schema.header, raw, original, 0)
             self._fit_columns(self.header_table)
+            wide = sum(self.header_table.columnWidth(c) for c in range(self.header_table.columnCount())) \
+                + self.header_table.verticalHeader().width() > self.header_table.width()
             self.header_table.setFixedHeight(self.header_table.horizontalHeader().height()
-                                             + self.header_table.rowHeight(0) + 2 * self.header_table.frameWidth())
+                                             + self.header_table.rowHeight(0) + 2 * self.header_table.frameWidth()
+                                             + (self.header_table.horizontalScrollBar().sizeHint().height() if wide else 0))
         self.table.clear()
         self.transposed = count == 1 and len(schema.fields) > 8
         if self.transposed:
@@ -897,6 +932,41 @@ class GameDataWindow(QDialog):
             self.status.setText(f"Not changed: {error}")
             return False
         self._after_change()
+        return changed
+
+    def commit_menu_string(self, row: int, text: str) -> bool:
+        """Change one menu string of the selected language."""
+        if self.section != AssetType.MENU_TEXT or self.index is None:
+            return False
+        raw = self.session.current_asset(AssetType.MENU_TEXT, self.index)
+        try:
+            updated = menu_text.with_string(raw, row, text)
+            changed = self.session.set_section_entry(AssetType.MENU_TEXT, self.index, updated,
+                f"Edit {menu_text.LANGUAGES[self.index]} menu text {menu_text.label(row)}")
+        except ValueError as error:
+            self._show_entry()
+            self.status.setText(f"Not changed: {error}")
+            return False
+        self._after_change()
+        return changed
+
+    def apply_game_text(self, script: str) -> bool:
+        """Write the selected game text entry from its script."""
+        if self.section != AssetType.GAME_TEXT or self.index is None:
+            return False
+        subtitle = game_text.is_subtitle(self.session.rom.section(AssetType.GAME_TEXT_TABLE), self.index)
+        raw = self.session.current_asset(AssetType.GAME_TEXT, self.index)
+        try:
+            updated = game_text.from_script(raw, script, subtitle)
+            changed = self.session.set_section_entry(AssetType.GAME_TEXT, self.index, updated,
+                f"Edit game text {game_text.label(self.index)}")
+        except ValueError as error:
+            self.status.setText(f"Not changed: {error}")
+            return False
+        self._after_change()
+        item = self.tree.currentItem()
+        if item is not None and item.data(0, ROLE) == (int(AssetType.GAME_TEXT), self.index):
+            item.setText(0, self._entry_name(AssetType.GAME_TEXT, self.index))
         return changed
 
     def _plot_moved(self, record: int, value: float) -> None:

@@ -1,32 +1,36 @@
-# Review fixes and data editors, Phase 7 of 15 (2026-12-20)
+# Review fixes and data editors, Phase 8 of 15 (2026-12-20)
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
-Phase 5 (MISC section, magic codes) is 134a9e6, and Phase 6 (level headers,
-AI presets, object headers) is 68f037d. The user confirmed the Phase 4-6 test
-ROMs work. Details: `docs/FIXES_2026_12_PHASE1.md` to
-`docs/FIXES_2026_12_PHASE7.md`.
+Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
+presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
+lists) is 3ad7031. The user confirmed the Phase 4-7 test ROMs work. Details:
+`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE8.md`.
 
-Phase 7 (`docs/FIXES_2026_12_PHASE7.md`):
-- Particles (section 41) and emitters (43): every field named, one field per
-  row, with checks from particles.c (spawn interval at least 1, kinds, texture
-  and sprite ranges, locked runtime bits, colour cycles). New entries can be
-  added, up to 255 per table; object headers are checked against the live
-  counts.
-- A preview-only CPU particle model in the window, paired with the emitters
-  or particles object headers use.
-- HUD (17), menu (18), weather (19) and particle-sprite (47) ID lists: named
-  slots, fixed type bits, artwork pictures, frame-count and table checks.
-- Bit-mask fields and picture columns in data schemas.
-- Fixed: projects load new section entries before the object headers that
-  use them.
+Phase 8 (`docs/FIXES_2026_12_PHASE8.md`):
+- Menu text (sections 8/9): all 192 strings in English, French and German,
+  checked against the 5,120-byte load buffer and the code's fixed uses;
+  Japanese view-only.
+- Game text (sections 6/7): every textbox and voice subtitle as an editable
+  script, with a preview drawn with the game's font glyphs; size, font,
+  timer/input and line checks; Japanese view-only.
+- Fonts (section 44): metrics and every glyph's placement; course name checks
+  follow font edits. Japanese fonts stay view-only (never loaded in the USA
+  game).
+- New `blocks` writer kind for sections with their own table format.
 
-Test ROM: `artifacts/phase7-test/DKR_phase7_particles.z64` plus CHECKLIST.md.
+Test ROM: `artifacts/phase8-test/DKR_phase8_text.z64` plus CHECKLIST.md.
 
-Next: user in-game check of Phase 7, then Phase 8 (menu text, game text,
-fonts).
+Next: user in-game check of Phase 8, then Phase 9 (T.T. ghosts).
+
+## Phase 7: particles, emitters, ID lists (2026-12-20)
+
+- Particles (41) and emitters (43) with checks from particles.c; new entries
+  up to 255; preview-only particle model.
+- HUD, menu, weather and particle-sprite ID lists with artwork pictures.
+- Projects load new section entries before object headers. Commit 3ad7031.
 
 ## Phase 6: level headers, AI presets, object headers (2026-12-20)
 

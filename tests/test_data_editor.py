@@ -122,8 +122,8 @@ def test_window_lists_every_data_section_read_only(app, rom: RomImage) -> None:
     window.select_entry(AssetType.LEVEL_MODELS, 3)
     assert window.pages.currentWidget() is window.hex and window.hex.toPlainText().startswith("000000")
     assert "View only" in window.caption.text() and not window.revert.isEnabled()
-    window.select_entry(AssetType.FONTS)
-    assert window.hex.toPlainText() == hex_dump(rom.section(AssetType.FONTS))
+    window.select_entry(AssetType.JAPANESE_FONTS)
+    assert window.hex.toPlainText() == hex_dump(rom.section(AssetType.JAPANESE_FONTS))
     window.search.setText("particle")
     visible = [window.tree.topLevelItem(i).text(0) for i in range(window.tree.topLevelItemCount())
                if not window.tree.topLevelItem(i).isHidden()]

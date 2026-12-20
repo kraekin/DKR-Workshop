@@ -109,12 +109,12 @@ def test_misc_spans_are_word_offsets(rom: RomImage) -> None:
 
 def test_unregistered_sections_cannot_be_written(rom: RomImage) -> None:
     session = EditSession(rom)
-    fonts = rom.section(AssetType.FONTS)
+    glyphs = rom.section(AssetType.JAPANESE_FONTS)  # never loaded by the USA game, so never editable
     with pytest.raises(EditError, match="not enabled"):
-        session.set_section_entry(AssetType.FONTS, 0, bytes(len(fonts)))
-    assert session.original_asset(AssetType.FONTS, 0) == fonts
+        session.set_section_entry(AssetType.JAPANESE_FONTS, 0, bytes(len(glyphs)))
+    assert session.original_asset(AssetType.JAPANESE_FONTS, 0) == glyphs
     with pytest.raises(EditError):
-        session.original_asset(AssetType.FONTS, 1)
+        session.original_asset(AssetType.JAPANESE_FONTS, 1)
 
 
 def test_spec_rules_are_checked_when_registered() -> None:
