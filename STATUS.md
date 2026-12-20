@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 8 of 15 (2026-12-20)
+# Review fixes and data editors, Phase 8 of 15 (2026-12-20) — v0.30.0
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -32,7 +32,11 @@ are no longer typed by hand. The particle preview now draws each particle's
 real artwork, with animation frames, tint, opacity, size, spin, forward
 movement and trails.
 
-Next: user check of the pickers and preview, then Phase 9 (T.T. ghosts).
+The preview and curve graph are resizable (414f9eb). Released as v0.30.0
+and pushed to GitHub `main` at the user's request.
+
+Next: Phase 10 (2D textures and sprites). Phase 9 (T.T. ghosts) is deferred
+until later at the user's request.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

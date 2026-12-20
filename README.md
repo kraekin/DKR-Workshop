@@ -1,8 +1,8 @@
 # DKR Workshop
 
-**v0.28.0 · Public beta**
+**v0.30.0 · Public beta**
 
-[What's new: custom-course finishing and patch export](docs/RELEASE_NOTES_0.28.0.md).
+[What's new: game data editors, picture pickers and review fixes](docs/RELEASE_NOTES_0.30.0.md).
 
 DKR Workshop is a desktop editor for Diddy Kong Racing on Nintendo 64. Open an
 original **USA Rev 1 / USA 1.1 (`us.v80`) ROM**, edit courses and shared assets,

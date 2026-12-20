@@ -19,6 +19,10 @@ separate finishing window/entry points. This is a local v0.28.0 refinement.
 On 2026-10-31 the user explicitly authorized pushing all completed local
 v0.28.0 changes, including the unified builder and follow-up input/security
 cleanup, to GitHub. This does not authorize publishing future unrequested work.
+On 2026-12-20 the user set the version to 0.30.0 and explicitly authorized
+pushing the completed review-fix and data-editor work (Phases 0-8 plus the
+picker follow-ups) to GitHub `main`. Phase 9 (T.T. ghosts) is deferred; Phase
+10 (2D textures and sprites) is next. Later work stays local until a push is requested.
 Preserve local ROMs, research/build directories, personal test assets and running
 editors. Keep proprietary assets excluded from commits.
 
