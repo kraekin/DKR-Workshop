@@ -48,7 +48,8 @@ included: all artwork is read from your ROM.
 **Artwork**
 
 - Swap textures and sprites through PNG, one at a time or in batches, including animation sheets.
-- Edit sprite anchors and frame timing.
+- Resize textures, change their format, transparency, clamping and frames, and add new 2D textures and sprites.
+- Edit sprite anchors, frame tables and frame timing.
 
 **Game data** (Edit → Game Data…)
 
@@ -156,7 +157,7 @@ menu.
 | Edit → Course Builder… | Checkpoints and branches, AI lanes, start grid, in one draft |
 | Edit → Game Data… | MISC tables, level and object headers, particles, text, fonts |
 | Edit → Course Names… | English, German and French course names |
-| Edit → Texture & Sprite Browser… | PNG exchange, animation sheets, sprite anchors and timing |
+| Edit → Texture & Sprite Browser… | PNG exchange, animation sheets, texture rebuilds, new textures and sprites, anchors and timing |
 | Edit → Global Object Properties… | Shared object definitions and their artwork |
 | Edit → Object Models & Animation… | Model vertices and UVs, static topology, animation clips |
 

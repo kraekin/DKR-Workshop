@@ -28,11 +28,21 @@ class AssetArt:
         self.session = session
         self._frames: dict[tuple[str, int], list[np.ndarray]] = {}
         self._info: dict[tuple[str, int], tuple[int, int, int]] = {}
+        self._revision = getattr(session, "image_revision", 0)
+
+    def _check(self) -> None:
+        """Forget cached pictures once the session's textures or sprites have changed."""
+        revision = getattr(self.session, "image_revision", 0)
+        if revision != self._revision:
+            self._frames.clear()
+            self._info.clear()
+            self._revision = revision
 
     def count(self, kind: str) -> int:
         return self.session.asset_source.count(references.table_of(kind))
 
     def frames(self, kind: str, ident: int) -> list[np.ndarray]:
+        self._check()
         key = kind, ident
         if key not in self._frames:
             from src.core.image_assets import sprite_canvas
@@ -55,6 +65,7 @@ class AssetArt:
 
     def info(self, kind: str, ident: int) -> tuple[int, int, int]:
         """(width, height, frames) of an asset (0s when unreadable)."""
+        self._check()
         key = kind, ident
         if key not in self._info:
             frames = self.frames(kind, ident)

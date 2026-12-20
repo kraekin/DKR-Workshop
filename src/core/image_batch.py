@@ -203,4 +203,4 @@ def stage_image_batch(session: EditSession, manifest: Path) -> BatchImagePlan:
 def apply_image_batch(session: EditSession, plan: BatchImagePlan) -> bool:
     if any(session.current_asset(*key) != before for key, before, _ in plan.changes):
         raise ValueError("Image assets changed after preview; review the package again")
-    return session._replace_assets({key: after for key, _, after in plan.changes}, "Import image batch")
+    return session.apply_image_updates({key: after for key, _, after in plan.changes}, "Import image batch")

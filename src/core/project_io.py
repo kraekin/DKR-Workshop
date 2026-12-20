@@ -11,7 +11,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, WRITABLE_ASSETS, _integer, _raw_map
+from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, IMAGE_APPEND_SECTIONS, WRITABLE_ASSETS, _integer, _raw_map
 from src.core.geometry import geometry_changed
 from src.core.image_assets import IMAGE_SECTIONS, TEXTURE_SECTIONS
 from src.core.level_header import LevelNames
@@ -21,8 +21,9 @@ from src.core.model_editing import MODEL_ASSETS
 from src.core.object_structure import MAX_IDENTITY, state_document, state_from_document, validate_capacity
 from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS
+from src.core.texture_editing import MAX_NEW_SPRITES, MAX_NEW_TEXTURES
 
-PROJECT_VERSION = 16
+PROJECT_VERSION = 17
 # Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
 MAX_SECTION_ENTRY = 16 * 1024 * 1024
 
@@ -30,6 +31,19 @@ MAX_SECTION_ENTRY = 16 * 1024 * 1024
 def _generic(section: AssetType) -> bool:
     """Sections stored as v16 section_edits rather than older asset_edits."""
     return section in SECTION_SPECS and section not in WRITABLE_ASSETS
+
+
+def _image_rebuilt(session: EditSession, section: AssetType, index: int, raw: bytes) -> bool:
+    """True when an image edit changes more than pixels, timing or a sprite anchor (needs v17)."""
+    from src.core.image_assets import validate_sprite_edit, validate_texture_edit
+    try:
+        if section in TEXTURE_SECTIONS:
+            validate_texture_edit(session.original_asset(section, index), raw, session.rom.section(AssetType.EMPTY_14))
+        else:
+            validate_sprite_edit(session.original_asset(section, index), raw)
+    except ValueError:
+        return True
+    return False
 
 
 def _hex_entry(value: object, what: str) -> bytes:
@@ -66,6 +80,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
             continue  # Canonical variable layouts use v15 records below.
         if section==AssetType.LEVEL_MODELS and index in session._track_imports:
             continue
+        if section in IMAGE_SECTIONS and len(raw) != len(session.original_asset(section, index)):
+            continue  # Resized textures and sprite tables use the v17 records below.
         base = session.original_asset(section, index)
         asset_edits.append({"section": int(section), "index": index,
                             "encoding": "texture-decoded" if section in TEXTURE_SECTIONS else "rare-decoded" if section == AssetType.LEVEL_MODELS or section in MODEL_ASSETS else "raw",
@@ -87,9 +103,18 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
                       "base_sha1": hashlib.sha1(session.original_asset(s, i), usedforsecurity=False).hexdigest(),
                       "data": raw.hex()} for (s, i), raw in sorted(session._assets.items()) if _generic(s)]
     section_appends = [{"section": int(s), "entries": [raw.hex() for raw in entries]}
-                       for s, entries in sorted(session._section_appends.items()) if entries]
+                       for s, entries in sorted(session._section_appends.items()) if entries and _generic(s)]
+    image_appends = [{"section": int(s), "entries": [raw.hex() for raw in entries]}
+                     for s, entries in sorted(session._section_appends.items()) if entries and s in IMAGE_APPEND_SECTIONS]
+    image_rebuilds = [{"section": int(s), "index": i,
+                       "base_asset_sha1": hashlib.sha1(session.original_asset(s, i), usedforsecurity=False).hexdigest(),
+                       "encoding": "texture-decoded" if s in TEXTURE_SECTIONS else "raw", "data": raw.hex()}
+                      for (s, i), raw in sorted(session._assets.items())
+                      if s in IMAGE_SECTIONS and len(raw) != len(session.original_asset(s, i))]
+    rebuilt_images = bool(image_appends or image_rebuilds) or any(
+        s in IMAGE_SECTIONS and _image_rebuilt(session, s, i, raw) for (s, i), raw in session._assets.items())
     grown = session.rom_size != len(session.rom.data)
-    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
@@ -98,6 +123,10 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
         document['section_edits'] = section_edits
     if section_appends:
         document['section_appends'] = section_appends
+    if image_appends:
+        document['image_appends'] = image_appends
+    if image_rebuilds:
+        document['image_rebuilds'] = image_rebuilds
     if grown:
         document['rom_size'] = session.rom_size
     if rebuilds:document['object_rebuilds'] = rebuilds
@@ -119,16 +148,18 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
 def load_project(session_type: type[EditSession], path: Path, *, base_path: Path | None = None) -> EditSession:
     document = read_json(path)
     if (any(key in document for key in ('structural_edits', 'stable_entries'))
-            or ('structural_maps' in document and document.get('version') not in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
-            or ('track_imports' in document and document.get('version') not in (9,10,11,12,13,14,15,16))
-            or ('custom_textures' in document and document.get('version') not in (11,12,13,14,15,16))
-            or ('course_names' in document and document.get('version') not in (12,13,14,15,16))
-            or ('object_rebuilds' in document and document.get('version') not in (15, 16))):
+            or ('structural_maps' in document and document.get('version') not in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17))
+            or ('track_imports' in document and document.get('version') not in (9,10,11,12,13,14,15,16,17))
+            or ('custom_textures' in document and document.get('version') not in (11,12,13,14,15,16,17))
+            or ('course_names' in document and document.get('version') not in (12,13,14,15,16,17))
+            or ('object_rebuilds' in document and document.get('version') not in (15, 16, 17))):
         raise EditError('Legacy structural drafts cannot be installed in editor projects')
     if document.get("format") != "dkr-object-project" or type(document.get("version")) is not int or document["version"] not in range(1, PROJECT_VERSION + 1):
         raise EditError("Unsupported DKR object project format/version")
     if any(key in document for key in ('section_edits', 'section_appends', 'rom_size')) and document['version'] < 16:
         raise EditError("Section edits and ROM size need a version 16 project")
+    if any(key in document for key in ('image_appends', 'image_rebuilds')) and document['version'] < 17:
+        raise EditError("New and rebuilt textures and sprites need a version 17 project")
     base = document.get("base_rom")
     if not isinstance(base, dict) or base.get("sha1") != REV1_SHA1 or not isinstance(base.get("path"), str) or not base["path"]:
         raise EditError("Project does not identify an original USA Rev 1 base ROM")
@@ -193,6 +224,39 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             raise EditError('Section cannot take these new entries')
         appended_sections.add(section)
         session._install_section_appends(section, tuple(_hex_entry(v, 'appended entry') for v in entries))
+    image_appends = document.get('image_appends', [])
+    if not isinstance(image_appends, list) or len(image_appends) > len(IMAGE_APPEND_SECTIONS):
+        raise EditError('Invalid new image list')
+    new_images: dict[AssetType, tuple[bytes, ...]] = {}
+    for row in image_appends:
+        section = AssetType(_integer(row.get('section'), 0, 49)) if isinstance(row, dict) else None
+        entries = row.get('entries') if isinstance(row, dict) else None
+        limit = MAX_NEW_TEXTURES if section == AssetType.TEXTURES_2D else MAX_NEW_SPRITES
+        if section not in IMAGE_APPEND_SECTIONS or section in new_images or not isinstance(entries, list) or not 0 < len(entries) <= limit:
+            raise EditError('Invalid new texture or sprite records')
+        new_images[section] = tuple(_hex_entry(v, 'new image') for v in entries)
+    for section in sorted(new_images, key=lambda s: s != AssetType.TEXTURES_2D):
+        session._install_section_appends(section, new_images[section])
+    for section in sorted(new_images, key=lambda s: s != AssetType.TEXTURES_2D):
+        for offset, raw in enumerate(new_images[section]):
+            session._validate_image_append(section, session.rom.count(section) + offset, raw)
+    rebuilt = document.get('image_rebuilds', [])
+    if not isinstance(rebuilt, list) or len(rebuilt) > sum(session.rom.count(s) for s in IMAGE_SECTIONS):
+        raise EditError('Invalid rebuilt image list')
+    rebuilt_keys: set[AssetKey] = set()
+    for row in rebuilt:
+        if not isinstance(row, dict):
+            raise EditError('Invalid rebuilt image record')
+        section = AssetType(_integer(row.get('section'), 0, 49))
+        if section not in IMAGE_SECTIONS:
+            raise EditError('Invalid rebuilt image section')
+        key = (section, _integer(row.get('index'), 0, session.rom.count(section) - 1))
+        if key in rebuilt_keys or row.get('encoding') != ("texture-decoded" if section in TEXTURE_SECTIONS else "raw"):
+            raise EditError('Duplicate or invalid rebuilt image record')
+        if row.get('base_asset_sha1') != hashlib.sha1(session.original_asset(*key), usedforsecurity=False).hexdigest():
+            raise EditError(f'Rebuilt {section.name} {key[1]} was made from a different original')
+        rebuilt_keys.add(key)
+        session._install_asset(key, _hex_entry(row.get('data'), 'rebuilt image'))
     asset_edits = document.get("asset_edits", [])
     if not isinstance(asset_edits, list) or len(asset_edits) > sum(session.asset_source.count(section) for section in WRITABLE_ASSETS) or (document["version"] == 1 and asset_edits):
         raise EditError("Invalid project asset edit list")

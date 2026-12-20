@@ -55,7 +55,8 @@ from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, unpack_text
     texture_from_raw, replace_frame, validate_texture_edit, validate_sprite_edit, edit_anchor,
     edit_timing, sprite_canvas, split_sprite_png)
 from src.core.image_usage import ImageUses, build_image_uses
-from src.core.textures import Texture, Pixels
+from src.core import texture_editing
+from src.core.textures import Texture, Pixels, SpriteAsset
 from src.core.object_structure import (ObjectTemplate, EntryIdentity, MapState, StructureChange,
     MAX_IDENTITY, base_identities, identify, rebuild, validate_state, validate_capacity,
     catalog as object_catalog, diagnostics as structural_diagnostics)
@@ -77,6 +78,8 @@ ObjectKey = tuple[int, int]
 AssetKey = tuple[AssetType, int]
 # Writable assets require format-specific validation before installation.
 WRITABLE_FIXED_ASSETS: frozenset[AssetType] = frozenset({AssetType.LEVEL_HEADERS, AssetType.OBJECTS})
+# Sections that take new entries through the image editor (not SECTION_SPECS).
+IMAGE_APPEND_SECTIONS = frozenset((AssetType.TEXTURES_2D, AssetType.SPRITES))
 WRITABLE_ASSETS = WRITABLE_FIXED_ASSETS | {AssetType.LEVEL_MODELS, AssetType.LEVEL_NAMES} | IMAGE_SECTIONS | MODEL_ASSETS
 
 
@@ -318,6 +321,8 @@ class EditSession:
         self._custom_textures: tuple[bytes, ...] = ()
         # Entries appended to registered data sections, after the ROM's own.
         self._section_appends: dict[AssetType, tuple[bytes, ...]] = {}
+        # Bumped whenever a texture or sprite changes, so picture caches know to refresh.
+        self.image_revision = 0
         # Size of the exported ROM; growing it is opt-in (section_writer.ROM_SIZES).
         self.rom_size = len(rom.data)
         self._custom_refs: tuple[TextureReference, ...] = ()
@@ -595,6 +600,8 @@ class EditSession:
 
     def stored_count(self, section: AssetType) -> int:
         """Entries the ROM itself stores for a registered section (no appended ones)."""
+        if section in IMAGE_APPEND_SECTIONS:
+            return self.rom.count(section)
         spec = self.section_spec(section)
         if spec.kind == "record":
             return 1
@@ -615,7 +622,7 @@ class EditSession:
         if spec is not None and spec.kind == "blocks":
             blocks = self._blocks(spec)
             return blocks[_integer(index, 0, len(blocks) - 1)]
-        if spec is not None and spec.kind != "record" and index >= self.rom.count(section):
+        if (spec is not None and spec.kind != "record" or section in IMAGE_APPEND_SECTIONS) and index >= self.rom.count(section):
             appended = self._section_appends.get(section, ())
             return appended[_integer(index - self.rom.count(section), 0, len(appended) - 1)]
         if section not in INDEX_TABLES:
@@ -955,24 +962,44 @@ class EditSession:
         return updates
 
     def import_image(self, section: AssetType, index: int, frame: int, pixels: Pixels) -> bool:
-        return self._replace_assets(self.image_updates(section, index, frame, pixels), f"Import {section.name} {index} frame {frame} PNG")
+        return self.apply_image_updates(self.image_updates(section, index, frame, pixels), f"Import {section.name} {index} frame {frame} PNG")
+
+    def apply_image_updates(self, updates: dict[AssetKey, bytes], label: str) -> bool:
+        """Image edits as one step; entries added in this project are rewritten where they live."""
+        appends: dict[AssetType, tuple[bytes, ...]] = {}
+        assets: dict[AssetKey, bytes] = {}
+        for key, raw in updates.items():
+            section, index = key
+            if section in IMAGE_APPEND_SECTIONS and index >= self.rom.count(section):
+                entries = list(appends.get(section, self.section_appends(section)))
+                entries[_integer(index - self.rom.count(section), 0, len(entries) - 1)] = raw
+                appends[section] = tuple(entries)
+            else:
+                assets[key] = raw
+        if not appends:
+            return self._replace_assets(assets, label)
+        return self._record_image_changes(appends, assets, label)
 
     def set_sprite_anchor(self, index: int, x: int, y: int) -> bool:
         key = AssetType.SPRITES, index
-        return self._replace_asset(key, edit_anchor(self.current_asset(*key), x, y), f"Sprite {index} anchor")
+        return self.apply_image_updates({key: edit_anchor(self.current_asset(*key), x, y)}, f"Sprite {index} anchor")
 
     def set_texture_timing(self, section: AssetType, index: int, value: int) -> bool:
         if section not in TEXTURE_SECTIONS:
             raise EditError("Sprites have no stored timing field; choose a texture entry")
         key = section, index
-        return self._replace_asset(key, edit_timing(self.current_asset(*key), value), f"Texture {index} timing")
+        return self.apply_image_updates({key: edit_timing(self.current_asset(*key), value)}, f"Texture {index} timing")
 
     def revert_image(self, section: AssetType, index: int) -> bool:
+        if index >= self.rom.count(section):
+            raise EditError("New entries have no original; remove them instead")
         keys = {(section, index)}
         if section == AssetType.SPRITES:
-            from src.core.textures import load_sprite
-            sprite = load_sprite(self.asset_source, index)
-            keys.update((AssetType.TEXTURES_2D, i) for i in range(sprite.base_texture_id, sprite.base_texture_id + sprite.frame_offsets[-1]))
+            # Both the original tiles and the ones the sprite points at now (it may use new tiles).
+            for raw in (self.original_asset(section, index), self.current_asset(section, index)):
+                sprite = SpriteAsset.from_bytes(raw)
+                keys.update((AssetType.TEXTURES_2D, i) for i in range(sprite.base_texture_id, sprite.base_texture_id + sprite.frame_offsets[-1])
+                            if i < self.rom.count(AssetType.TEXTURES_2D))
         elif section not in TEXTURE_SECTIONS:
             raise EditError("Choose a texture or sprite")
         return self._replace_assets({key: self.original_asset(*key) for key in keys}, f"Revert {section.name} {index} artwork")
@@ -992,6 +1019,18 @@ class EditSession:
             return
         if key[0] == AssetType.OBJECTS:
             validate_definition(self.original_asset(*key), raw, self.object_resources)
+            return
+        if key[0] in TEXTURE_SECTIONS:
+            self._validate_texture(key, raw)
+            return
+        if key[0] == AssetType.SPRITES:
+            try:
+                validate_sprite_edit(self.original_asset(*key), raw)
+            except ValueError:
+                try:
+                    texture_editing.validate_sprite_entry(raw, self.section_count(AssetType.TEXTURES_2D))
+                except ValueError as error:
+                    raise EditError(str(error)) from error
             return
         if len(raw) != len(self.track_base(key[1]) if key[0]==AssetType.LEVEL_MODELS else self.original_asset(*key)):
             raise EditError("Decoded asset length must stay unchanged")
@@ -1013,6 +1052,21 @@ class EditSession:
             validate_texture_edit(self.original_asset(*key), raw, self.rom.section(AssetType.EMPTY_14))
         elif key[0] == AssetType.SPRITES:
             validate_sprite_edit(self.original_asset(*key), raw)
+
+    def _validate_texture(self, key: AssetKey, raw: bytes) -> None:
+        """Pixel/timing edits keep the stored layout; rebuilds must be canonical and loadable."""
+        palettes = self.rom.section(AssetType.EMPTY_14)
+        original = self.original_asset(*key)
+        try:
+            validate_texture_edit(original, raw, palettes)
+            return
+        except ValueError:
+            pass
+        try:
+            texture_editing.validate_rebuilt(raw, original=original, palettes=palettes,
+                                             model_users=self.texture_model_users(*key))
+        except ValueError as error:
+            raise EditError(f"{key[0].name.replace('_', ' ').title()} {key[1]}: {error}") from error
 
     # Registered data sections (section_writer.SECTION_SPECS) ---------------
 
@@ -1079,6 +1133,11 @@ class EditSession:
                                    f"Revert {spec.label} {index}")
 
     def _install_section_appends(self, section: AssetType, entries: tuple[bytes, ...]) -> None:
+        if section in IMAGE_APPEND_SECTIONS:
+            self.image_revision += 1
+        if section == AssetType.SPRITES:
+            self._image_uses = None  # Sprite tiles are image uses.
+            self._object_resources = None  # Cached sprite signatures (frame counts).
         if entries:
             self._section_appends[section] = entries
         else:
@@ -1114,6 +1173,225 @@ class EditSession:
         entries = self.section_appends(section) + (raw,)
         self.set_section_appends(section, entries, label or f"Add {spec.label}")
         return self.rom.count(section) + len(entries) - 1
+
+    # New and rebuilt textures and sprites (Phase 10) ----------------------------------------
+
+    def texture_model_users(self, section: AssetType, index: int) -> tuple[str, ...]:
+        """Track geometry and object models that use a 3D texture (their UVs are in texels)."""
+        if section != AssetType.TEXTURES_3D:
+            return ()
+        return tuple(sorted(use for use in self.image_uses.direct.get((section, index), ())
+                            if use.startswith(("Geometry ", "Object model "))))
+
+    def _validate_image_append(self, section: AssetType, index: int, raw: bytes) -> None:
+        if type(raw) is not bytes:
+            raise EditError("Image entries are bytes")
+        try:
+            if section == AssetType.TEXTURES_2D:
+                texture_editing.validate_rebuilt(raw, original=None, palettes=self.rom.section(AssetType.EMPTY_14))
+            elif section == AssetType.SPRITES:
+                texture_editing.validate_sprite_entry(raw, self.section_count(AssetType.TEXTURES_2D))
+            else:
+                raise EditError("New entries are 2D textures or sprites")
+        except ValueError as error:
+            raise EditError(f"New {section.name.replace('_', ' ').lower()} {index}: {error}") from error
+
+    def _image_append_change(self, section: AssetType, entries: tuple[bytes, ...], label: str) -> SectionAppendChange | None:
+        """Install and check a section's new image entries; the change to record (None: unchanged)."""
+        limit = texture_editing.MAX_NEW_TEXTURES if section == AssetType.TEXTURES_2D else texture_editing.MAX_NEW_SPRITES
+        if section not in IMAGE_APPEND_SECTIONS:
+            raise EditError("New entries are 2D textures or sprites")
+        if len(entries) > limit:
+            raise EditError(f"At most {limit} new {section.name.replace('_', ' ').lower()} entries")
+        if self.rom.count(section) + len(entries) > 0x7FFF:
+            raise EditError("Texture IDs are 15-bit")
+        before = self.section_appends(section)
+        if tuple(entries) == before:
+            return None
+        self._install_section_appends(section, tuple(entries))
+        try:
+            base = self.rom.count(section)
+            for offset, raw in enumerate(entries):
+                if offset >= len(before) or before[offset] != raw:
+                    self._validate_image_append(section, base + offset, raw)
+        except EditError:
+            self._install_section_appends(section, before)
+            raise
+        return SectionAppendChange(section, before, tuple(entries), label)
+
+    def _record_image_changes(self, appends: dict[AssetType, tuple[bytes, ...]], assets: dict[AssetKey, bytes],
+                              label: str) -> bool:
+        """New entries plus stored-entry rebuilds as one undoable step (tiles before sprites)."""
+        self._require_idle()
+        changes: list[object] = []
+        try:
+            for section in sorted(appends, key=lambda s: s != AssetType.TEXTURES_2D):
+                change = self._image_append_change(section, appends[section], label)
+                if change is not None:
+                    changes.append(change)
+            keys = tuple(sorted(key for key, raw in assets.items() if self.current_asset(*key) != raw))
+            if keys:
+                before = tuple(self.current_asset(*key) for key in keys)
+                for key in keys:
+                    self._validate_asset(key, assets[key])
+                for key in keys:
+                    self._install_asset(key, assets[key])
+                changes.append(AssetGroupChange(keys, before, tuple(assets[key] for key in keys), label))
+                self._check_list_frames(set(keys))
+        except (EditError, ValueError) as error:
+            for change in reversed(changes):
+                self._undo_change(change)
+            raise EditError(str(error)) from error
+        if not changes:
+            return False
+        self._history[self._cursor:] = [changes[0] if len(changes) == 1 else CompoundChange(tuple(changes), label)]
+        self._push_done()
+        last = next((c for c in reversed(changes) if isinstance(c, SectionAppendChange)), None)
+        if last is not None:
+            self.last_asset_key = last.section, self.rom.count(last.section) + max(len(last.after), 1) - 1
+        else:
+            self.last_asset_key = keys[0]
+        self.last_key, self.last_keys = None, ()
+        return True
+
+    def rebuild_texture(self, section: AssetType, index: int, raw: bytes, label: str = "") -> bool:
+        """Replace a texture with a rebuilt one (size, format, alpha, frames, timing)."""
+        if section not in TEXTURE_SECTIONS:
+            raise EditError("Choose a 2D or 3D texture")
+        label = label or f"Rebuild {section.name.replace('_', ' ').lower()} {index}"
+        if index >= self.rom.count(section):
+            if section != AssetType.TEXTURES_2D:
+                raise EditError("Only new 2D textures can be rebuilt here")
+            entries = list(self.section_appends(section))
+            entries[index - self.rom.count(section)] = raw
+            return self._record_image_changes({section: tuple(entries)}, {}, label)
+        return self._record_image_changes({}, {(section, index): raw}, label)
+
+    def add_texture(self, raw: bytes, label: str = "Add 2D texture") -> int:
+        """Append a new 2D texture; returns its ID."""
+        entries = self.section_appends(AssetType.TEXTURES_2D) + (raw,)
+        self._record_image_changes({AssetType.TEXTURES_2D: entries}, {}, label)
+        return self.rom.count(AssetType.TEXTURES_2D) + len(entries) - 1
+
+    def sprite_plan(self, build: texture_editing.SpriteBuild, index: int | None = None
+                    ) -> tuple[dict[AssetType, tuple[bytes, ...]], dict[AssetKey, bytes], int]:
+        """Where a built sprite's tiles go and its entry: (appends, stored rebuilds, sprite ID).
+
+        Replacing a ROM sprite reuses its own tiles in place when the new artwork
+        needs no more of them (stock tiles belong to one sprite each); otherwise
+        the tiles are added as new 2D textures and the sprite points at them.
+        """
+        tiles = build.tiles
+        textures_2d = AssetType.TEXTURES_2D
+        appends: dict[AssetType, tuple[bytes, ...]] = {}
+        assets: dict[AssetKey, bytes] = {}
+        stock = self.rom.count(AssetType.SPRITES)
+        if index is not None and index < stock:
+            current = texture_editing.validate_sprite_entry(self.current_asset(AssetType.SPRITES, index),
+                                                            self.section_count(textures_2d))
+            own = current.frame_offsets[-1]
+            first = current.base_texture_id
+            if len(tiles) <= own and first + own <= self.rom.count(textures_2d):
+                for n, raw in enumerate(tiles):
+                    assets[(textures_2d, first + n)] = raw
+                base = first
+            else:
+                base = self.section_count(textures_2d)
+                appends[textures_2d] = self.section_appends(textures_2d) + tiles
+            assets[(AssetType.SPRITES, index)] = texture_editing.sprite_entry(base, build.offsets, build.anchor)
+            return appends, assets, index
+        base = self.section_count(textures_2d)
+        appends[textures_2d] = self.section_appends(textures_2d) + tiles
+        entry = texture_editing.sprite_entry(base, build.offsets, build.anchor)
+        sprites = list(self.section_appends(AssetType.SPRITES))
+        if index is None:
+            sprites.append(entry)
+            index = stock + len(sprites) - 1
+        else:
+            sprites[index - stock] = entry
+        appends[AssetType.SPRITES] = tuple(sprites)
+        return appends, assets, index
+
+    def add_sprite(self, build: texture_editing.SpriteBuild, label: str = "Add sprite") -> int:
+        appends, assets, index = self.sprite_plan(build)
+        self._record_image_changes(appends, assets, label)
+        return index
+
+    def replace_sprite(self, index: int, build: texture_editing.SpriteBuild, label: str = "") -> bool:
+        appends, assets, _ = self.sprite_plan(build, index)
+        return self._record_image_changes(appends, assets, label or f"Replace sprite {index} artwork")
+
+    def set_sprite_entry(self, index: int, raw: bytes, label: str = "") -> bool:
+        """Edit a sprite's frame table, base texture or anchor directly."""
+        label = label or f"Edit sprite {index} frames"
+        stock = self.rom.count(AssetType.SPRITES)
+        if index >= stock:
+            sprites = list(self.section_appends(AssetType.SPRITES))
+            sprites[index - stock] = raw
+            return self._record_image_changes({AssetType.SPRITES: tuple(sprites)}, {}, label)
+        return self._record_image_changes({}, {(AssetType.SPRITES, index): raw}, label)
+
+    def _image_list_slots(self) -> list[tuple[str, AssetKey, tuple[str, int]]]:
+        """(slot name, current asset, original slot art) for texture and sprite slots of the HUD, menu and weather lists."""
+        from src.core import id_lists
+        rows = []
+        for section, schema in ((AssetType.HUD_ELEMENT_IDS, id_lists.HUD), (AssetType.MENU_ELEMENT_IDS, id_lists.MENU),
+                                (AssetType.WEATHER_PARTICLES, id_lists.WEATHER)):
+            raw, original = self.current_asset(section, 0), self.original_asset(section, 0)
+            for record in range(schema.count):
+                art = schema.thumbnail(raw, record)
+                if not art or art[0] not in ("texture", "sprite"):
+                    continue
+                kind, ident = art
+                key = (AssetType.SPRITES, ident) if kind == "sprite" else (
+                    AssetType.TEXTURES_3D if ident & 0x8000 else AssetType.TEXTURES_2D, ident & 0x7FFF)
+                rows.append((f"{schema.title}: {schema.label(record, raw)}", key, schema.thumbnail(original, record)))
+        return rows
+
+    def _check_list_frames(self, changed: set[AssetKey]) -> None:
+        """HUD, menu and weather slots step through frames: an edited asset keeps the frames its slot had."""
+        if not any(key[0] in IMAGE_SECTIONS for key in changed):
+            return
+        from src.core.textures import load_sprite, load_texture
+        for name, key, original in self._image_list_slots():
+            if key not in changed or not original or original[0] not in ("texture", "sprite"):
+                continue
+            kind, ident = original
+            if kind == "sprite":
+                need = load_sprite(self.rom, ident).frame_count
+            else:
+                need = len(load_texture(self.rom, ident & 0x7FFF, asset_type=AssetType.TEXTURES_3D if ident & 0x8000 else AssetType.TEXTURES_2D).frames)
+            have = (load_sprite(self.asset_source, key[1]).frame_count if key[0] == AssetType.SPRITES
+                    else len(load_texture(self.asset_source, key[1], asset_type=key[0]).frames))
+            if have < need:
+                raise EditError(f"{name} steps through {need} frames; keep at least {need}, not {have}")
+
+    def remove_last_image(self, section: AssetType) -> bool:
+        """Remove the newest added 2D texture or sprite (earlier IDs never move)."""
+        entries = self.section_appends(section)
+        if not entries:
+            raise EditError("Nothing has been added here")
+        index = self.rom.count(section) + len(entries) - 1
+        listed = next((name for name, key, _ in self._image_list_slots() if key == (section, index)), None)
+        if listed is not None:
+            raise EditError(f"{listed} uses it; point that slot at another asset first")
+        users = sorted(self.image_uses.direct.get((section, index), ()))
+        if users:
+            raise EditError(f"{users[0]} uses it; change that first")
+        if section == AssetType.TEXTURES_2D:
+            users = [i for i in range(self.section_count(AssetType.SPRITES))
+                     if (sprite := self._sprite_or_none(i)) is not None
+                     and sprite.base_texture_id <= index < sprite.base_texture_id + sprite.frame_offsets[-1]]
+            if users:
+                raise EditError(f"2D texture {index} is a tile of sprite {users[0]}; remove or replace that sprite first")
+        return self._record_image_changes({section: entries[:-1]}, {}, f"Remove {section.name.replace('_', ' ').lower()} {index}")
+
+    def _sprite_or_none(self, index: int):
+        from src.core.textures import SpriteAsset
+        try:
+            return SpriteAsset.from_bytes(self.current_asset(AssetType.SPRITES, index))
+        except ValueError:
+            return None
 
     def set_rom_size(self, size: int) -> bool:
         """Choose the exported ROM size (12, 16 or 32 MiB). Not part of undo history."""
@@ -1242,6 +1520,15 @@ class EditSession:
         if key[0] in (AssetType.LEVEL_HEADERS, AssetType.LEVEL_NAMES):
             self._image_uses = None
             self._definition_uses = None
+        if key[0] in IMAGE_SECTIONS:
+            self.image_revision += 1
+        if key[0] == AssetType.SPRITES:
+            old = self.current_asset(*key)
+            if raw[:4] != old[:4] or raw[12:] != old[12:]:  # Base, frame count or tiles; not the anchor.
+                self._object_resources = None  # Cached sprite frame counts.
+                self._image_uses = None  # Sprite tiles are image uses.
+        if key[0] in MODEL_ASSETS and self._image_uses is not None and raw[:0x24] != self.current_asset(*key)[:0x24]:
+            self._image_uses = None  # Object-model texture lists are image uses.
         if key[0] == AssetType.LEVEL_MODELS and self._image_uses is not None:
             before = LevelModel.from_bytes(self.current_asset(*key))
             after = LevelModel.from_bytes(raw)
@@ -1856,7 +2143,8 @@ class EditSession:
         for section in sorted(IMAGE_SECTIONS):
             changed = {index for kind, index in self._assets if kind == section}
             additions = self._custom_textures if section==AssetType.TEXTURES_3D else ()
-            if not changed and not additions:
+            new_entries = self._section_appends.get(section, ()) if section in IMAGE_APPEND_SECTIONS else ()
+            if not changed and not additions and not new_entries:
                 continue
             table = self.rom.index_table(section)
             data = self.rom.section(section)
@@ -1880,12 +2168,9 @@ class EditSession:
                     uses = tuple(sorted(self.image_uses.levels.get(key, set())))
                     details = tuple(sorted(self.image_uses.direct.get(key, set())))
                     if section in TEXTURE_SECTIONS:
-                        before, after = texture_from_raw(base), texture_from_raw(raw)
-                        import numpy as np
-                        fields = tuple(f"Frame {i}: {int(np.count_nonzero(np.any(a.pixels != b.pixels, axis=2)))} changed pixels; timing {a.header.frame_advance} → {b.header.frame_advance}"
-                                       for i, (a, b) in enumerate(zip(before.frames, after.frames)) if not np.array_equal(a.pixels, b.pixels) or a.header.frame_advance != b.header.frame_advance)
+                        fields = texture_changes(base, raw)
                     else:
-                        fields = (f"Anchor {struct.unpack_from('>2h', base, 4)} → {struct.unpack_from('>2h', raw, 4)}",)
+                        fields = sprite_changes(base, raw)
                     if section in TEXTURE_SECTIONS and stored_uncompressed(raw, packed):
                         fields += ("Stored uncompressed: the recompressed image could not be inflated in place "
                                    "safely by the game (textures_sprites.c load_texture).",)
@@ -1897,6 +2182,24 @@ class EditSession:
                     appended[index-len(table)] = chunk
                 else:
                     image_updates[index] = chunk
+            stock = len(table) + len(additions)
+            for offset, raw in enumerate(new_entries):
+                index = stock + offset
+                self._validate_image_append(section, index, raw)
+                if section == AssetType.TEXTURES_2D:
+                    packed = texture_editing.pad16(pack_texture(raw))
+                    layout = texture_editing.layout_of(raw)
+                    notes = (f"New 2D texture: {layout.width}×{layout.height} {layout.format.name}, {layout.frames} frame(s), "
+                             f"{layout.alpha.lower()}; runtime allocation {layout.runtime_bytes:,} B when loaded.",)
+                    if stored_uncompressed(raw, packed):
+                        notes += ("Stored uncompressed: the compressed form could not be inflated in place safely.",)
+                else:
+                    packed = raw
+                    sprite = SpriteAsset.from_bytes(raw)
+                    notes = (f"New sprite: {sprite.frame_count} frame(s), {sprite.frame_offsets[-1]} tile(s) from 2D texture "
+                             f"{sprite.base_texture_id}, anchor {sprite.anchor}.",)
+                diffs.append(AssetDiff(int(section), index, f"{section.name} {index} (new)", 0, len(raw), 0, len(packed), (), notes))
+                appended.append(packed)
             table_section = int(INDEX_TABLES[section])
             sections[table_section], sections[int(section)] = rebuild_indexed(
                 sections[table_section], sections[int(section)], image_updates, appended)
@@ -2008,6 +2311,40 @@ class EditSession:
         return _atomic_write(path, self.build_rom(), self.rom.source_path)
 
 
+def texture_changes(base: bytes, raw: bytes) -> tuple[str, ...]:
+    """Export-report lines for an edited or rebuilt texture."""
+    import numpy as np
+    before, after = texture_from_raw(base), texture_from_raw(raw)
+    a0, b0 = before.frames[0].header, after.frames[0].header
+    rows: list[str] = []
+    shape = lambda h, n: f"{h.width}×{h.height} {h.format.name}, {n} frame(s)"
+    if (a0.width, a0.height, a0.format, len(before.frames)) != (b0.width, b0.height, b0.format, len(after.frames)):
+        rows.append(f"Rebuilt: {shape(a0, len(before.frames))} → {shape(b0, len(after.frames))}")
+        new = texture_editing.layout_of(raw)
+        rows.append(f"Runtime allocation when loaded: {texture_editing.layout_of(base).runtime_bytes:,} → {new.runtime_bytes:,} B")
+    else:
+        rows.extend(f"Frame {i}: {int(np.count_nonzero(np.any(a.pixels != b.pixels, axis=2)))} changed pixels"
+                    for i, (a, b) in enumerate(zip(before.frames, after.frames)) if not np.array_equal(a.pixels, b.pixels))
+    if (a0.flags, a0.render_mode) != (b0.flags, b0.render_mode):
+        old, new = texture_editing.layout_of(base), texture_editing.layout_of(raw)
+        rows.append(f"Alpha {old.alpha} → {new.alpha}; clamp U/V {old.clamp_u}/{old.clamp_v} → {new.clamp_u}/{new.clamp_v} "
+                    f"(flags 0x{a0.flags:04X} → 0x{b0.flags:04X})")
+    if a0.frame_advance != b0.frame_advance:
+        rows.append(f"Timing {a0.frame_advance} → {b0.frame_advance}")
+    return tuple(rows)
+
+
+def sprite_changes(base: bytes, raw: bytes) -> tuple[str, ...]:
+    before, after = SpriteAsset.from_bytes(base), SpriteAsset.from_bytes(raw)
+    rows: list[str] = []
+    if before.anchor != after.anchor:
+        rows.append(f"Anchor {before.anchor} → {after.anchor}")
+    if (before.base_texture_id, before.frame_offsets) != (after.base_texture_id, after.frame_offsets):
+        rows.append(f"Frames {before.frame_count} → {after.frame_count}; tiles {before.frame_offsets[-1]} from 2D texture "
+                    f"{before.base_texture_id} → {after.frame_offsets[-1]} from {after.base_texture_id}")
+    return tuple(rows) or ("Sprite entry rewritten",)
+
+
 class EditedRom(RomImage):
     """Read-only overlay view used by existing ROM-backed artwork loaders.
 
@@ -2025,6 +2362,9 @@ class EditedRom(RomImage):
         key = asset_type, index
         if asset_type==AssetType.TEXTURES_3D and index>=self.session.rom.count(asset_type):
             return self.session.current_asset(asset_type,index)
+        if asset_type in IMAGE_APPEND_SECTIONS and index >= self.session.rom.count(asset_type):
+            raw = self.session.current_asset(asset_type, index)
+            return store_uncompressed(raw) if asset_type == AssetType.TEXTURES_2D and raw[0x1D] else raw
         spec = SECTION_SPECS.get(asset_type)
         if spec is not None and asset_type not in WRITABLE_ASSETS and (
                 spec.kind in ("record", "blocks") or index >= self.session.rom.count(asset_type)):

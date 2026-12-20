@@ -16,7 +16,8 @@ choices during track import; those changes are not stock image-header edits.
 1. Select an existing asset/frame and **Export stored frame PNG**. This exports
    untinted RGBA pixels without modifying the project or ROM.
 2. Edit externally, retaining dimensions and tile layout. Export/import each
-   existing frame separately; format, frame count and palettes stay fixed.
+   existing frame separately. To change size, format or frames, use the
+   editors below instead.
 3. **Import frame PNG** stages a preview. Compare Stored, Imported PNG and
    N64 result; the latter shows the actual encoded/decoded pixels and reports
    quantization differences. No edit is stored yet.
@@ -28,6 +29,34 @@ stored frame; Apply first to export the edited result. An unchanged export/reimp
 does not dirty the project or recompress its original asset. Imports accept one
 PNG frame, converted to RGBA, and reject APNGs, other formats and wrong sizes.
 No crop or resize occurs.
+
+## Rebuilding textures, new textures and sprites
+
+- **Edit texture…** rebuilds the selected texture from frames:
+  - frames: add PNGs or an animation sheet, replace, remove and reorder them;
+  - size and format (RGBA16/32, IA4/8/16, I4/8);
+  - transparency (Opaque, Cutout, Blend), clamp edges, anti-aliased edges;
+  - smooth or pixel-art scaling, and frame advance.
+
+  The preview shows the quantized N64 result, and the info line shows the
+  texture memory used per frame. Each frame must fit the 4 KB texture memory
+  in whole 8-byte lines, and only sides of 1–64 pixels that are a power of two
+  can repeat. Textures used by track or object models keep their size (their
+  UVs are in texels) and their opaque or translucent class.
+- **New 2D texture…** is the same editor, starting empty. The texture is
+  appended to the 2D table.
+- **Replace artwork…** (sprites) rebuilds a sprite from frames of any size up
+  to about 256 pixels. It reuses the sprite's own tiles when they are enough,
+  otherwise it appends new ones. **New sprite…** makes a new sprite the same
+  way.
+- **Edit frame table…** sets a sprite's first 2D texture, its tiles per frame
+  and its anchor.
+- **Remove newest** removes the most recently added texture or sprite. A 2D
+  texture that a sprite uses as a tile stays.
+
+New and resized entries need a version 17 project. See
+[FIXES_2026_12_PHASE10.md](FIXES_2026_12_PHASE10.md) for the rules and their
+decomp sources.
 
 **PNG orientation → Automatic** follows the local extractor: ROM 3D textures
 are flipped vertically for thumbnails, previews and exported PNGs, and flipped
@@ -113,9 +142,11 @@ one grouped history operation while storing ordinary per-texture overlays.
 
 The writer rebuilds tables3/5/13 and master offsets, retains untouched compressed
 entries and table/section tails, aligns changed compressed entries and updates
-N64 checksums. Decoded sizes, IDs and counts remain unchanged. Compressed growth
-uses only original-ROM padding; preflight refuses over-capacity output. ROM
-expansion, new dimensions/formats/palettes and longer sequences remain deferred.
+N64 checksums. Same-size edits keep decoded sizes, IDs and counts; rebuilt
+textures, new textures and new sprites change them as described above. When
+edits outgrow the original ROM, the export report says which ROM size is
+needed; choose it with **File → ROM Size…** (16 or 32 MiB). New 3D
+textures and new palettes are not supported.
 
 **Revert asset artwork to original ROM** restores a texture's pixels/timing.
 For sprites it restores the anchor and all referenced 2D tiles across all frames;

@@ -57,7 +57,8 @@ class ImageBrowser(QDialog):
         self._thumbnail_keys: set[tuple[AssetType, int]] = set()
         self._last_directory = Path.cwd()
         layout = QVBoxLayout(self)
-        intro = QLabel("Export a PNG frame, edit it, then import and Apply. Keep its size and tile layout. Images are shared assets; known uses appear below.", self)
+        intro = QLabel("Export a PNG frame, edit it, then import and Apply at the same size. To change size, format, "
+                       "transparency or frames, use Edit texture… or Replace artwork…. Images are shared assets; known uses appear below.", self)
         intro.setWordWrap(True)
         layout.addWidget(intro)
         split = QSplitter(self)
@@ -88,6 +89,21 @@ class ImageBrowser(QDialog):
         self.batch.setEnabled(session is not None)
         self.batch.clicked.connect(self._batch_tools)
         left_layout.addWidget(self.batch)
+        new_row = QHBoxLayout()
+        self.new_texture = QPushButton("New 2D texture…", left)
+        self.new_texture.setToolTip("Make a new 2D texture from PNG frames. 2D textures work for HUD and menu art, "
+                                    "particles, the flat sky and object headers.")
+        self.new_texture.clicked.connect(self._new_texture)
+        self.new_sprite = QPushButton("New sprite…", left)
+        self.new_sprite.setToolTip("Make a new sprite from PNG frames or an animation sheet")
+        self.new_sprite.clicked.connect(self._new_sprite)
+        self.remove_new = QPushButton("Remove newest", left)
+        self.remove_new.setToolTip("Remove the most recently added entry of this kind (other IDs never move)")
+        self.remove_new.clicked.connect(self._remove_newest)
+        for button in (self.new_texture, self.new_sprite, self.remove_new):
+            button.setEnabled(session is not None)
+            new_row.addWidget(button)
+        left_layout.addLayout(new_row)
         right = QWidget(split); right_layout = QVBoxLayout(right)
         self.title = QLabel("", right); self.title.setWordWrap(True); right_layout.addWidget(self.title)
         frame_row = QHBoxLayout()
@@ -150,6 +166,19 @@ class ImageBrowser(QDialog):
         self.timing_apply.clicked.connect(self._timing)
         metadata.addWidget(self.timing_apply, 1, 3)
         right_layout.addLayout(metadata)
+        rebuild_row = QHBoxLayout()
+        self.edit_texture = QPushButton("Edit texture…", right)
+        self.edit_texture.setToolTip("Change size, format, transparency, clamping, frames and timing")
+        self.edit_texture.clicked.connect(self._edit_texture)
+        self.replace_sprite = QPushButton("Replace artwork…", right)
+        self.replace_sprite.setToolTip("Rebuild this sprite from PNG frames at any size and frame count")
+        self.replace_sprite.clicked.connect(self._replace_sprite)
+        self.sprite_frames = QPushButton("Edit frame table…", right)
+        self.sprite_frames.setToolTip("Which 2D textures each frame draws, and the anchor")
+        self.sprite_frames.clicked.connect(self._sprite_frames)
+        for button in (self.edit_texture, self.replace_sprite, self.sprite_frames):
+            rebuild_row.addWidget(button, 1)
+        right_layout.addLayout(rebuild_row)
         self.revert = QPushButton("Revert asset artwork to original ROM", right)
         self.revert.setToolTip("For a sprite, restores its anchor and every referenced 2D tile across all frames. Shared users of these tiles also revert.")
         self.revert.clicked.connect(self._revert)
@@ -252,7 +281,17 @@ class ImageBrowser(QDialog):
         self.export.setEnabled(False); self.import_button.setEnabled(False)
         self.anchor_apply.setEnabled(False); self.timing_apply.setEnabled(False)
         self.anchor_x.setEnabled(False); self.anchor_y.setEnabled(False); self.timing.setEnabled(False)
-        self.revert.setEnabled(self.session is not None)
+        self.revert.setEnabled(self.session is not None and index < self.source.count(section) and (
+            self.session is None or index < self.session.rom.count(section)))
+        is_sprite = section == AssetType.SPRITES
+        self.edit_texture.setVisible(not is_sprite)
+        self.replace_sprite.setVisible(is_sprite)
+        self.sprite_frames.setVisible(is_sprite)
+        for button in (self.edit_texture, self.replace_sprite, self.sprite_frames):
+            button.setEnabled(self.session is not None)
+        if self.session is not None:
+            self.remove_new.setEnabled(section in (AssetType.TEXTURES_2D, AssetType.SPRITES)
+                                       and bool(self.session.section_appends(section)))
         try:
             self._shown_asset = self.source.read_asset(section, index)
             self._update_orientation_note()
@@ -273,7 +312,9 @@ class ImageBrowser(QDialog):
                 self.pixels = tex.pixels
                 self.timing.setValue(tex.header.frame_advance)
                 for control in (self.timing, self.timing_apply): control.setEnabled(self.session is not None)
-                details = f"{tex.header.format.name} · row swap {'on' if tex.header.flags & 0x400 else 'off'} · original format, headers and frame count retained"
+                new = self.session is not None and index >= self.session.rom.count(section)
+                details = (f"{tex.header.format.name} · row swap {'on' if tex.header.flags & 0x400 else 'off'}"
+                           + (" · new texture" if new else ""))
             self.title.setText(f"{section.name} {index} · frame {self.frame.value()} of {frames}")
             self.info.setText(f"{self.pixels.shape[1]}×{self.pixels.shape[0]} PNG\n{details}")
             self.export.setEnabled(True); self.import_button.setEnabled(self.session is not None)
@@ -395,6 +436,64 @@ class ImageBrowser(QDialog):
                 self.session.revert_image(*self.key)
                 self.assets_changed.emit(); self.refresh()
             except (ValueError, OSError) as error: self.message.setText(f"Revert rejected: {error}")
+
+    def _open_editor(self, dialog: QDialog, section: AssetType) -> None:
+        if dialog.exec() == QDialog.DialogCode.Accepted and getattr(dialog, "result_index", None) is not None:
+            self.assets_changed.emit()
+            if AssetType(self.kind.currentData()) != section:
+                self.kind.setCurrentIndex(self.kind.findData(int(section)))
+            self.refresh()
+            self.select_asset(section, dialog.result_index)
+            self.message.setText("Applied. Ctrl+Z undoes it. Save the project or export your ROM.")
+        dialog.deleteLater()
+
+    def _edit_texture(self) -> None:
+        if self.session is not None and self.key[0] != AssetType.SPRITES:
+            from src.ui.texture_editor import TextureEditorDialog
+            self._open_editor(TextureEditorDialog(self.session, *self.key, parent=self), self.key[0])
+
+    def _new_texture(self) -> None:
+        if self.session is not None:
+            from src.ui.texture_editor import TextureEditorDialog
+            self._open_editor(TextureEditorDialog(self.session, AssetType.TEXTURES_2D, None, parent=self), AssetType.TEXTURES_2D)
+
+    def _replace_sprite(self) -> None:
+        if self.session is not None and self.key[0] == AssetType.SPRITES:
+            from src.ui.texture_editor import SpriteEditorDialog
+            try:
+                dialog = SpriteEditorDialog(self.session, self.key[1], parent=self)
+            except (ValueError, OSError) as error:
+                self.message.setText(f"Sprite unavailable: {error}")
+                return
+            self._open_editor(dialog, AssetType.SPRITES)
+
+    def _new_sprite(self) -> None:
+        if self.session is not None:
+            from src.ui.texture_editor import SpriteEditorDialog
+            self._open_editor(SpriteEditorDialog(self.session, None, parent=self), AssetType.SPRITES)
+
+    def _sprite_frames(self) -> None:
+        if self.session is not None and self.key[0] == AssetType.SPRITES:
+            from src.ui.texture_editor import SpriteFramesDialog
+            dialog = SpriteFramesDialog(self.session, self.key[1], parent=self)
+            dialog.result_index = self.key[1]
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.assets_changed.emit()
+                self.refresh()
+            dialog.deleteLater()
+
+    def _remove_newest(self) -> None:
+        if self.session is None:
+            return
+        section = AssetType(self.kind.currentData())
+        try:
+            self.session.remove_last_image(section)
+        except (ValueError, OSError) as error:
+            self.message.setText(f"Not removed: {error}")
+            return
+        self.assets_changed.emit()
+        self.refresh()
+        self.message.setText("Removed. Ctrl+Z brings it back.")
 
     def refresh(self) -> None:
         # Model/header refreshes also update dependency information. Keep a PNG

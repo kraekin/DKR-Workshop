@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 8 of 15 (2026-12-20) — v0.30.0
+# Review fixes and data editors, Phase 10 of 15 (2026-12-20) — v0.30.0
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -6,8 +6,25 @@ and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
 Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
 presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
-lists) is 3ad7031. The user confirmed the Phase 4-7 test ROMs work. Details:
-`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE8.md`.
+lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
+`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE10.md`.
+
+Phase 10 (`docs/FIXES_2026_12_PHASE10.md`), waiting for the user's test:
+- Textures rebuild at a new size, format (RGBA16/32, IA4/8/16, I4/8; CI4
+  kept only where it is), transparency, clamping, frames and timing, checked
+  against the 4 KB TMEM, 8-byte line and power-of-two clamp rules. Textures
+  that models use keep their size and opaque/translucent class.
+- New 2D textures and new sprites (appended; the game counts both tables);
+  sprite artwork replaced at any size and frame count; sprite frame tables
+  edited directly. No new 3D textures (the custom track-artwork pool follows
+  that table).
+- Project version 17 (`image_appends`, `image_rebuilds`), written only when
+  needed. Texture & Sprite Browser: Edit texture…, New 2D texture…, New
+  sprite…, Replace artwork…, Edit frame table…, Remove newest.
+- Test ROM: `artifacts/phase10-test/DKR_phase10_textures.z64` plus
+  CHECKLIST.md.
+
+## Phase 8: text (2026-12-20)
 
 Phase 8 (`docs/FIXES_2026_12_PHASE8.md`):
 - Menu text (sections 8/9): all 192 strings in English, French and German,
@@ -35,8 +52,8 @@ movement and trails.
 The preview and curve graph are resizable (414f9eb). Released as v0.30.0
 and pushed to GitHub `main` at the user's request.
 
-Next: Phase 10 (2D textures and sprites). Phase 9 (T.T. ghosts) is deferred
-until later at the user's request.
+Phase 9 (T.T. ghosts) is deferred until later at the user's request. After
+the Phase 10 test: Phase 11 (track water, animation and visibility).
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 
