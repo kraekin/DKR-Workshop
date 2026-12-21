@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 10 of 15 (2026-12-20) — v0.30.0
+# Review fixes and data editors, Phase 11 of 15 (2026-12-20) — v0.30.0
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -7,7 +7,22 @@ c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
 Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
 presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
-`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE10.md`.
+`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE11.md`.
+
+Phase 11 (`docs/FIXES_2026_12_PHASE11.md`), waiting for the user's test:
+- Segment visibility rows edited by hand or baked (software cube-map depth
+  test from camera points over each segment's floor, conservative), in
+  Geometry → Track visibility… with its own preview. Imports bake by
+  default. The draw-command budget uses the busiest row.
+- Materials → Effects: water (see-through pass only), animation and its four
+  modes (header 0x1E kept in step), pulsing lights and colour cycles (checked
+  against every level's header, also at export), object shading, wave bits,
+  segment waves (checked against the wave grid) and void fill.
+- Importer: readable material tags (`_water`, `_hidden`, `_anim`, …) and
+  animation bits 23/26; compiler version 7.
+- Project version 18, only when effects or visibility change.
+- Test ROM: `artifacts/phase11-test/DKR_phase11_tracks.z64` plus
+  CHECKLIST.md.
 
 Phase 10 (`docs/FIXES_2026_12_PHASE10.md`, 945088b), confirmed by the user in game and in the editor:
 - Textures rebuild at a new size, format (RGBA16/32, IA4/8/16, I4/8; CI4
@@ -54,8 +69,8 @@ and pushed to GitHub `main` at the user's request.
 
 Deferred at the user's request, each to be done as its own later phase:
 Phase 9 (T.T. ghosts) and automatic UV rescaling so model textures can change
-size (research and plan in `docs/UV_RESCALE_NOTES.md`). Next: Phase 11 (track
-water, animation and visibility).
+size (research and plan in `docs/UV_RESCALE_NOTES.md`). Next after the
+Phase 11 test: Phase 12 (new object types).
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

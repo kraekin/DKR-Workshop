@@ -15,7 +15,7 @@ from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, IMAGE_
 from src.core.geometry import geometry_changed
 from src.core.image_assets import IMAGE_SECTIONS, TEXTURE_SECTIONS
 from src.core.level_header import LevelNames
-from src.core.materials import validate_material_edit
+from src.core.materials import uses_track_effects, validate_material_edit
 from src.core.minimap import validate_model_edit
 from src.core.model_editing import MODEL_ASSETS
 from src.core.object_structure import MAX_IDENTITY, state_document, state_from_document, validate_capacity
@@ -23,7 +23,7 @@ from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS
 from src.core.texture_editing import MAX_NEW_SPRITES, MAX_NEW_TEXTURES
 
-PROJECT_VERSION = 17
+PROJECT_VERSION = 18
 # Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
 MAX_SECTION_ENTRY = 16 * 1024 * 1024
 
@@ -114,7 +114,12 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     rebuilt_images = bool(image_appends or image_rebuilds) or any(
         s in IMAGE_SECTIONS and _image_rebuilt(session, s, i, raw) for (s, i), raw in session._assets.items())
     grown = session.rom_size != len(session.rom.data)
-    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    # Version 18: track effects and visibility rows (Phase 11).
+    effects = any(section == AssetType.LEVEL_MODELS and uses_track_effects(session.original_asset(section, index), raw)
+                  for (section, index), raw in session._assets.items() if index not in session._track_imports)
+    effects |= any(uses_track_effects(baseline, session.current_asset(AssetType.LEVEL_MODELS, index))
+                   for index, baseline in session._track_imports.items())
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
@@ -148,11 +153,11 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
 def load_project(session_type: type[EditSession], path: Path, *, base_path: Path | None = None) -> EditSession:
     document = read_json(path)
     if (any(key in document for key in ('structural_edits', 'stable_entries'))
-            or ('structural_maps' in document and document.get('version') not in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17))
-            or ('track_imports' in document and document.get('version') not in (9,10,11,12,13,14,15,16,17))
-            or ('custom_textures' in document and document.get('version') not in (11,12,13,14,15,16,17))
-            or ('course_names' in document and document.get('version') not in (12,13,14,15,16,17))
-            or ('object_rebuilds' in document and document.get('version') not in (15, 16, 17))):
+            or ('structural_maps' in document and document.get('version') not in range(7, PROJECT_VERSION + 1))
+            or ('track_imports' in document and document.get('version') not in range(9, PROJECT_VERSION + 1))
+            or ('custom_textures' in document and document.get('version') not in range(11, PROJECT_VERSION + 1))
+            or ('course_names' in document and document.get('version') not in range(12, PROJECT_VERSION + 1))
+            or ('object_rebuilds' in document and document.get('version') not in range(15, PROJECT_VERSION + 1))):
         raise EditError('Legacy structural drafts cannot be installed in editor projects')
     if document.get("format") != "dkr-object-project" or type(document.get("version")) is not int or document["version"] not in range(1, PROJECT_VERSION + 1):
         raise EditError("Unsupported DKR object project format/version")
@@ -290,6 +295,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
                 raise EditError("Duplicate project asset byte offset")
             offsets.add(offset)
             raw[offset] = _integer(change.get("value"), 0, 255)
+        if section == AssetType.LEVEL_MODELS and document["version"] < 18 and uses_track_effects(original, bytes(raw)):
+            raise EditError("Track effect or visibility edits need a version 18 project")
         if section == AssetType.LEVEL_MODELS and document["version"] == 4:
             try:
                 validate_material_edit(original, bytes(raw), session.material_references)
@@ -360,6 +367,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
                 session.material_references,session.minimap_references)
         elif document['version']==9 and session._baseline_version(index,baseline)!=9:
             raise EditError('Version 9 projects hold single-segment track imports only')
+        if document['version'] < 18 and uses_track_effects(baseline, current):
+            raise EditError('Track effect or visibility edits need a version 18 project')
         session._install_track_import(index,current,baseline)
     structures = document.get('structural_maps', [])
     if not isinstance(structures, list) or len(structures) > 138:

@@ -8,12 +8,14 @@ from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QCheckBox, QComboBox, QPushButton, QTreeWidget, QTreeWidgetItem, QTabWidget, QSpinBox,
     QDoubleSpinBox, QColorDialog, QAbstractItemView, QStyledItemDelegate,
-    QStyleOptionViewItem, QToolButton, QHeaderView, QScrollArea)
+    QStyleOptionViewItem, QToolButton, QHeaderView, QScrollArea, QFormLayout, QGroupBox)
 
 from src.ui.deferred_edits import defer_edit
 from src.core.level_model import LevelModel
 from src.core.textures import Texture
-from src.core.materials import MaterialEdit, TextureReference, BATCH_FLAGS, slot_uses, batch_for_face
+from src.core.materials import (MaterialEdit, TextureReference, BATCH_FLAGS, slot_uses, batch_for_face, ANIM_MODES,
+    ANIM_MODE_MASK, COLOUR_MASK, COLOUR_SHIFT, PULSING_LIGHTS, SHADE_MASK, SHADE_SHIFT, TEX_ANIM, WATER, WAVE_LEVEL,
+    WAVE_REFERENCE, segment_void, segment_waves)
 from src.ui.material_picker import MaterialPicker, material_pixmap, surface_name
 
 ROLE = int(Qt.ItemDataRole.UserRole)
@@ -145,6 +147,7 @@ class MaterialPanel(QWidget):
         render_layout.addWidget(self.other_flags)
         render_layout.addStretch()
         self.tabs.addTab(render, 'Rendering')
+        self.tabs.addTab(self._build_effects(), 'Effects')
         uv = QWidget(self.tabs)
         uv_layout = QVBoxLayout(uv)
         self.faces = QTreeWidget(uv)
@@ -202,6 +205,105 @@ class MaterialPanel(QWidget):
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self._populate_batch()
+
+    def _build_effects(self) -> QWidget:
+        """Water, animation, lights and per-segment waves/void (checked by the core before they apply)."""
+        effects = QWidget(self.tabs)
+        layout = QVBoxLayout(effects)
+        form = QFormLayout()
+        self.water = QCheckBox('Water', effects)
+        self.water.setToolTip('Water surface (0x2000): its first vertex sets the water height racers float at. '
+                              'Only see-through batches (translucent texture or decal) can be water.')
+        self.water.clicked.connect(lambda checked: self._flag_changed(WATER, checked))
+        form.addRow(self.water)
+        self.animation = QComboBox(effects)
+        self.animation.addItem('Off', -1)
+        for label, mode in ANIM_MODES:
+            self.animation.addItem(label, mode)
+        self.animation.setToolTip('Plays the texture’s frames (0x10000). Speed comes from the texture’s frame timing '
+                                  '(Texture Browser); the frame offset on the Rendering tab sets the starting frame.')
+        self.animation.activated.connect(self._animation_changed)
+        form.addRow('Animation', self.animation)
+        self.pulse = QCheckBox('Pulsing lights', effects)
+        self.pulse.setToolTip('Brightness follows the level’s pulsing light (0x40000). Every level using this track '
+                              'needs one (Level settings → Environment).')
+        self.pulse.clicked.connect(lambda checked: self._flag_changed(PULSING_LIGHTS, checked))
+        form.addRow(self.pulse)
+        self.colour = QComboBox(effects)
+        self.colour.addItem('None', 0)
+        for n in range(1, 8):
+            self.colour.addItem(f'Colour cycle {n}', n)
+        self.colour.setToolTip('Tints the batch with one of the level’s seven colour cycles (bits 28–30). Every '
+                               'level using this track needs that cycle (Level settings → Environment).')
+        self.colour.activated.connect(lambda _: self._field_changed(COLOUR_MASK, COLOUR_SHIFT, self.colour.currentData(),
+                                                                     'Change batch colour cycle'))
+        form.addRow('Colour', self.colour)
+        self.shade = QComboBox(effects)
+        self.shade.addItem('None', 0)
+        for n in range(1, 8):
+            self.shade.addItem(f'{n}/8 darker', n)
+        self.shade.setToolTip('Darkens racers and objects standing on these faces (bits 19–21), as in caves '
+                              'and under bridges.')
+        self.shade.activated.connect(lambda _: self._field_changed(SHADE_MASK, SHADE_SHIFT, self.shade.currentData(),
+                                                                    'Change batch object shading'))
+        form.addRow('Shade objects', self.shade)
+        self.wave_level = QCheckBox('Wave height', effects)
+        self.wave_level.setToolTip('This Water batch sets the height of its segment’s waves (0x400000).')
+        self.wave_level.clicked.connect(lambda checked: self._flag_changed(WAVE_LEVEL, checked))
+        form.addRow(self.wave_level)
+        self.wave_reference = QCheckBox('Wave grid reference', effects)
+        self.wave_reference.setToolTip('The first segment with a Water batch marked like this sets the size and '
+                                       'origin of the wave grid (0x01000000).')
+        self.wave_reference.clicked.connect(lambda checked: self._flag_changed(WAVE_REFERENCE, checked))
+        form.addRow(self.wave_reference)
+        layout.addLayout(form)
+        self.segment_box = QGroupBox('Segment', effects)
+        segment_form = QFormLayout(self.segment_box)
+        self.waves = QCheckBox('Waves (1 player)', self.segment_box)
+        self.waves.setToolTip('In 1-player races the game replaces this segment’s water near the camera with '
+                              'animated waves. Needs a wave grid reference and a Wave height batch here.')
+        self.waves.clicked.connect(lambda checked: self._segment_changed('segment_waves', checked))
+        segment_form.addRow(self.waves)
+        self.void = QCheckBox('Fill the void below', self.segment_box)
+        self.void.setToolTip('Draws the level’s void colour under this segment’s faces (segment flag; the level must '
+                             'have Draw the void on).')
+        self.void.clicked.connect(lambda checked: self._segment_changed('segment_void', checked))
+        segment_form.addRow(self.void)
+        layout.addWidget(self.segment_box)
+        layout.addStretch()
+        self.effect_widgets: tuple[QWidget, ...] = (self.water, self.animation, self.pulse, self.colour, self.shade,
+                                                     self.wave_level, self.wave_reference, self.waves, self.void)
+        return effects
+
+    def _animation_changed(self, _: int) -> None:
+        if self.model and not self._loading:
+            mode = self.animation.currentData()
+            self._emit((MaterialEdit("animation", self.key, (int(mode >= 0), max(mode, 0))),),
+                       "Change batch animation")
+
+    def _field_changed(self, mask: int, shift: int, value: int, label: str) -> None:
+        if self.model and not self._loading:
+            flags = self.model.segments[self.key[0]].batches[self.key[1]].flags
+            self._emit((MaterialEdit("flags", self.key, (flags & ~mask) | (value << shift)),), label)
+
+    def _segment_changed(self, kind: str, checked: bool) -> None:
+        if self.model and not self._loading:
+            self._emit((MaterialEdit(kind, (self.key[0],), int(checked)),),
+                       "Change segment waves" if kind == 'segment_waves' else "Change segment void fill")
+
+    def _populate_effects(self, flags: int) -> None:
+        assert self.model is not None and self.model.raw_data is not None
+        self.water.setChecked(bool(flags & WATER))
+        mode = flags & ANIM_MODE_MASK if flags & TEX_ANIM else -1
+        self.animation.setCurrentIndex(max(0, self.animation.findData(mode)))
+        self.pulse.setChecked(bool(flags & PULSING_LIGHTS))
+        self.colour.setCurrentIndex((flags & COLOUR_MASK) >> COLOUR_SHIFT)
+        self.shade.setCurrentIndex((flags & SHADE_MASK) >> SHADE_SHIFT)
+        self.wave_level.setChecked(bool(flags & WAVE_LEVEL))
+        self.wave_reference.setChecked(bool(flags & WAVE_REFERENCE))
+        self.segment_box.setTitle(f'Segment {self.key[0]}')
+        self.waves.setChecked(segment_waves(self.model.raw_data, self.key[0]))
+        self.void.setChecked(segment_void(self.model.raw_data, self.key[0]))
 
     def _emit(self, edits: tuple[MaterialEdit, ...], label: str, *, model_id: int | None = None) -> None:
         if self.enabled and not self._loading and self.model is not None:
@@ -432,7 +534,8 @@ class MaterialPanel(QWidget):
 
     def _populate_batch(self) -> None:
         valid = self.model is not None and bool(self.model.segments[self.key[0]].batches)
-        for widget in (self.change_material, self.focus, self.isolate, self.frame, self.uv_apply, self.color, *self.flags.values()):
+        for widget in (self.change_material, self.focus, self.isolate, self.frame, self.uv_apply, self.color, *self.flags.values(),
+                       *self.effect_widgets):
             widget.setEnabled(valid and (self.enabled or widget in (self.focus, self.isolate)))
         self.shared.setEnabled(False); self.artwork.setEnabled(False)
         if not valid:
@@ -464,6 +567,7 @@ class MaterialPanel(QWidget):
         self.frame.setValue(batch.texture_offset)
         for mask, checkbox in self.flags.items():
             checkbox.setChecked(bool(batch.flags & mask))
+        self._populate_effects(batch.flags)
         self.other_flags.setText(f'Flags: 0x{batch.flags:08X}. Unknown bits, batch order and collision arrays remain protected.')
         self.faces.blockSignals(True); self.vertices.blockSignals(True)
         self.faces.clear(); self.vertices.clear()

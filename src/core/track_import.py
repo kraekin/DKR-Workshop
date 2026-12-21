@@ -45,7 +45,9 @@ MAX_DENSE_CELL_FACES = 2000
 # 6: vertex alpha, untextured batches, pulsing lights / animation sub-frame /
 #    start frame, original batch order, clip attributes, water batch first
 #    vertices, stock grid origin, stricter wet-floor check.
-COMPILER_VERSION = 6
+# 7: readable material tags (_water, _hidden, _anim, ...), animation modes
+#    random blink (bit 23) and backwards (bit 26).
+COMPILER_VERSION = 7
 
 
 class ImportError(ValueError):

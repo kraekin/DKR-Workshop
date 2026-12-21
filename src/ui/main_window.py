@@ -48,6 +48,9 @@ from src.ui.data_editor import GameDataWindow
 from src.ui.object_palette import ObjectPalette
 from src.ui.track_rebuild_dialog import TrackRebuildDialog
 from src.ui.track_import_dialog import TrackImportDialog
+from src.ui.visibility_dialog import VisibilityDialog
+from src.core.objects import BEHAVIOR_NAMES
+ROUTE_BEHAVIORS = (BEHAVIOR_NAMES.index('BHV_CHECKPOINT'), BEHAVIOR_NAMES.index('BHV_AINODE'))
 from src.ui.course_builder import CourseBuilder
 from src.ui.course_names import CourseNamesDialog
 from src.ui.global_objects import GlobalObjectsDialog
@@ -145,6 +148,7 @@ class MainWindow(QMainWindow):
         self.object_inspector.geometry_panel.material_requested.connect(self._show_face_material)
         self.object_inspector.geometry_panel.rebuild_requested.connect(self._show_stock_rebuild)
         self.object_inspector.geometry_panel.import_requested.connect(self._show_track_import)
+        self.object_inspector.geometry_panel.visibility_requested.connect(self._show_track_visibility)
         self.object_inspector.geometry_panel.stock_requested.connect(self._restore_stock_track)
         self.viewport.geometry_picked.connect(self.object_inspector.geometry_panel.pick_item)
         self.viewport.geometry_drag_started.connect(self._geometry_drag_start)
@@ -1157,6 +1161,19 @@ class MainWindow(QMainWindow):
             if dialog.objects_changed:
                 self._refresh_edits(None)
             self.object_inspector.geometry_panel.message.setText('Track imported. Align the objects, start grid and checkpoints with the new course before exporting.')
+        dialog.deleteLater()
+
+    def _show_track_visibility(self) -> None:
+        self._commit_editor()
+        if self.edit_session is None or self.current_model is None or len(self.current_model.segments) < 2:
+            return
+        index = self.current_model.model_id
+        route = tuple(tuple(float(v) for v in o.position) for o in self.current_objects
+                      if o.definition.behavior_id in ROUTE_BEHAVIORS)
+        dialog = VisibilityDialog(self.edit_session, index, self.viewport.textures, self, route=route)
+        if dialog.exec() and dialog.applied:
+            self._refresh_track_model(index, reveal=False)
+            self.object_inspector.geometry_panel.message.setText('Visibility applied. Ctrl+Z undoes it.')
         dialog.deleteLater()
 
     def _show_course_builder(self) -> None:

@@ -21,6 +21,7 @@ from src.core.materials import (CARRIED_BATCH_FLAGS, DECAL, HELPER_BATCH_FLAGS, 
     TWO_SIDED, UNTEXTURED, VERTEX_ALPHA, WATER, batch_misc_data, collidable_batch, material_flags, material_two_sided, renders_opaque)
 from src.core.minimap import MINIMAP_FIELDS, SpriteReference, validate_minimap_edit
 from src.core.track_rebuild import RuntimeTrack
+from src.core.track_visibility import read_visibility, visible_batches
 from src.core.render_batches import MAX_BATCH_VERTICES, MAX_BATCH_FACES, ENCODED_BATCH_VERTICES
 from src.core.track_import import (MAX_DENSE_CELL_FACES, CapacityError, CompiledTrack, ImportError, ImportOptions,
     ObjCorner, ObjFace, ObjMesh, _bounds, batch_collidable, collapsed_faces, collision_facets, collision_topology,
@@ -77,11 +78,14 @@ def drawn_batches(model: LevelModel) -> int:
 
 
 def track_budget_issues(model: LevelModel, runtime_bytes: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Errors and warnings for imported tracks, whose segments are all mutually visible.
+    """Errors and warnings for imported tracks.
 
-    Every segment in the camera's view is drawn, so the worst case is all of them.
+    Every segment in the camera segment's visibility row can be drawn, so the
+    worst case is the busiest row (all segments until visibility is baked).
     """
-    batches = drawn_batches(model)
+    raw = getattr(model, 'raw_data', None)  # Budget tests pass stand-in models without bytes.
+    rows = read_visibility(raw) if raw and len(model.segments) > 1 else None
+    batches = drawn_batches(model) if rows is None else int(visible_batches(model, rows).max())
     commands = batches*DRAW_COMMANDS_PER_BATCH
     errors: list[str] = []
     warnings: list[str] = []

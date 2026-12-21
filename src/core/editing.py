@@ -15,6 +15,9 @@ import os
 import struct
 import tempfile
 from typing import Any
+from collections.abc import Callable
+
+import numpy as np
 import zlib
 
 from src.core.objects import LevelObject, ObjectDatabase, ObjectMap, load_object_database, load_object_map
@@ -56,6 +59,8 @@ from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, unpack_text
     edit_timing, sprite_canvas, split_sprite_png)
 from src.core.image_usage import ImageUses, build_image_uses
 from src.core import texture_editing
+from src.core.materials import header_requirements
+from src.core.track_visibility import BakeOptions, BakeResult, bake_track, read_visibility, write_visibility
 from src.core.textures import Texture, Pixels, SpriteAsset
 from src.core.object_structure import (ObjectTemplate, EntryIdentity, MapState, StructureChange,
     MAX_IDENTITY, base_identities, identify, rebuild, validate_state, validate_capacity,
@@ -785,13 +790,21 @@ class EditSession:
         self._definition_uses = None
 
     def import_track(self, index: int, raw: bytes, *, textures: tuple[bytes, ...] = (),
-                     entries: dict[ObjectKey, bytes] | None = None, remove: tuple[ObjectKey, ...] = ()) -> bool:
+                     entries: dict[ObjectKey, bytes] | None = None, remove: tuple[ObjectKey, ...] = (),
+                     visibility: np.ndarray | None = None) -> bool:
         """Install an imported track; optionally retarget (entries) and delete (remove)
-        objects that drive track geometry, all as one undo step."""
+        objects that drive track geometry, all as one undo step. visibility: baked
+        rows (bake_track) stored on top of the compiled baseline."""
         self.preview_track_import(index,raw,textures=textures)
         before = self.current_asset(AssetType.LEVEL_MODELS,index)
         baseline = self._track_imports.get(index)
-        track_changed = not (before==raw and baseline==raw and not textures)
+        current = raw
+        if visibility is not None:
+            try:
+                current = write_visibility(raw, visibility)
+            except ValueError as error:
+                raise EditError(str(error)) from error
+        track_changed = not (before==current and baseline==raw and not textures)
         if not track_changed and not entries and not remove:
             return False
         pushed = 0
@@ -799,11 +812,11 @@ class EditSession:
             previous = self._custom_textures
             try:
                 if textures:self._set_texture_pool(previous+textures)
-                self._install_track_import(index,raw,raw)
+                self._install_track_import(index,current,raw)
             except ValueError:
                 self._set_texture_pool(previous)
                 raise
-            self._history[self._cursor:] = [TrackImportChange(index,before,baseline,raw,raw,'Import custom track and artwork' if textures else 'Import custom track',
+            self._history[self._cursor:] = [TrackImportChange(index,before,baseline,current,raw,'Import custom track and artwork' if textures else 'Import custom track',
                 previous if textures else None,self._custom_textures if textures else None)]
             self._push_done()
             pushed += 1
@@ -877,7 +890,55 @@ class EditSession:
                 original=copy_geometry(copy_minimap(self.track_base(index), current), current))
         except ValueError as error:
             raise EditError(str(error)) from error
+        problems = self.track_header_problems(index, raw)
+        if problems:
+            raise EditError(problems[0])
         return self._replace_asset(key, raw, label)
+
+    def levels_using_track(self, index: int) -> tuple[int, ...]:
+        return tuple(level for level in range(self.rom.count(AssetType.LEVEL_HEADERS))
+                     if self.level_header(level).geometry_id == index)
+
+    def track_header_problems(self, index: int, raw: bytes | None = None) -> list[str]:
+        """Pulsing-light or colour-cycle batches the track did not have before, in a level without that entry."""
+        model = LevelModel.from_bytes(raw if raw is not None else self.current_asset(AssetType.LEVEL_MODELS, index))
+        pulse, colours = header_requirements(model)
+        old_pulse, old_colours = header_requirements(LevelModel.from_bytes(self.original_asset(AssetType.LEVEL_MODELS, index)))
+        new_colours = colours - old_colours
+        problems: list[str] = []
+        if not (pulse and not old_pulse) and not new_colours:
+            return problems
+        for level in self.levels_using_track(index):
+            header = self.current_asset(AssetType.LEVEL_HEADERS, level)
+            if pulse and not old_pulse and struct.unpack_from(">i", header, 0xAC)[0] == -1:
+                problems.append(f"Level {level} has no pulsing light (Level settings → Environment); "
+                                "the game would read a missing light for this track's pulsing batches")
+            cycles = struct.unpack_from(">7i", header, 0x74)
+            problems += [f"Level {level} has no colour cycle {c} (Level settings → Environment); the game would "
+                         "read a missing colour for this track's batches" for c in sorted(new_colours) if cycles[c - 1] == -1]
+        return problems
+
+    def track_visibility(self, index: int) -> np.ndarray:
+        """rows[camera segment, segment] for a track (see track_visibility)."""
+        return read_visibility(self.current_asset(AssetType.LEVEL_MODELS, index))
+
+    def set_track_visibility(self, index: int, rows: np.ndarray, label: str = "Edit track visibility") -> bool:
+        key = AssetType.LEVEL_MODELS, index
+        try:
+            raw = write_visibility(self.current_asset(*key), rows)
+        except ValueError as error:
+            raise EditError(str(error)) from error
+        return self._replace_asset(key, raw, label)
+
+    def bake_track_visibility(self, index: int, options: BakeOptions = BakeOptions(), *,
+                              progress: Callable[[int, int], None] | None = None,
+                              cancelled: Callable[[], bool] | None = None) -> BakeResult:
+        """Work out visibility rows for a track (does not change the project; see set_track_visibility)."""
+        result = bake_track(self.current_asset(AssetType.LEVEL_MODELS, index), self.material_references, options,
+                            progress=progress, cancelled=cancelled)
+        if result is None:
+            raise EditError("A one-segment track has no visibility to bake")
+        return result
 
     def revert_track_materials(self, index: int) -> bool:
         key = AssetType.LEVEL_MODELS, index
@@ -1999,6 +2060,11 @@ class EditSession:
         signature = self._signature()
         if self._report_cache is not None and self._report_cache[0] == signature:
             return self._report_cache[1:]
+        for section, index in sorted(self._assets):
+            if section == AssetType.LEVEL_MODELS:
+                problems = self.track_header_problems(index)
+                if problems:
+                    raise EditError(problems[0])
         sections = [self.rom.data[span.start:span.end] for span in self.rom.sections]
         diffs: list[AssetDiff] = []
         table = self.rom.index_table(AssetType.LEVEL_OBJECT_MAPS)

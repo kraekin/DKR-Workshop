@@ -21,6 +21,7 @@ class GeometryPanel(QWidget):
     material_requested = Signal(int, int)
     rebuild_requested = Signal()
     import_requested = Signal()
+    visibility_requested = Signal()
     stock_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -118,6 +119,12 @@ class GeometryPanel(QWidget):
         self.stock.setToolTip('Restore the original ROM model, including its materials, geometry and minimap settings. One undo step.')
         row.addWidget(self.stock)
         layout.addLayout(row)
+        self.visibility = QPushButton('Track visibility…', self)
+        self.visibility.setObjectName('trackVisibility')
+        self.visibility.setToolTip('Choose which segments the game draws from each camera segment, or bake them.')
+        self.visibility.clicked.connect(self.visibility_requested)
+        self.visibility.setEnabled(False)
+        layout.addWidget(self.visibility)
         self.rebuild = QPushButton('Verify stock rebuild…', self)
         self.rebuild.setToolTip('Reconstruct original track records, inspect collision and memory budgets, and optionally export an unmodified stock rebuild.')
         self.rebuild.clicked.connect(self.rebuild_requested)
@@ -148,6 +155,7 @@ class GeometryPanel(QWidget):
         self.model, self.profile, self.enabled = model, profile, enabled and profile is not None
         self.rebuild.setEnabled(enabled and model is not None)
         self.import_obj.setEnabled(enabled and model is not None)
+        self.visibility.setEnabled(enabled and model is not None and len(model.segments) > 1)
         self.segment.clear()
         if model is not None:
             for s in model.segments:

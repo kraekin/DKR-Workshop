@@ -189,6 +189,7 @@ class Viewport(QOpenGLWidget):
         self.cull_backfaces = True
         self.selected_segment = -1
         self.isolate_segment = False
+        self.hidden_segments: frozenset[int] = frozenset()
         self._keys: set[int] = set()
         self._looking = False
         self._orbiting = False
@@ -359,6 +360,9 @@ class Viewport(QOpenGLWidget):
                 if isolated_material:
                     omitted.update((s.index, i) for s in self.model.segments for i in range(len(s.batches))
                                    if (s.index, i) != self.material_isolation)
+                if self.hidden_segments:  # Visibility preview: segments the game would skip.
+                    omitted.update((s.index, i) for s in self.model.segments if s.index in self.hidden_segments
+                                   for i in range(len(s.batches)))
                 self._mesh.update_environment(self.preview_time, self.preview_texture_motion, self.environment_rates,
                     omitted)
             # Opaque/cutout depth is complete before one scene-wide blended pass.

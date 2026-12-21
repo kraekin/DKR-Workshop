@@ -7,7 +7,7 @@ import logging
 
 import numpy as np
 
-from PySide6.QtCore import QThread, Qt
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -27,6 +27,7 @@ from src.core.track_controllers import Controller, controller_edits, default_cho
 from src.core.track_controllers import options as controller_options
 from src.core.track_import import (CompiledTrack, ImportOptions, ObjMesh,
     compile_obj, default_materials, matched_materials, read_obj)
+from src.core.track_visibility import BakeResult, bake_track
 from src.core.track_segments import CELL_SIZES, MAX_INPUT_FACES, SegmentedTrack, compile_segmented_obj
 from src.core.materials import (SURFACES, UNTEXTURED, TextureReference, describe_flags, material_flags,
     material_two_sided)
@@ -36,6 +37,8 @@ LOGGER = logging.getLogger(__name__)
 
 
 class TrackCompileWorker(QThread):
+    progress = Signal(str)
+
     def __init__(self, mesh: ObjMesh, template: bytes, appearance: bytes,
                  refs: tuple[TextureReference,...], materials: dict[str,int],
                  surfaces: dict[str,int], options: ImportOptions, mode: str, cell_size: int,
@@ -49,6 +52,8 @@ class TrackCompileWorker(QThread):
         self.error=''
         self.images,self.existing=images or {},existing or {}
         self.additions: tuple[bytes,...]=()
+        self.bake = False
+        self.visibility: BakeResult | None = None
 
     def run(self) -> None:
         try:
@@ -63,6 +68,10 @@ class TrackCompileWorker(QThread):
                 if self.surfaces or self.images:
                     raise ValueError('Choose Automatic or Spatial segments for custom artwork/surface choices')
                 self.result=compile_obj(self.mesh,self.template,refs,materials,self.options,appearance=appearance)
+            if self.bake and self.result is not None and not self.isInterruptionRequested():
+                def report(done: int, total: int) -> None:
+                    self.progress.emit(f'Baking visibility: camera position {done:,} of {total:,}…')
+                self.visibility=bake_track(self.result.raw,refs,progress=report,cancelled=self.isInterruptionRequested)
         except (ValueError,OSError) as error:
             self.error=str(error)
         except Exception as error:  # noqa: BLE001 - a worker must always report back
@@ -86,6 +95,7 @@ class TrackImportDialog(QDialog):
         self.surfaces: dict[str,QComboBox] = {}
         self.worker: TrackCompileWorker | None=None
         self._close_when_done=False
+        self.visibility: BakeResult | None = None
         self._material_loading=False
         self.image_specs: dict[str,MaterialImage]={}
         self.additions: tuple[bytes,...]=()
@@ -170,6 +180,13 @@ class TrackImportDialog(QDialog):
         self.cell_size.setAccessibleName('Track import spatial cell size')
         self.cell_size.currentIndexChanged.connect(self.invalidate)
         geometry_layout.addWidget(self.cell_size)
+        self.bake_visibility = QCheckBox('Bake visibility', self)
+        self.bake_visibility.setChecked(True)
+        self.bake_visibility.setToolTip('Works out which segments can be seen from each segment, so the game skips '
+            'drawing the rest. Without it every segment is drawn everywhere. Takes up to a minute for large tracks; '
+            'adjust it later under Tools → Track visibility.')
+        self.bake_visibility.toggled.connect(self.invalidate)
+        geometry_layout.addWidget(self.bake_visibility)
         self.reverse = QCheckBox('Reverse face winding', self)
         self.double_sided = QCheckBox('Draw both sides', self)
         self.double_sided.setToolTip('Draws every face from both sides (face flag 0x40). This affects rendering only: '
@@ -297,6 +314,7 @@ class TrackImportDialog(QDialog):
 
     def invalidate(self, *_: object) -> None:
         self.compiled = None
+        self.visibility = None
         self.additions=()
         self.apply.setEnabled(False)
         self._clear_controllers()
@@ -388,7 +406,7 @@ class TrackImportDialog(QDialog):
             for name in mesh.materials:
                 item = QTreeWidgetItem([name, ''])
                 flags = material_flags(name)
-                item.setToolTip(0, f'{name}\nDKR batch flags from the _flags_ name suffix: {describe_flags(flags)}'
+                item.setToolTip(0, f'{name}\nDKR batch flags from the name (tags such as _water, or _flags_<hex>): {describe_flags(flags)}'
                                 + ('\nHidden + No collision: the game never uses these faces, so they are dropped.'
                                    if flags & 0x300 == 0x300 else '')
                                 + ('\n_twosided: drawn from both sides (face flag 0x40).' if material_two_sided(name) else ''))
@@ -495,6 +513,8 @@ class TrackImportDialog(QDialog):
             self.mode.currentText(),int(self.cell_size.currentData()),self,images=images,
             existing={self.session.rom.count(AssetType.TEXTURES_3D)+i:self.session.current_asset(AssetType.TEXTURES_3D,self.session.rom.count(AssetType.TEXTURES_3D)+i)
                 for i in range(len(self.session.custom_textures))})
+        self.worker.bake=self.bake_visibility.isChecked()
+        self.worker.progress.connect(self.message.setText)
         self.controls.setEnabled(False);self.choose.setEnabled(False)
         self.message.setText('Building geometry, collision seams, BSP and resource checks… Cancel closes when this compile finishes.')
         self.worker.finished.connect(self._built)
@@ -527,6 +547,14 @@ class TrackImportDialog(QDialog):
             self.message.setText('Preview ready. RMB + WASD to inspect, F to fit. Apply stores one undo step.')
             self.compiled = result
             self.additions=additions
+            self.visibility=self.worker.visibility
+            if self.visibility is not None:
+                rows=self.visibility.rows
+                from src.core.track_visibility import visible_batches
+                busiest=int(visible_batches(model,rows).max())
+                self.report.appendPlainText(f'\nVisibility: on average {rows.mean():.0%} of segments drawn from each '
+                    f'segment; at most {busiest} batches at once ({len(self.visibility.unsampled)} segment(s) without '
+                    'camera positions are drawn everywhere).')
             self.apply.setEnabled(True)
         except (ValueError, OSError) as error:
             self._failure(error)
@@ -537,7 +565,8 @@ class TrackImportDialog(QDialog):
         try:
             entries,remove = controller_edits(((item,combo.currentData()) for item,combo in self._controller_combos),
                 lambda key:self.session.object(key).raw_data or b'')
-            self.session.import_track(self.model_id, self.compiled.raw,textures=self.additions,entries=entries,remove=remove)
+            self.session.import_track(self.model_id, self.compiled.raw,textures=self.additions,entries=entries,remove=remove,
+                visibility=self.visibility.rows if self.visibility is not None else None)
             self.objects_changed = bool(entries or remove)
             self.accept()
         except (ValueError, OSError) as error:
