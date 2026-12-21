@@ -751,11 +751,15 @@ class ModelEditorDialog(DraftDialog):
             from src.core.textures import load_model_textures
             textures: dict = {}
             load_model_textures(DraftSource(self.session, self.drafts), self.model.mesh, textures)
-            clips = [(f'clip_{i}', ac.clip_positions(self.library.clip(self.current, i).raw_data, self.model))
-                     for i in range(self.library.clip_count(self.current))] if self.model.animated_count else []
+            count = self.library.clip_count(self.current) if self.model.animated_count else 0
+            selected = self._clip_index()
+            # Blender makes the file's first animation the active action, so the selected clip goes first.
+            order = sorted(range(count), key=lambda i: i != selected)
+            clips = [(f'clip_{i}', ac.clip_positions(self.library.clip(self.current, i).raw_data, self.model)) for i in order]
             written = aio.write_gltf(Path(path), self.model, clips, textures)
+            first = f'clip_{order[0]} plays first in Blender; pick the others in the Action Editor. ' if count > 1 else ''
             self.message.setText(f'Exported {written.name}: {len(clips)} clip(s) as animations, one joint per vertex group, '
-                                 f'{aio.KEYFRAME_SECONDS:.3g} s per keyframe. In Blender keep the batch_N material names; '
+                                 f'{aio.KEYFRAME_SECONDS:.3g} s per keyframe. {first}In Blender keep the batch_N material names; '
                                  'reimport clips with Add clip or Replace, or the whole model with Import animated model.')
         except (ValueError, OSError) as error:
             self.message.setText(f'Export failed: {error}')

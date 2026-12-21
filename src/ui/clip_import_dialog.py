@@ -51,12 +51,20 @@ class ClipImportDialog(QDialog):
         self.animation = QComboBox(self)
         self.animations = QListWidget(self)
         if self.scene is not None:
-            for animation in self.scene.animations:
+            # Clip-number order, so a file exported with the selected clip first still rebuilds in clip order.
+            for index in aio.clip_order([a.name for a in self.scene.animations]):
+                animation = self.scene.animations[index]
                 label = f'{animation.name} · {animation.end - animation.start:.2f} s · {len(animation.times)} keys'
-                self.animation.addItem(label)
+                self.animation.addItem(label, index)
                 item = QListWidgetItem(label, self.animations)
+                item.setData(Qt.ItemDataRole.UserRole, index)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked)
+            if replace is not None:
+                match = next((i for i in range(self.animation.count()) if aio.clip_number(
+                    self.scene.animations[self.animation.itemData(i)].name) == replace), -1)
+                if match >= 0:
+                    self.animation.setCurrentIndex(match)
             if rebuild:
                 self.animations.setMaximumHeight(140)
                 form.addRow('Clips, in order', self.animations)
@@ -137,7 +145,8 @@ class ClipImportDialog(QDialog):
         return rows if index == self.replace else rows[:1]
 
     def chosen_animations(self) -> list[int]:
-        return [i for i in range(self.animations.count()) if self.animations.item(i).checkState() == Qt.CheckState.Checked]
+        return [int(self.animations.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.animations.count())
+                if self.animations.item(i).checkState() == Qt.CheckState.Checked]
 
     def samples(self, animation: int) -> tuple[np.ndarray, dict[int, np.ndarray]]:
         assert self.scene is not None
@@ -146,8 +155,8 @@ class ClipImportDialog(QDialog):
 
     def _clip(self) -> bytes:
         if self.scene is not None:
-            samples, joints = self.samples(self.animation.currentIndex())
-            match = aio.match_groups(self.model, self.scene.rest(), samples, joints)
+            samples, joints = self.samples(int(self.animation.currentData()))
+            match = aio.match_groups(self.model, self.scene.rest(), samples, joints, self.scene.group_joint_rest())
         else:
             if self.sequence is None or getattr(self, '_sequence_step', None) != self.step.value():
                 self.sequence = aio.read_obj_sequence(self.sequence_paths, step=self.step.value())

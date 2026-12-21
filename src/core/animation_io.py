@@ -119,12 +119,14 @@ class GroupMatch:
 
 
 def match_groups(model: ObjectModel, rest: NDArray[np.floating] | None, samples: NDArray[np.floating],
-                 joints: dict[int, NDArray[np.floating]] | None = None) -> GroupMatch:
+                 joints: dict[int, NDArray[np.floating]] | None = None,
+                 joint_rest: dict[int, NDArray[np.floating]] | None = None) -> GroupMatch:
     """Group positions per sample from file rows.
 
     With `rest` None the rows must be the model's own vertex rows (OBJ
     sequences of an exported mesh). Otherwise groups come from `joints` (the
-    group_N joints of an exported glTF, positions per sample), then from the
+    group_N joints of an exported glTF, positions per sample, whose rest
+    positions `joint_rest` must be the group bases), then from the
     rows whose rest position is the group's base position. A group the file
     does not cover follows the nearest covered group.
     """
@@ -152,8 +154,9 @@ def match_groups(model: ObjectModel, rest: NDArray[np.floating] | None, samples:
     covered = np.zeros(groups, bool)
     shared = 0
     for g, base in enumerate(bases):
-        if joints and g in joints and np.abs(joints[g][0] - base).max() <= MATCH_TOLERANCE or (
-                joints and g in joints and not len(rest)):
+        # A joint is used when its rest pose sits at the group's base (clips may start elsewhere).
+        if joints and g in joints and (joint_rest is None or g in joint_rest
+                                       and np.abs(joint_rest[g] - base).max() <= MATCH_TOLERANCE):
             result[:, g] = joints[g]
             covered[g] = True
             continue
@@ -264,6 +267,10 @@ class GltfScene:
             for g, node in named.items():
                 out[g].append(world(node)[:3, 3] * GAME_UNITS_PER_OBJ_UNIT)
         return {g: np.array(v) for g, v in out.items()}
+
+    def group_joint_rest(self) -> dict[int, NDArray[np.float64]]:
+        """Rest-pose world positions (game units) of the group_N joints."""
+        return {g: v[0] for g, v in self.group_joints(None, (0.0,)).items()}
 
     def rest(self) -> NDArray[np.float64]:
         return self._pose(None, 0.0)
@@ -579,6 +586,18 @@ def read_gltf(path: Path) -> GltfScene:
             animations.append(GltfAnimation(str(animation.get('name') or f'animation_{number}'), ordered[0], ordered[-1], ordered))
     names = tuple(str(raw.get('name', '')) for raw in raw_nodes)
     return GltfScene(nodes, parents, mesh_nodes, primitives, mesh_weights, skins, channels, tuple(animations), rows, names)
+
+
+def clip_number(name: str) -> int | None:
+    """The clip index in an animation name written by write_gltf (clip_N; Blender may add a prefix or .001)."""
+    match = re.search(r'clip_(\d+)', name)
+    return int(match[1]) if match else None
+
+
+def clip_order(names: Sequence[str]) -> list[int]:
+    """Animation indices sorted by clip number; animations without one keep their place after them."""
+    numbers = [clip_number(n) for n in names]
+    return sorted(range(len(names)), key=lambda i: (numbers[i] is None, numbers[i] or 0, i))
 
 
 def sample_times(animation: GltfAnimation, keyframes: int | None) -> tuple[float, ...]:

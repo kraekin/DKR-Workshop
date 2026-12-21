@@ -178,9 +178,22 @@ def test_gltf_and_obj_sequence_round_trips(rom: RomImage, library: ObjectLibrary
     assert [a.name for a in scene.animations] == [name for name, _ in clips]
     for index in range(len(clips)):
         times = aio.sample_times(scene.animations[index], None)
-        match = aio.match_groups(model, scene.rest(), scene.sample(index, times), scene.group_joints(index, times))
+        match = aio.match_groups(model, scene.rest(), scene.sample(index, times), scene.group_joints(index, times),
+                                 scene.group_joint_rest())
         raw = clip_data(library, MULTI, index)
         assert aio.build_clip(model, match.samples, None, headers=ac.clip_headers(raw, model)) == raw
+    # Model 226's clips start away from the rest pose: the joints still match by
+    # their rest positions, so every clip comes back exactly (it fell back before).
+    other = library.model(226)
+    stock = [clip_data(library, 226, i) for i in range(library.clip_count(226))]
+    scene226 = aio.read_gltf(aio.write_gltf(tmp_path / 'm226.glb', other, [
+        (f'clip_{i}', ac.clip_positions(raw, other)) for i, raw in enumerate(stock)]))
+    for index, raw in enumerate(stock):
+        times = aio.sample_times(scene226.animations[index], None)
+        match = aio.match_groups(other, scene226.rest(), scene226.sample(index, times),
+                                 scene226.group_joints(index, times), scene226.group_joint_rest())
+        assert not match.warnings
+        assert aio.build_clip(other, match.samples, None, headers=ac.clip_headers(raw, other)) == raw
     # Without joint names the vertices alone carry the motion; groups with no
     # drawn vertex (hidden reference points) follow the nearest group.
     times = aio.sample_times(scene.animations[0], None)
@@ -261,5 +274,18 @@ def test_model_editor_clip_controls(session: EditSession, library: ObjectLibrary
     assert importer.clip is not None and ac.frame_count(importer.clip) == 2
     rebuild = ClipImportDialog(model, MULTI, current, [path], rebuild=True)
     assert rebuild.chosen_animations() == [0, 1]
+    # Exports put the selected clip first (Blender plays the first animation);
+    # rebuilds still take clips in clip-number order and Replace picks the matching one.
+    path = aio.write_gltf(tmp_path / 'reordered.glb', model, clips[::-1])
+    assert ClipImportDialog(model, MULTI, current, [path], rebuild=True).chosen_animations() == [1, 0]
+    replace = ClipImportDialog(model, MULTI, current, [path], replace=1)
+    assert aio.clip_number(replace.animation.currentText()) == 1 and replace.animation.currentData() == 0
+    dialog.clip.setCurrentIndex(dialog.clip.findData(3))
+    exported = tmp_path / 'selected.glb'
+    from unittest import mock
+    with mock.patch('src.ui.model_editor.QFileDialog.getSaveFileName', return_value=(str(exported), '')):
+        dialog._export_gltf()
+    assert [a.name for a in aio.read_gltf(exported).animations][:2] == ['clip_3', 'clip_0']
+    assert 'clip_3 plays first' in dialog.message.text()
     dialog.close()
     app.processEvents()
