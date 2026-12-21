@@ -9,7 +9,7 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
-Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, commit pending), waiting for the user's in-game test:
+Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, 9a85912), waiting for the user's in-game test:
 - Clip lists per model: add, replace (any keyframe count), duplicate,
   reorder and remove clips; sections 30-32 rebuilt, unchanged clips kept.
   Limits: 512 vertex groups, 127 clips per model, decoded size + 0x80 each.
