@@ -12,6 +12,7 @@ from src.core.editing import EditSession
 from src.core.object_catalog import CatalogLibrary, artwork_bounds, template_object
 from src.core.object_models import ModelInstance
 from src.core.object_structure import ObjectTemplate
+from src.core.rom import AssetType
 from src.core.textures import Pixels
 from src.renderer.viewport import Viewport
 
@@ -39,6 +40,9 @@ def artwork_icon(pixels: Pixels | None, badge: str) -> QIcon:
     return QIcon(image)
 
 
+NEW_TYPES = '\0new'  # Category filter value for object types added in this project.
+
+
 class ObjectPalette(QDialog):
     def __init__(self, session: EditSession, level_id: int, position: tuple[int, int, int], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -50,6 +54,8 @@ class ObjectPalette(QDialog):
         self.templates = session.object_catalog
         self.library = CatalogLibrary(session.asset_source)
         self.objects = {t.object_id: template_object(session, t) for t in self.templates}
+        stock = session.rom.count(AssetType.OBJECTS)
+        self.new_types = {i for i, obj in self.objects.items() if obj.definition.header_id >= stock}
         self._thumbs: dict[tuple[int, int], QIcon] = {}
         self._pending: list[QListWidgetItem] = []
         self._loading = True
@@ -71,6 +77,8 @@ class ObjectPalette(QDialog):
         self.category = QComboBox(self)
         self.category.setAccessibleName('Object catalog category')
         self.category.addItem('All categories', '')
+        if self.new_types:
+            self.category.addItem('New object types', NEW_TYPES)
         for category in sorted({obj.category for obj in self.objects.values()}):
             self.category.addItem(category, category)
         row.addWidget(self.category, 1)
@@ -95,11 +103,15 @@ class ObjectPalette(QDialog):
         for template in self.templates:
             obj = self.objects[template.object_id]
             definition = obj.definition
+            new = template.object_id in self.new_types
             item = QListWidgetItem(artwork_icon(None, self._badge(definition.model_type)),
-                f'{definition.name}\nID {template.object_id} · {obj.category}', self.list)
+                f'{definition.name}\nID {template.object_id} · {"new type" if new else obj.category}', self.list)
             item.setData(Qt.ItemDataRole.UserRole, template)
+            source = session.object_type_source(definition.header_id)
             item.setToolTip(f'{definition.name} · ID {template.object_id}\n{obj.category}\n'
-                f'Header {definition.header_id} · {definition.behavior}\n{template.description}')
+                f'Header {definition.header_id} · {definition.behavior}\n'
+                + (f'New object type, copied from {session.database.definitions[source].name}\n' if new else '')
+                + template.description)
         layout.addWidget(self.list, 1)
         self.empty = QLabel('No matching objects. Change the search or category.', self)
         self.empty.setWordWrap(True)
@@ -200,7 +212,8 @@ class ObjectPalette(QDialog):
         for i in range(self.list.count()):
             item = self.list.item(i)
             obj = self.objects[item.data(Qt.ItemDataRole.UserRole).object_id]
-            hidden = bool(category and obj.category != category) or needle not in item.toolTip().casefold()
+            wanted = obj.object_id in self.new_types if category == NEW_TYPES else obj.category == category
+            hidden = bool(category and not wanted) or needle not in item.toolTip().casefold()
             item.setHidden(hidden)
             if not hidden:
                 visible.append(item)

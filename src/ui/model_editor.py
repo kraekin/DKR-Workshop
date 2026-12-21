@@ -49,6 +49,9 @@ class DraftSource(RomImage):
     def count(self, asset_type: AssetType) -> int:
         return self.session.asset_source.count(asset_type)
 
+    def section(self, asset_type: AssetType) -> bytes:
+        return self.session.asset_source.section(asset_type)  # Includes ANIMATION_IDS rows of new models.
+
 
 class ModelEditorDialog(DraftDialog):
     assets_changed = Signal()
@@ -89,6 +92,19 @@ class ModelEditorDialog(DraftDialog):
         self.list.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.list.setColumnWidth(0, 65)
         ll.addWidget(self.list)
+        models = QHBoxLayout()
+        models.setSpacing(8)
+        self.new_model = QPushButton('New model from this', left)
+        self.new_model.setObjectName('newObjectModel')
+        self.new_model.setToolTip('Copy the selected static model into a new model ID. Import an OBJ over it, '
+                                  'then point a new object type at it in Global Object Properties.')
+        self.new_model.clicked.connect(self._new_model)
+        self.remove_model = QPushButton('Remove newest model', left)
+        self.remove_model.clicked.connect(self._remove_model)
+        models.addWidget(self.new_model)
+        models.addWidget(self.remove_model)
+        models.addStretch(1)
+        ll.addLayout(models)
         right = QWidget(split)
         rl = QVBoxLayout(right)
         self.caption = QLabel(right)
@@ -225,9 +241,12 @@ class ModelEditorDialog(DraftDialog):
         self._loading = True
         self.list.clear()
         self.model_uses = asset_uses(self.session)
-        for i in range(self.session.rom.count(AssetType.OBJECT_MODELS)):
+        stock = self.session.rom.count(AssetType.OBJECT_MODELS)
+        for i in range(self.session.object_model_count):
             headers, _ = self.model_uses.get(i, ((), ()))
             names = ', '.join(self.session.database.definitions[h].name for h in headers)
+            if i >= stock:
+                names = f'New, copy of {self.session.object_model_source(i)}' + (f': {names}' if names else '')
             item = QTreeWidgetItem([str(i), names or '(compiled / unreferenced)'])
             item.setData(0, ROLE, i)
             self.list.addTopLevelItem(item)
@@ -406,7 +425,38 @@ class ModelEditorDialog(DraftDialog):
             self.message.setText(f'Edit rejected: {error}')
             self._load_model()
 
+    def _new_model(self) -> None:
+        if self.drafts:
+            return
+        try:
+            self.current = self.session.add_object_model(self.current)
+            self.assets_changed.emit()
+            self.reload()
+            self.message.setText(f'Created model {self.current} as a copy. Import an OBJ to change its shape, '
+                                 'then choose it in a new object type\'s Artwork tab. Ctrl+Z undoes it.')
+        except (ValueError, OSError) as error:
+            self.message.setText(f'New model rejected: {error}')
+
+    def _remove_model(self) -> None:
+        if self.drafts:
+            return
+        try:
+            index = self.session.object_model_count - 1
+            self.session.remove_last_object_model()
+            self.current = min(self.current, self.session.object_model_count - 1)
+            self.assets_changed.emit()
+            self.reload()
+            self.message.setText(f'Removed model {index}. Ctrl+Z restores it.')
+        except (ValueError, OSError) as error:
+            self.message.setText(f'Cannot remove: {error}')
+
     def _invalidate(self) -> None:
+        idle = not self.drafts
+        static = self.library is not None and self.library.clip_count(self.current) == 0
+        self.new_model.setEnabled(idle and static)
+        self.new_model.setToolTip('Copy this static model into a new model ID.' if static else
+                                  'Only static models (no animation clips) can be copied.')
+        self.remove_model.setEnabled(idle and self.session.object_model_count > self.session.rom.count(AssetType.OBJECT_MODELS))
         self.plan = None
         self.apply.setEnabled(False)
         self.preview.setEnabled(bool(self.drafts))
@@ -487,7 +537,7 @@ class ModelEditorDialog(DraftDialog):
                 mode = self.obj_mode.currentData()
                 compiled = None
                 if mode == 2:
-                    compiled = compile_static(self.session.rom, self.current, text, appearance=self._raw())
+                    compiled = compile_static(self.session.rom, self.session.object_model_source(self.current), text, appearance=self._raw())
                     raw = compiled.raw
                 else:
                     try:
@@ -495,7 +545,7 @@ class ModelEditorDialog(DraftDialog):
                     except ValueError:
                         if mode == 1:
                             raise
-                        compiled = compile_static(self.session.rom, self.current, text, appearance=self._raw())
+                        compiled = compile_static(self.session.rom, self.session.object_model_source(self.current), text, appearance=self._raw())
                         raw = compiled.raw
                 self._set_draft((AssetType.OBJECT_MODELS, self.current), raw)
                 self._load_model(fit=True)

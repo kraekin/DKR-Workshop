@@ -11,7 +11,8 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, IMAGE_APPEND_SECTIONS, WRITABLE_ASSETS, _integer, _raw_map
+from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, IMAGE_APPEND_SECTIONS, TRANSLATION, WRITABLE_ASSETS, _integer, _raw_map
+from src.core import object_types
 from src.core.geometry import geometry_changed
 from src.core.image_assets import IMAGE_SECTIONS, TEXTURE_SECTIONS
 from src.core.level_header import LevelNames
@@ -23,7 +24,7 @@ from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS
 from src.core.texture_editing import MAX_NEW_SPRITES, MAX_NEW_TEXTURES
 
-PROJECT_VERSION = 18
+PROJECT_VERSION = 19
 # Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
 MAX_SECTION_ENTRY = 16 * 1024 * 1024
 
@@ -74,6 +75,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     asset_edits = []
     for (section, index), raw in sorted(session._assets.items()):
         if section==AssetType.LEVEL_NAMES:continue  # Variable-length names use the v12 records below.
+        if section == TRANSLATION:
+            continue  # Object IDs of new object types are saved with them (v19).
         if _generic(section):
             continue  # Registered data sections use the v16 records below.
         if section == AssetType.OBJECT_MODELS and len(raw) != len(session.original_asset(section, index)):
@@ -114,16 +117,28 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     rebuilt_images = bool(image_appends or image_rebuilds) or any(
         s in IMAGE_SECTIONS and _image_rebuilt(session, s, i, raw) for (s, i), raw in session._assets.items())
     grown = session.rom_size != len(session.rom.data)
+    stock_headers = session.rom.count(AssetType.OBJECTS)
+    new_types = [{'object_id': session.object_type_id(stock_headers + i), 'source': session.object_type_source(stock_headers + i),
+                  'source_sha1': hashlib.sha1(session.rom.read_asset(AssetType.OBJECTS, session.object_type_source(stock_headers + i)),
+                                              usedforsecurity=False).hexdigest(), 'data': raw.hex()}
+                 for i, raw in enumerate(session.section_appends(AssetType.OBJECTS))]
+    new_models = [{'source': source, 'source_sha1': hashlib.sha1(session.original_asset(AssetType.OBJECT_MODELS, source),
+                                                                 usedforsecurity=False).hexdigest()}
+                  for source in session._new_models]
     # Version 18: track effects and visibility rows (Phase 11).
     effects = any(section == AssetType.LEVEL_MODELS and uses_track_effects(session.original_asset(section, index), raw)
                   for (section, index), raw in session._assets.items() if index not in session._track_imports)
     effects |= any(uses_track_effects(baseline, session.current_asset(AssetType.LEVEL_MODELS, index))
                    for index, baseline in session._track_imports.items())
-    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
     if name_edits:document['course_names']=name_edits
+    if new_types:
+        document['object_types'] = new_types
+    if new_models:
+        document['object_models'] = new_models
     if section_edits:
         document['section_edits'] = section_edits
     if section_appends:
@@ -150,6 +165,43 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
 
 
 
+def _load_object_models(session: EditSession, rows: object) -> None:
+    """New object models (v19): copies of stock static models; their edits follow as ordinary model edits."""
+    stock = session.rom.count(AssetType.OBJECT_MODELS)
+    if not isinstance(rows, list) or len(rows) > object_types.MAX_MODELS - stock:
+        raise EditError('Invalid new object model list')
+    for row in rows:
+        if not isinstance(row, dict):
+            raise EditError('Invalid new object model record')
+        source = _integer(row.get('source'), 0, stock - 1)
+        if row.get('source_sha1') != hashlib.sha1(session.original_asset(AssetType.OBJECT_MODELS, source), usedforsecurity=False).hexdigest():
+            raise EditError('New object model was copied from a different original')
+        session.add_object_model(source)
+
+
+def _load_object_types(session: EditSession, rows: object) -> None:
+    """New object types (v19), each installed as its own copy so sources and IDs are checked in order."""
+    stock = session.rom.count(AssetType.OBJECTS)
+    if not isinstance(rows, list) or len(rows) > object_types.MAX_HEADERS - stock:
+        raise EditError('Invalid new object type list')
+    for row in rows:
+        if not isinstance(row, dict):
+            raise EditError('Invalid new object type record')
+        source = _integer(row.get('source'), 0, stock - 1)
+        object_id = _integer(row.get('object_id'), 0, object_types.UNMAPPED - 1)
+        if row.get('source_sha1') != hashlib.sha1(session.rom.read_asset(AssetType.OBJECTS, source), usedforsecurity=False).hexdigest():
+            raise EditError('New object type was copied from a different original')
+        raw = _hex_entry(row.get('data'), 'object type')
+        name = object_types.header_name(raw)
+        try:
+            object_types.with_name(raw, name)
+        except ValueError as error:
+            raise EditError(f'New object type: {error}') from error
+        session.add_object_type(source, name, object_id)
+        header = session.object_header_count - 1
+        session._install_asset((AssetType.OBJECTS, header), raw)
+
+
 def load_project(session_type: type[EditSession], path: Path, *, base_path: Path | None = None) -> EditSession:
     document = read_json(path)
     if (any(key in document for key in ('structural_edits', 'stable_entries'))
@@ -165,6 +217,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         raise EditError("Section edits and ROM size need a version 16 project")
     if any(key in document for key in ('image_appends', 'image_rebuilds')) and document['version'] < 17:
         raise EditError("New and rebuilt textures and sprites need a version 17 project")
+    if any(key in document for key in ('object_types', 'object_models')) and document['version'] < 19:
+        raise EditError("New object types and models need a version 19 project")
     base = document.get("base_rom")
     if not isinstance(base, dict) or base.get("sha1") != REV1_SHA1 or not isinstance(base.get("path"), str) or not base["path"]:
         raise EditError("Project does not identify an original USA Rev 1 base ROM")
@@ -262,6 +316,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             raise EditError(f'Rebuilt {section.name} {key[1]} was made from a different original')
         rebuilt_keys.add(key)
         session._install_asset(key, _hex_entry(row.get('data'), 'rebuilt image'))
+    _load_object_models(session, document.get('object_models', []))
     asset_edits = document.get("asset_edits", [])
     if not isinstance(asset_edits, list) or len(asset_edits) > sum(session.asset_source.count(section) for section in WRITABLE_ASSETS) or (document["version"] == 1 and asset_edits):
         raise EditError("Invalid project asset edit list")
@@ -313,13 +368,13 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         else:
             session._install_asset(key, bytes(raw))
     object_rebuilds = document.get('object_rebuilds', [])
-    if not isinstance(object_rebuilds, list) or len(object_rebuilds) > session.rom.count(AssetType.OBJECT_MODELS):
+    if not isinstance(object_rebuilds, list) or len(object_rebuilds) > session.object_model_count:
         raise EditError('Invalid static object rebuild list')
     from src.core.object_rebuild import MAX_MODEL_BYTES, validate_rebuild
     for row in object_rebuilds:
         if not isinstance(row, dict):
             raise EditError('Invalid static object rebuild record')
-        index = _integer(row.get('index'), 0, session.rom.count(AssetType.OBJECT_MODELS)-1)
+        index = _integer(row.get('index'), 0, session.object_model_count-1)
         key = AssetType.OBJECT_MODELS, index
         original = session.original_asset(*key)
         if key in asset_keys or row.get('encoding') != 'static-model' or row.get('base_asset_sha1') != hashlib.sha1(original, usedforsecurity=False).hexdigest():
@@ -331,9 +386,10 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             raw = bytes.fromhex(value)
         except ValueError as error:
             raise EditError('Invalid static model hex') from error
-        validate_rebuild(session.rom, index, original, raw)
+        validate_rebuild(session.rom, session.object_model_source(index), original, raw)
         session._install_asset(key, raw)
         asset_keys.add(key)
+    _load_object_types(session, document.get('object_types', []))
     imports = document.get('track_imports',[])
     if not isinstance(imports,list) or len(imports)>session.rom.count(AssetType.LEVEL_MODELS):
         raise EditError('Invalid imported track list')

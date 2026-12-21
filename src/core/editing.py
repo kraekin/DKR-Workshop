@@ -60,6 +60,7 @@ from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, unpack_text
 from src.core.image_usage import ImageUses, build_image_uses
 from src.core import texture_editing
 from src.core.materials import header_requirements
+from src.core import object_types
 from src.core.track_visibility import BakeOptions, BakeResult, bake_track, read_visibility, write_visibility
 from src.core.textures import Texture, Pixels, SpriteAsset
 from src.core.object_structure import (ObjectTemplate, EntryIdentity, MapState, StructureChange,
@@ -85,6 +86,7 @@ AssetKey = tuple[AssetType, int]
 WRITABLE_FIXED_ASSETS: frozenset[AssetType] = frozenset({AssetType.LEVEL_HEADERS, AssetType.OBJECTS})
 # Sections that take new entries through the image editor (not SECTION_SPECS).
 IMAGE_APPEND_SECTIONS = frozenset((AssetType.TEXTURES_2D, AssetType.SPRITES))
+TRANSLATION = AssetType.LEVEL_OBJECT_TRANSLATION_TABLE  # Object IDs of new object types (object_types).
 WRITABLE_ASSETS = WRITABLE_FIXED_ASSETS | {AssetType.LEVEL_MODELS, AssetType.LEVEL_NAMES} | IMAGE_SECTIONS | MODEL_ASSETS
 
 
@@ -252,6 +254,14 @@ class SectionAppendChange:
 
 
 @dataclass(frozen=True)
+class ModelAppendChange:
+    """New object models: each a copy of the stock static model at that position (object_types)."""
+    before: tuple[int, ...]
+    after: tuple[int, ...]
+    label: str
+
+
+@dataclass(frozen=True)
 class CompoundChange:
     """Several recorded changes undone and redone as one step (first change leads)."""
     changes: tuple[object, ...]
@@ -326,6 +336,8 @@ class EditSession:
         self._custom_textures: tuple[bytes, ...] = ()
         # Entries appended to registered data sections, after the ROM's own.
         self._section_appends: dict[AssetType, tuple[bytes, ...]] = {}
+        self._object_type_sources: dict[int, int] = {}  # New header index -> stock header it was copied from.
+        self._new_models: tuple[int, ...] = ()  # Stock static model each new object model started as.
         # Bumped whenever a texture or sprite changes, so picture caches know to refresh.
         self.image_revision = 0
         # Size of the exported ROM; growing it is opt-in (section_writer.ROM_SIZES).
@@ -552,6 +564,10 @@ class EditSession:
                 digest.update(raw)
         if self.rom_size != len(self.rom.data):
             digest.update(struct.pack('>II', 0xFFFFFFFB, self.rom_size))
+        if self._new_models:
+            digest.update(struct.pack(f'>I{len(self._new_models)}I', 0xFFFFFFF9, *self._new_models))
+        for header in range(self.rom.count(AssetType.OBJECTS), self.object_header_count):
+            digest.update(struct.pack('>III', 0xFFFFFFFA, header, self._object_type_sources.get(header, -1)))
         for map_id in sorted(self._structures):
             digest.update(struct.pack('>II', map_id, self._next_identity.get(map_id, len(self.original_map(map_id).objects))))
             for identity in self._structures[map_id]:
@@ -627,13 +643,17 @@ class EditSession:
         if spec is not None and spec.kind == "blocks":
             blocks = self._blocks(spec)
             return blocks[_integer(index, 0, len(blocks) - 1)]
-        if (spec is not None and spec.kind != "record" or section in IMAGE_APPEND_SECTIONS) and index >= self.rom.count(section):
+        if (spec is not None and spec.kind != "record" or section in IMAGE_APPEND_SECTIONS
+                or section == AssetType.OBJECTS) and index >= self.rom.count(section):
             appended = self._section_appends.get(section, ())
             return appended[_integer(index - self.rom.count(section), 0, len(appended) - 1)]
         if section not in INDEX_TABLES:
             # Sections without a plain index table are one whole-section record.
             _integer(index, 0, 0)
             return self.rom.section(section)
+        if section == AssetType.OBJECT_MODELS and index >= self.rom.count(section):
+            # A new model's baseline is the stock model it was copied from.
+            return self.original_asset(section, self._new_models[_integer(index - self.rom.count(section), 0, len(self._new_models) - 1)])
         if section in MODEL_ASSETS:
             key = section, index
             if key not in self._image_originals:
@@ -895,6 +915,237 @@ class EditSession:
             raise EditError(problems[0])
         return self._replace_asset(key, raw, label)
 
+    # New object types (object_types) ------------------------------------------------
+    @property
+    def object_header_count(self) -> int:
+        return self.rom.count(AssetType.OBJECTS) + len(self._section_appends.get(AssetType.OBJECTS, ()))
+
+    @property
+    def object_translation(self) -> tuple[int, ...]:
+        return object_types.read_translation(self.current_asset(TRANSLATION, 0))
+
+    def object_type_source(self, header: int) -> int:
+        """The stock header a header was copied from (itself for stock headers)."""
+        return header if header < self.rom.count(AssetType.OBJECTS) else self._object_type_sources[header]
+
+    def object_type_id(self, header: int) -> int:
+        return self.object_translation.index(header)
+
+    def free_object_ids(self) -> tuple[int, ...]:
+        return object_types.free_ids(object_types.read_translation(self.rom.section(TRANSLATION)), self.object_translation)
+
+    @property
+    def object_model_count(self) -> int:
+        return self.rom.count(AssetType.OBJECT_MODELS) + len(self._new_models)
+
+    def object_model_source(self, index: int) -> int:
+        """The stock model a model started as (itself for stock models)."""
+        stock = self.rom.count(AssetType.OBJECT_MODELS)
+        return index if index < stock else self._new_models[_integer(index - stock, 0, len(self._new_models) - 1)]
+
+    def _install_new_models(self, sources: tuple[int, ...]) -> None:
+        stock = self.rom.count(AssetType.OBJECT_MODELS)
+        for index in range(stock + len(sources), stock + len(self._new_models)):
+            self._assets.pop((AssetType.OBJECT_MODELS, index), None)  # Edits of removed models go with them.
+        self._new_models = tuple(sources)
+        self._original_object_models = {k: v for k, v in self._original_object_models.items() if k < stock}
+        self._object_resources = None
+        self._image_uses = None
+        self._definition_uses = None
+        self.image_revision += 1
+
+    def add_object_model(self, source: int) -> int:
+        """Copy a static model into a new object model; returns its ID. Edit it like any model afterwards."""
+        self._require_idle()
+        from src.core.object_rebuild import eligible
+        source = self.object_model_source(_integer(source, 0, self.object_model_count - 1))
+        if self.object_model_count >= object_types.MAX_MODELS:
+            raise EditError(f'At most {object_types.MAX_MODELS - self.rom.count(AssetType.OBJECT_MODELS)} new object models')
+        try:
+            eligible(self.rom, source, self.original_asset(AssetType.OBJECT_MODELS, source))
+        except ValueError as error:
+            raise EditError(f'Model {source}: {error}') from error
+        before = self._new_models
+        self._install_new_models(before + (source,))
+        self._history[self._cursor:] = [ModelAppendChange(before, self._new_models, f'New object model from {source}')]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, self.object_model_count - 1), None, ()
+        return self.object_model_count - 1
+
+    def remove_last_object_model(self) -> bool:
+        """Remove the newest object model (earlier IDs never move); refused while a definition uses it."""
+        self._require_idle()
+        if not self._new_models:
+            raise EditError('No object models have been added')
+        index = self.object_model_count - 1
+        users = [d.name for d in self.database.definitions if d.model_type == 0 and index in d.model_ids]
+        if users:
+            raise EditError(f'{users[0]} uses model {index}; point it at another model first')
+        key = AssetType.OBJECT_MODELS, index
+        changes: list[object] = []
+        label = f'Remove object model {index}'
+        if key in self._assets:
+            changes.append(AssetChange(key, self._assets[key], self.original_asset(*key), label))
+        changes.append(ModelAppendChange(self._new_models, self._new_models[:-1], label))
+        self._install_new_models(self._new_models[:-1])
+        self._history[self._cursor:] = [changes[0] if len(changes) == 1 else CompoundChange(tuple(changes), label)]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, max(index - 1, 0)), None, ()
+        return True
+
+    def _validate_object_type(self, header: int, raw: bytes) -> None:
+        source = self._object_type_sources.get(header)
+        if source is None or not 0 <= source < self.rom.count(AssetType.OBJECTS):
+            raise EditError(f'New object type {header} has no source definition')
+        try:
+            object_types.with_name(raw, object_types.header_name(raw))
+            original = self.rom.read_asset(AssetType.OBJECTS, source)
+            base = object_types.compare_base(original, raw)
+            if original in self.object_resources.attachment_headers:
+                self.object_resources.attachment_headers.add(base)  # Same rules as the header it copies.
+            validate_definition(base, raw, self.object_resources)
+        except ValueError as error:
+            raise EditError(f'New object type {header}: {error}') from error
+
+    def _refresh_object_types(self) -> None:
+        """Rebuild the object database from the current translation table and headers."""
+        from src.core.objects import ObjectDatabase, ObjectDefinition
+        stock = self.rom.count(AssetType.OBJECTS)
+        added = self._section_appends.get(AssetType.OBJECTS, ())
+        definitions = self.database.definitions[:stock] + tuple(
+            ObjectDefinition.from_bytes(raw, stock + i) for i, raw in enumerate(added))
+        self.database = ObjectDatabase(self.object_translation, definitions)
+        self._originals.clear()
+        self._parsed.clear()
+        self._object_catalog = None
+        self._object_resources = None
+        self._image_uses = None
+        self._definition_uses = None
+
+    def add_object_type(self, source: int, name: str, object_id: int | None = None) -> int:
+        """Copy a definition into a new object type with an unused object ID; returns the ID. One undo step."""
+        self._require_idle()
+        _integer(source, 0, self.object_header_count - 1)
+        if self.object_header_count >= object_types.MAX_HEADERS:
+            raise EditError(f'The game has room for {object_types.MAX_HEADERS} object definitions')
+        free = self.free_object_ids()
+        if object_id is None:
+            if not free:
+                raise EditError('No unused object IDs are left')
+            object_id = free[0]
+        if object_id not in free:
+            raise EditError(f'Object ID {object_id} is in use')
+        root = self.object_type_source(source)
+        try:
+            raw = object_types.padded(object_types.with_name(self.current_asset(AssetType.OBJECTS, source), name))
+        except ValueError as error:
+            raise EditError(str(error)) from error
+        header = self.object_header_count
+        self._object_type_sources[header] = root
+        appends = self._section_appends.get(AssetType.OBJECTS, ()) + (raw,)
+        table = list(self.object_translation)
+        table[object_id] = header
+        self._record_object_types(appends, object_types.write_translation(table), f'New object type {name}')
+        return object_id
+
+    def set_object_type(self, header: int, raw: bytes, label: str = '') -> bool:
+        _integer(header, self.rom.count(AssetType.OBJECTS), self.object_header_count - 1)
+        return self._replace_asset((AssetType.OBJECTS, header), raw, label or f'Edit object type {header}')
+
+    def rename_object_type(self, header: int, name: str) -> bool:
+        try:
+            raw = object_types.with_name(self.current_asset(AssetType.OBJECTS, header), name)
+        except ValueError as error:
+            raise EditError(str(error)) from error
+        return self.set_object_type(header, raw, f'Rename object type {header}')
+
+    def check_object_types(self) -> None:
+        try:
+            object_types.check_object_types(self.rom.section(TRANSLATION), self.current_asset(TRANSLATION, 0),
+                                            self.rom.count(AssetType.OBJECTS), self.object_header_count)
+        except ValueError as error:
+            raise EditError(str(error)) from error
+
+    def remove_last_object_type(self) -> bool:
+        """Remove the newest object type (earlier IDs never move); refused while anything uses it."""
+        stock = self.rom.count(AssetType.OBJECTS)
+        appends = self._section_appends.get(AssetType.OBJECTS, ())
+        if not appends:
+            raise EditError('No object types have been added')
+        header = stock + len(appends) - 1
+        object_id = self.object_type_id(header)
+        for map_id in range(self.rom.count(AssetType.LEVEL_OBJECT_MAPS)):
+            if any(obj.object_id == object_id for obj in self.current_map(map_id).objects):
+                raise EditError(f'Object map {map_id} places this type; delete those objects first')
+            if any(obj.definition.behavior_id == 49 and int(obj.value('objectIdToSpawn', -1)) == object_id
+                   for obj in self.current_map(map_id).objects):
+                raise EditError(f'An animation in object map {map_id} spawns this type')
+        for level in self._catalog.levels:
+            if self.level_header(level.index).skybox_id == header:
+                raise EditError(f'{level.name} uses this type as its sky')
+        table = list(self.object_translation)
+        table[object_id] = object_types.UNMAPPED
+        return self._record_object_types(appends[:-1], object_types.write_translation(table),
+                                         f'Remove object type {header}')
+
+    def _record_object_types(self, appends: tuple[bytes, ...], translation: bytes, label: str) -> bool:
+        self._require_idle()
+        before_appends = self._section_appends.get(AssetType.OBJECTS, ())
+        before_table = self.current_asset(TRANSLATION, 0)
+        if appends == before_appends and translation == before_table:
+            return False
+        try:
+            self._install_section_appends(AssetType.OBJECTS, appends)
+            for i, raw in enumerate(appends):
+                self._validate_object_type(self.rom.count(AssetType.OBJECTS) + i, raw)
+            self._install_asset((TRANSLATION, 0), translation)
+            self.check_object_types()
+        except (EditError, ValueError) as error:
+            self._assets[(TRANSLATION, 0)] = before_table
+            if before_table == self.rom.section(TRANSLATION):
+                self._assets.pop((TRANSLATION, 0), None)
+            self._install_section_appends(AssetType.OBJECTS, before_appends)
+            raise EditError(str(error)) from error
+        changes = (SectionAppendChange(AssetType.OBJECTS, before_appends, appends, label),
+                   AssetChange((TRANSLATION, 0), before_table, translation, label))
+        self._history[self._cursor:] = [CompoundChange(changes, label)]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECTS, self.object_header_count - 1), None, ()
+        return True
+
+    def object_type_diff(self, header: int, raw: bytes, uses: dict) -> AssetDiff:
+        from src.core.global_objects import definition_changes
+        source = self._object_type_sources[header]
+        base = object_types.compare_base(self.rom.read_asset(AssetType.OBJECTS, source), raw)
+        use = uses.get(header)
+        return AssetDiff(34, header, f'New object type {header}: {object_types.header_name(raw)} (new)', 0, len(raw), 0, len(raw),
+            use.levels if use else (),
+            (f'Object ID {self.object_type_id(header)}; copy of {source}: {self.database.definitions[source].name} '
+             f'(behaviour {self.database.definitions[source].behavior}).',)
+            + definition_changes(base, raw)
+            + ((f'Placed instances: {use.instances}; maps: ' + ', '.join(map(str, use.maps))) if use and use.instances else 'Not placed yet.',))
+
+    def _export_object_types(self, sections: list[bytes], diffs: list[AssetDiff], uses: dict) -> None:
+        """Append new object headers to sections 33/34 and write the translation table (35)."""
+        appended = self._section_appends.get(AssetType.OBJECTS, ())
+        table = self.current_asset(TRANSLATION, 0)
+        if not appended and table == self.rom.section(TRANSLATION):
+            return
+        self.check_object_types()
+        stock = self.rom.count(AssetType.OBJECTS)
+        if not uses:
+            uses = self.definition_uses
+        for offset, raw in enumerate(appended):
+            self._validate_object_type(stock + offset, raw)
+            diffs.append(self.object_type_diff(stock + offset, raw, uses))
+        if appended:
+            sections[33], sections[34] = rebuild_indexed(sections[33], sections[34], {}, appended, align_data=16)
+        sections[int(TRANSLATION)] = table
+        before = object_types.read_translation(self.rom.section(TRANSLATION))
+        after = object_types.read_translation(table)
+        diffs.append(AssetDiff(int(TRANSLATION), 0, 'Object ID table', len(table), len(table), len(table), len(table), (),
+            tuple(f'Object ID {i}: unused → object type {b}' for i, (a, b) in enumerate(zip(before, after)) if a != b)))
+
     def levels_using_track(self, index: int) -> tuple[int, ...]:
         return tuple(level for level in range(self.rom.count(AssetType.LEVEL_HEADERS))
                      if self.level_header(level).geometry_id == index)
@@ -1066,6 +1317,16 @@ class EditSession:
         return self._replace_assets({key: self.original_asset(*key) for key in keys}, f"Revert {section.name} {index} artwork")
 
     def _validate_asset(self, key: AssetKey, raw: bytes) -> None:
+        if key[0] == TRANSLATION:
+            _integer(key[1], 0, 0)
+            try:
+                object_types.validate_translation(self.rom.section(TRANSLATION), raw, self.rom.count(AssetType.OBJECTS))
+            except ValueError as error:
+                raise EditError(str(error)) from error
+            return
+        if key[0] == AssetType.OBJECTS and key[1] >= self.rom.count(AssetType.OBJECTS):
+            self._validate_object_type(key[1], raw)
+            return
         spec = SECTION_SPECS.get(key[0])
         if spec is not None and key[0] not in WRITABLE_ASSETS:
             self._validate_section_entry(spec, key[1], raw)
@@ -1194,6 +1455,13 @@ class EditSession:
                                    f"Revert {spec.label} {index}")
 
     def _install_section_appends(self, section: AssetType, entries: tuple[bytes, ...]) -> None:
+        if section == AssetType.OBJECTS:
+            if entries:
+                self._section_appends[section] = entries
+            else:
+                self._section_appends.pop(section, None)
+            self._refresh_object_types()
+            return
         if section in IMAGE_APPEND_SECTIONS:
             self.image_revision += 1
         if section == AssetType.SPRITES:
@@ -1578,6 +1846,12 @@ class EditSession:
 
     def _install_asset(self, key: AssetKey, raw: bytes) -> None:
         self._validate_asset(key, raw)
+        if key[0] == AssetType.OBJECTS and key[1] >= self.rom.count(AssetType.OBJECTS):
+            # New object types live with the appended headers, not in _assets.
+            appends = list(self._section_appends[AssetType.OBJECTS])
+            appends[key[1] - self.rom.count(AssetType.OBJECTS)] = raw
+            self._install_section_appends(AssetType.OBJECTS, tuple(appends))
+            return
         if key[0] in (AssetType.LEVEL_HEADERS, AssetType.LEVEL_NAMES):
             self._image_uses = None
             self._definition_uses = None
@@ -1612,6 +1886,8 @@ class EditSession:
             self._catalog=replace(self._catalog,levels=tuple(replace(level,names=LevelNames.from_bytes(raw))
                 if level.index==key[1] else level for level in self._catalog.levels))
             self._share_level_names()
+        elif key[0] == TRANSLATION:
+            self._refresh_object_types()
         elif key[0] == AssetType.OBJECTS:
             from src.core.objects import ObjectDefinition
             self.database = replace(self.database, definitions=tuple(
@@ -1955,6 +2231,8 @@ class EditSession:
             self._install_asset(change.key, change.before)
         elif isinstance(change, SectionAppendChange):
             self._install_section_appends(change.section, change.before)
+        elif isinstance(change, ModelAppendChange):
+            self._install_new_models(change.before)
         elif isinstance(change, EditChange):
             self._install(change.key[0], change.before)
         else:
@@ -1983,6 +2261,8 @@ class EditSession:
             self._install_asset(change.key, change.after)
         elif isinstance(change, SectionAppendChange):
             self._install_section_appends(change.section, change.after)
+        elif isinstance(change, ModelAppendChange):
+            self._install_new_models(change.after)
         elif isinstance(change, EditChange):
             self._install(change.key[0], change.after)
         else:
@@ -1998,6 +2278,11 @@ class EditSession:
             return result
         if isinstance(change,TrackImportChange):
             self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,change.index),None,()
+            return None
+        if isinstance(change, ModelAppendChange):
+            entries = change.before if undone else change.after
+            self.last_asset_key = (AssetType.OBJECT_MODELS, self.rom.count(AssetType.OBJECT_MODELS) + max(len(entries), 1) - 1)
+            self.last_key, self.last_keys = None, ()
             return None
         if isinstance(change, SectionAppendChange):
             entries = change.before if undone else change.after
@@ -2108,6 +2393,8 @@ class EditSession:
         for (section, index), raw in sorted(self._assets.items()):
             if section in (AssetType.LEVEL_MODELS,AssetType.LEVEL_NAMES) or section in IMAGE_SECTIONS or section in MODEL_ASSETS:
                 continue  # Compressed model entries are rebuilt with their subtable below.
+            if section == TRANSLATION:
+                continue  # Written with the new object types below.
             spec = SECTION_SPECS.get(section)
             if spec is not None and section not in WRITABLE_ASSETS:
                 if spec.kind == "record":
@@ -2132,6 +2419,7 @@ class EditSession:
                                        (), spec.changes(index, base, raw)))
             else:
                 diffs.append(AssetDiff(int(section), index, f"{section.name} {index}", len(base), len(raw), len(base), len(raw), uses, changes))
+        self._export_object_types(sections, diffs, header_uses)
         for section, spec in sorted(SECTION_SPECS.items()):
             if spec.kind != "blocks":
                 continue
@@ -2428,6 +2716,11 @@ class EditedRom(RomImage):
         key = asset_type, index
         if asset_type==AssetType.TEXTURES_3D and index>=self.session.rom.count(asset_type):
             return self.session.current_asset(asset_type,index)
+        if asset_type == AssetType.OBJECTS and index >= self.session.rom.count(asset_type):
+            return self.session.current_asset(asset_type, index)
+        if asset_type == AssetType.OBJECT_MODELS and index >= self.session.rom.count(asset_type):
+            raw = self.session.current_asset(asset_type, _integer(index, 0, self.session.object_model_count - 1))
+            return raw if decompress else compress_asset(raw)
         if asset_type in IMAGE_APPEND_SECTIONS and index >= self.session.rom.count(asset_type):
             raw = self.session.current_asset(asset_type, index)
             return store_uncompressed(raw) if asset_type == AssetType.TEXTURES_2D and raw[0x1D] else raw
@@ -2450,13 +2743,17 @@ class EditedRom(RomImage):
 
     def count(self, asset_type: AssetType) -> int:
         return (self.session.rom.count(asset_type)+(len(self.session.custom_textures) if asset_type==AssetType.TEXTURES_3D else 0)
-                + len(self.session.section_appends(asset_type)))
+                + len(self.session.section_appends(asset_type))
+                + (len(self.session._new_models) if asset_type == AssetType.OBJECT_MODELS else 0))
 
     def section(self, asset_type: AssetType) -> bytes:
         """Current bytes of a whole-section record (other sections read the original)."""
         spec = SECTION_SPECS.get(asset_type)
-        if spec is not None and spec.kind == "record" and asset_type not in WRITABLE_ASSETS:
+        if spec is not None and spec.kind == "record" and asset_type not in WRITABLE_ASSETS or asset_type == TRANSLATION:
             return self.session.current_asset(asset_type, 0)
+        if asset_type == AssetType.ANIMATION_IDS and self.session._new_models:
+            return object_types.extend_animation_ids(super().section(asset_type), self.session.rom.count(AssetType.OBJECT_MODELS),
+                                                     len(self.session._new_models))
         return super().section(asset_type)
 
     @property

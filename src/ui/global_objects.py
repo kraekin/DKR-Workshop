@@ -7,13 +7,14 @@ from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QHeaderView, QSplitter,
     QPushButton, QPlainTextEdit, QTabWidget, QDialogButtonBox, QComboBox, QSizePolicy)
 
-from src.core import references
-from src.core.editing import EditSession
+from src.core import object_types, references
+from src.core.editing import EditError, EditSession
 from src.core.global_objects import (FIELDS, FIELD_BY_KEY, MODEL_TYPES, GlobalObjectPlan, all_fields, field_for, field_group,
     edit_definition, definition_changes, definition_uses, plan_global_objects)
 from src.core.objects import ObjectDefinition
 from src.core.rom import AssetType
 from src.ui.draft_guard import DraftDialog
+from src.ui.object_type_dialog import NewObjectTypeDialog
 from src.ui.material_panel import ROLE
 from src.ui.object_inspector import CHOICES_ROLE, EDIT_ROLE, EDIT_VALUE_ROLE, PICKER_ROLE, PropertyDelegate
 
@@ -63,6 +64,20 @@ class GlobalObjectsDialog(DraftDialog):
         self.list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.list.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         col.addWidget(self.list, 1)
+        types = QHBoxLayout()
+        types.setSpacing(8)
+        self.new_type = QPushButton('New type from this…', left)
+        self.new_type.setObjectName('newObjectType')
+        self.new_type.setToolTip('Copy the selected definition into a new object type with an unused object ID.')
+        self.new_type.clicked.connect(self._new_type)
+        self.rename_type = QPushButton('Rename…', left)
+        self.rename_type.clicked.connect(self._rename_type)
+        self.remove_type = QPushButton('Remove newest type', left)
+        self.remove_type.clicked.connect(self._remove_type)
+        for button in (self.new_type, self.rename_type, self.remove_type):
+            types.addWidget(button)
+        types.addStretch(1)
+        col.addLayout(types)
         right = QWidget(split)
         form = QVBoxLayout(right)
         form.setContentsMargins(6, 0, 0, 0)
@@ -151,9 +166,10 @@ class GlobalObjectsDialog(DraftDialog):
         self._loading = True
         self.list.clear()
         self.uses = definition_uses(self.session)
+        stock = self.session.rom.count(AssetType.OBJECTS)
         for definition in self.session.database.definitions:
             kind = MODEL_TYPES[definition.model_type] if 0 <= definition.model_type < len(MODEL_TYPES) else str(definition.model_type)
-            item = QTreeWidgetItem([str(definition.header_id), definition.name, kind])
+            item = QTreeWidgetItem([str(definition.header_id), definition.name + (' (new)' if definition.header_id >= stock else ''), kind])
             item.setData(0, ROLE, definition.header_id)
             self.list.addTopLevelItem(item)
             if definition.header_id == self.current:
@@ -175,7 +191,12 @@ class GlobalObjectsDialog(DraftDialog):
         raw = self._raw()
         d = ObjectDefinition.from_bytes(raw, self.current)
         use = self.uses[self.current]
-        self.caption.setText(f'Header {d.header_id}: {d.name} · {d.behavior}\n'
+        origin = ''
+        if self.current >= self.session.rom.count(AssetType.OBJECTS):
+            source = self.session.object_type_source(self.current)
+            origin = (f'New object type, object ID {self.session.object_type_id(self.current)}, copied from '
+                      f'{self.session.database.definitions[source].name} (header {source}).\n')
+        self.caption.setText(f'Header {d.header_id}: {d.name} · {d.behavior}\n{origin}'
             f'{len(raw)} bytes · {use.instances} known placed instance(s) · {len(use.levels)} known level(s)')
         groups: dict[str, QTreeWidgetItem] = {}
         for field in all_fields(raw):
@@ -224,11 +245,11 @@ class GlobalObjectsDialog(DraftDialog):
                 for index in d.model_ids:
                     labels.setdefault(index, set()).add(d.name)
         if kind == 0:
-            candidates = range(self.session.rom.count(AssetType.OBJECT_MODELS))
+            candidates = range(self.session.object_model_count)
         elif kind in (1, 2):
-            candidates = range(self.session.rom.count(AssetType.SPRITES))
+            candidates = range(self.session.asset_source.count(AssetType.SPRITES))
         elif kind == 4:
-            candidates = (*range(self.session.rom.count(AssetType.TEXTURES_2D)),
+            candidates = (*range(self.session.asset_source.count(AssetType.TEXTURES_2D)),
                 *(0x8000+i for i in range(self.session.asset_source.count(AssetType.TEXTURES_3D))))
         else:
             candidates = ()
@@ -336,7 +357,61 @@ class GlobalObjectsDialog(DraftDialog):
         except ValueError as error:
             self.message.setText(str(error))
 
+    def _update_type_buttons(self) -> None:
+        stock = self.session.rom.count(AssetType.OBJECTS)
+        idle = not self.drafts
+        reason = '' if idle else 'Apply or reset the pending drafts first.'
+        self.new_type.setEnabled(idle and self.session.object_header_count < object_types.MAX_HEADERS
+                                 and bool(self.session.free_object_ids()))
+        self.rename_type.setEnabled(idle and self.current >= stock)
+        self.remove_type.setEnabled(idle and self.session.object_header_count > stock)
+        self.rename_type.setToolTip(reason or 'Rename this new object type (only new types can be renamed).')
+        self.remove_type.setToolTip(reason or 'Remove the most recently added object type. Delete its placed objects first.')
+
+    def _new_type(self) -> None:
+        dialog = NewObjectTypeDialog(self.session, self.current, self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            name, object_id = dialog.chosen
+            self.session.add_object_type(self.current, name, object_id)
+            self.current = self.session.object_header_count - 1
+            self.reload()
+            self.definitions_changed.emit()
+            self.message.setText(f'Created {name} as object ID {object_id}. Change its artwork and properties here, '
+                                 'then place it from Add Objects. Ctrl+Z undoes it.')
+        except (EditError, ValueError) as error:
+            self.message.setText(f'New object type rejected: {error}')
+        finally:
+            dialog.deleteLater()
+
+    def _rename_type(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        current = self.session.database.definitions[self.current].name
+        name, ok = QInputDialog.getText(self, 'Rename object type', 'Name (1 to 15 characters)', text=current)
+        if not ok or name == current:
+            return
+        try:
+            self.session.rename_object_type(self.current, name)
+            self.reload()
+            self.definitions_changed.emit()
+        except (EditError, ValueError) as error:
+            self.message.setText(f'Rename rejected: {error}')
+
+    def _remove_type(self) -> None:
+        try:
+            header = self.session.object_header_count - 1
+            name = self.session.database.definitions[header].name
+            self.session.remove_last_object_type()
+            self.current = min(self.current, self.session.object_header_count - 1)
+            self.reload()
+            self.definitions_changed.emit()
+            self.message.setText(f'Removed object type {name}. Ctrl+Z restores it.')
+        except (EditError, ValueError) as error:
+            self.message.setText(f'Cannot remove: {error}')
+
     def _invalidate(self) -> None:
+        self._update_type_buttons()
         self.plan = None
         self.apply.setEnabled(False)
         self.budget.clear()
@@ -351,7 +426,12 @@ class GlobalObjectsDialog(DraftDialog):
         self.changes.setPlainText('\n'.join(lines) or 'No pending changes.')
 
     def _original(self) -> None:
-        self._set_draft(self.session.original_asset(AssetType.OBJECTS, self.current))
+        if self.current >= self.session.rom.count(AssetType.OBJECTS):
+            # A new type's original is the definition it was copied from, under its own name.
+            source = self.session.rom.read_asset(AssetType.OBJECTS, self.session.object_type_source(self.current))
+            self._set_draft(object_types.compare_base(source, self._raw()))
+        else:
+            self._set_draft(self.session.original_asset(AssetType.OBJECTS, self.current))
         self._load_fields()
 
     def _reset(self) -> None:

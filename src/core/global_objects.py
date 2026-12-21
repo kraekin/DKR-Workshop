@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.objects import BEHAVIOR_NAMES, ObjectDefinition
-from src.core.rom import AssetType, RomImage
+from src.core.rom import AssetTable, AssetType, RomImage
 from src.core.object_models import ObjectLibrary
 from src.core.object_dependencies import DefinitionUse
 from src.core.textures import load_sprite, load_texture
@@ -191,14 +191,15 @@ class ObjectResources:
         self.library = ObjectLibrary(source)
         self._signatures: dict[tuple[int, int], tuple[int, ...]] = {}
         self.attachment_headers: set[bytes] = set()
-        for i in range(source.count(AssetType.OBJECTS)):
+        stock = RomImage.count(source, AssetType.OBJECTS)  # New object types are checked as copies of these.
+        for i in range(stock):
             raw = RomImage.read_asset(source, AssetType.OBJECTS, i)
             start = struct.unpack_from('>I', raw, 0x14)[0]
             for offset in range(raw[0x56]):
                 if start < 0x78 or start+(offset+1)*4 > len(raw):
                     raise ValueError('Protected attachment array exceeds its header')
                 target = struct.unpack_from('>i', raw, start+offset*4)[0]
-                if 0 <= target < source.count(AssetType.OBJECTS):
+                if 0 <= target < stock:
                     self.attachment_headers.add(RomImage.read_asset(source, AssetType.OBJECTS, target))
 
     def signature(self, kind: int, index: int) -> tuple[int, ...]:
@@ -412,7 +413,7 @@ def plan_global_objects(session: EditSession, drafts: dict[int, bytes]) -> Globa
     session._require_idle()
     updates: dict[int, bytes] = {}
     for index, raw in drafts.items():
-        if type(index) is not int or not 0 <= index < session.rom.count(AssetType.OBJECTS) or type(raw) is not bytes:
+        if type(index) is not int or not 0 <= index < session.object_header_count or type(raw) is not bytes:
             raise ValueError('Invalid shared object definition')
         session._validate_asset((AssetType.OBJECTS, index), raw)
         if session.current_asset(AssetType.OBJECTS, index) != raw:
@@ -421,17 +422,22 @@ def plan_global_objects(session: EditSession, drafts: dict[int, bytes]) -> Globa
     sections, old_report = session._prepare_export()
     previous_layout_errors = make_export_report(session.rom, sections, old_report.assets, rom_size=session.rom_size).errors
     sections = list(sections)
+    stock = session.rom.count(AssetType.OBJECTS)
     current = {i: raw for (section, i), raw in session._assets.items() if section == AssetType.OBJECTS}
-    current.update(updates)
+    current.update({i: raw for i, raw in updates.items() if i < stock})
     current = {i: raw for i, raw in current.items() if raw != session.original_asset(AssetType.OBJECTS, i)}
+    added = {stock + i: raw for i, raw in enumerate(session.section_appends(AssetType.OBJECTS))}
+    added.update({i: raw for i, raw in updates.items() if i >= stock})
     uses = definition_uses(session)
     data = bytearray(sections[34])
+    table = AssetTable.parse(sections[33], len(data))  # Includes the new object types.
     for index, raw in updates.items():
-        span = session.rom.index_table(AssetType.OBJECTS).span(index)
+        span = table.span(index)
         data[span.start:span.end] = raw
     sections[34] = bytes(data)
     report = make_export_report(session.rom, tuple(sections),
-        tuple(d for d in old_report.assets if d.section != 34)+tuple(global_diff(session, i, raw, uses) for i, raw in sorted(current.items())), rom_size=session.rom_size)
+        tuple(d for d in old_report.assets if d.section != 34)+tuple(global_diff(session, i, raw, uses) for i, raw in sorted(current.items()))
+        + tuple(session.object_type_diff(i, raw, uses) for i, raw in sorted(added.items())), rom_size=session.rom_size)
     report = report.retain_validation_errors(old_report, previous_layout_errors)
     if not report.can_export:
         raise ValueError('; '.join(report.errors))

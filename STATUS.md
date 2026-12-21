@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 11 of 15 (2026-12-20) — v0.30.0
+# Review fixes and data editors, Phase 12 of 15 (2026-12-20) — v0.30.0
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -7,7 +7,21 @@ c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
 Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
 presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
-`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE11.md`.
+`docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
+
+Phase 12 (`docs/FIXES_2026_12_PHASE12.md`), waiting for the user's in-game test:
+- New object types: a named copy of any definition under one of the 208
+  unused object IDs, with the source's behaviour (compiled) and its own
+  artwork and properties, checked against the source header. Appended to
+  sections 33/34; the translation table (35) changes only unused IDs.
+  Global Object Properties → New type from this… / Rename… / Remove newest
+  type; Add Objects lists them under "New object types".
+- New object models: copies of stock static models (Object Models → New
+  model from this), editable and OBJ-rebuildable like any model; one
+  clip-less ANIMATION_IDS row each.
+- Project version 19, only when a project adds types or models.
+- Fix: opening a project now resets the main window's model library.
+- Test ROM: `artifacts/phase12-test/DKR_phase12_object_types.z64` (CHECKLIST.md).
 
 Phase 11 (`docs/FIXES_2026_12_PHASE11.md`, 05dd858 + 7d6a4cf), confirmed by the user in game:
 - Segment visibility rows edited by hand or baked (software cube-map depth
@@ -72,7 +86,7 @@ and pushed to GitHub `main` at the user's request.
 Deferred at the user's request, each to be done as its own later phase:
 Phase 9 (T.T. ghosts) and automatic UV rescaling so model textures can change
 size (research and plan in `docs/UV_RESCALE_NOTES.md`). Next after the
-Phase 11 test: Phase 12 (new object types).
+Phase 12 test: Phase 13 (animation clips).
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

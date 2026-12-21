@@ -44,7 +44,8 @@ class ObjectTemplate:
             if type(self.entry_index) is not int or not 0 <= self.entry_index < len(session.original_map(self.map_id).objects):
                 raise StructureError('Template source entry is absent')
             source = session.original_map(self.map_id).objects[self.entry_index]
-            if source.definition.header_id != definition.header_id:
+            # A new object type uses a placement of the object it was copied from.
+            if source.definition.header_id != session.object_type_source(definition.header_id):
                 raise StructureError('Template object header does not match its source')
             entry = bytearray(source.raw_data or b'')
         if not 8 <= len(entry) <= 63:
@@ -174,8 +175,9 @@ def catalog(session: EditSession) -> tuple[ObjectTemplate, ...]:
     for map_id in range(session.rom.count(AssetType.LEVEL_OBJECT_MAPS)):
         for obj in session.original_map(map_id).objects:
             stock.setdefault(obj.definition.header_id, ObjectTemplate(obj.object_id, map_id, obj.index))
-    return tuple(ObjectTemplate(i, stock[header].map_id, stock[header].entry_index)
-        if header in stock else ObjectTemplate(i)
+    sources = {header: session.object_type_source(header) for header in range(len(session.database.definitions))}
+    return tuple(ObjectTemplate(i, stock[sources[header]].map_id, stock[sources[header]].entry_index)
+        if sources[header] in stock else ObjectTemplate(i)
         for i, header in enumerate(session.database.translation) if 0 <= header < len(session.database.definitions))
 
 

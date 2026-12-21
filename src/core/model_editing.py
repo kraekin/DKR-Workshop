@@ -364,7 +364,8 @@ def validate_asset(session: EditSession, key: AssetKey, raw: bytes) -> None:
     if key[0] == AssetType.OBJECT_MODELS:
         if len(raw) != len(original):
             from src.core.object_rebuild import validate_rebuild
-            validate_rebuild(session.rom, key[1], original, raw)
+            # A new model follows the rules of the stock model it was copied from.
+            validate_rebuild(session.rom, session.object_model_source(key[1]), original, raw)
         else:
             validate_mesh(original, raw)
     elif key[0] == AssetType.OBJECT_ANIMATIONS:
@@ -395,20 +396,23 @@ def prepare_sections(session: EditSession, updates: dict[AssetKey, bytes], secti
     reports = list(diffs)
     uses = asset_uses(session) if updates else {}
     for section in sorted(MODEL_ASSETS):
-        ids = {i for s, i in updates if s == section and updates[s, i] != session.original_asset(s, i)}
-        if not ids:
+        stock = session.rom.count(section)
+        added = range(stock, session.object_model_count) if section == AssetType.OBJECT_MODELS else range(0)
+        ids = {i for s, i in updates if s == section and i < stock and updates[s, i] != session.original_asset(s, i)}
+        if not ids and not added:
             continue
         data, table = session.rom.section(section), session.rom.index_table(section)
         entry_updates: dict[int, bytes] = {}
-        for i in sorted(ids):
-            span = table.span(i)
-            chunk = data[span.start:span.end]
-            raw = updates[section, i]
+        appends: list[bytes] = []
+        for i in [*sorted(ids), *added]:
+            new = i >= stock
+            chunk = b'' if new else data[table.span(i).start:table.span(i).end]
+            raw = updates.get((section, i)) or session.current_asset(section, i)
             validate_asset(session, (section, i), raw)
             overlay = raw
             if section == AssetType.OBJECT_MODELS:
                 from src.core.render_batches import rebatch_static_model
-                raw = rebatch_static_model(session.rom, i, session.original_asset(section, i), raw)
+                raw = rebatch_static_model(session.rom, session.object_model_source(i), session.original_asset(section, i), raw)
             packed = compress_asset(raw)
             # Object models/clips allocate their own decoded-size+0x80 block,
             # rather than the fixed 0x3000 object-map workspace.
@@ -424,13 +428,23 @@ def prepare_sections(session: EditSession, updates: dict[AssetKey, bytes], secti
                 'Collision normals/facets regenerate in-game; root/head controls remain unchanged. Gameplay review required.')
             if raw != overlay:
                 details += ('Legacy draw batches split to at most 24 vertices; face order and attachment/collision references retained.',)
-            reports.append(AssetDiff(int(section), i, f'{section.name} {i}', len(base), len(raw), len(chunk), len(packed), levels, details))
-            entry_updates[i] = packed
+            if new:
+                details = (f'New object model, copied from model {session.object_model_source(i)}; no animation clips.',) + details
+            reports.append(AssetDiff(int(section), i, f'{section.name} {i}' + (' (new)' if new else ''), 0 if new else len(base), len(raw),
+                                     len(chunk), len(packed), levels, details))
+            if new:
+                appends.append(packed)
+            else:
+                entry_updates[i] = packed
         from src.core.section_writer import rebuild_indexed
         table_section = int(section)-1
         # Rebuild from the original table and data: `updates` holds every edit of this section.
         result[table_section], result[int(section)] = rebuild_indexed(
-            session.rom.section(AssetType(table_section)), data, entry_updates)
+            session.rom.section(AssetType(table_section)), data, entry_updates, appends)
+        if appends:
+            from src.core.object_types import extend_animation_ids
+            result[int(AssetType.ANIMATION_IDS)] = extend_animation_ids(
+                session.rom.section(AssetType.ANIMATION_IDS), stock, len(appends))
     return tuple(result), tuple(reports)
 
 
@@ -448,7 +462,7 @@ def plan_models(session: EditSession, drafts: dict[AssetKey, bytes]) -> ModelPla
         if (not isinstance(key, tuple) or len(key) != 2 or key[0] not in MODEL_ASSETS
                 or type(raw) is not bytes):
             raise ValueError('Invalid object-model draft')
-        integer(key[1], 0, session.rom.count(key[0])-1)
+        integer(key[1], 0, (session.object_model_count if key[0] == AssetType.OBJECT_MODELS else session.rom.count(key[0]))-1)
         validate_asset(session, key, raw)
     changed = {key: raw for key, raw in drafts.items() if raw != session.current_asset(*key)}
     sections, old = session._prepare_export()
@@ -459,6 +473,8 @@ def plan_models(session: EditSession, drafts: dict[AssetKey, bytes]) -> ModelPla
     # When the last edit in a section is restored, use the original table/data.
     sections = list(sections)
     for s in MODEL_ASSETS:
+        if s == AssetType.OBJECT_MODELS and session.object_model_count > session.rom.count(s):
+            continue  # New models keep the rebuilt table.
         if not any(k[0] == s and v != session.original_asset(*k) for k, v in final.items()):
             sections[int(s)-1], sections[int(s)] = session.rom.section(AssetType(int(s)-1)), session.rom.section(s)
     report = make_export_report(session.rom, tuple(sections), diffs, rom_size=session.rom_size)

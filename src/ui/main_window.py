@@ -1909,6 +1909,10 @@ class MainWindow(QMainWindow):
             return False
         self.edit_session = session
         self.object_database = session.database
+        # The catalog load built these for the plain ROM; the project may add models and object types.
+        self.object_library = None
+        self.special_library = None
+        self._object_map_cache.clear()
         self._reset_image_cache()
         self.object_inspector.level_settings.session = session
         self._refresh_course_names()
