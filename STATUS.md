@@ -9,7 +9,7 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE10.md`.
 
-Phase 10 (`docs/FIXES_2026_12_PHASE10.md`), waiting for the user's test:
+Phase 10 (`docs/FIXES_2026_12_PHASE10.md`, 945088b), confirmed by the user in game and in the editor:
 - Textures rebuild at a new size, format (RGBA16/32, IA4/8/16, I4/8; CI4
   kept only where it is), transparency, clamping, frames and timing, checked
   against the 4 KB TMEM, 8-byte line and power-of-two clamp rules. Textures
@@ -52,8 +52,10 @@ movement and trails.
 The preview and curve graph are resizable (414f9eb). Released as v0.30.0
 and pushed to GitHub `main` at the user's request.
 
-Phase 9 (T.T. ghosts) is deferred until later at the user's request. After
-the Phase 10 test: Phase 11 (track water, animation and visibility).
+Deferred at the user's request, each to be done as its own later phase:
+Phase 9 (T.T. ghosts) and automatic UV rescaling so model textures can change
+size (research and plan in `docs/UV_RESCALE_NOTES.md`). Next: Phase 11 (track
+water, animation and visibility).
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 
