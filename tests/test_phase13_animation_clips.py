@@ -1,0 +1,265 @@
+"""Phase 13: animation clips (add, replace, reorder, remove), clip files, and animated mesh rebuilds."""
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from src.core import animation_clips as ac
+from src.core import animation_io as aio
+from src.core.editing import EditError, EditSession
+from src.core.model_editing import encode_clip as edit_clip_offsets, clip_offsets
+from src.core.object_models import AnimationClip, ObjectLibrary
+from src.core.object_rebuild import ClipSamples, compile_animated, eligible
+from src.core.project_io import load_project
+from src.core.rom import LUT_END, LUT_START, AssetType, RomImage, parse_asset_lut
+from src.core.textures import load_model_textures
+
+MODELS, CLIPS, IDS = AssetType.OBJECT_MODELS, AssetType.OBJECT_ANIMATIONS, AssetType.ANIMATION_IDS
+MODEL = 147  # Animated model with one clip and no matrix-split batches.
+MULTI = 40   # Animated model with five clips.
+
+
+@pytest.fixture(scope="module")
+def rom() -> RomImage:
+    return RomImage.from_file(next(Path.cwd().glob("*.z64")))
+
+
+@pytest.fixture(scope="module")
+def library(rom: RomImage) -> ObjectLibrary:
+    return ObjectLibrary(rom)
+
+
+@pytest.fixture()
+def session(rom: RomImage) -> EditSession:
+    return EditSession(rom)
+
+
+def reload(raw: bytes) -> RomImage:
+    return RomImage(raw, 'z64', parse_asset_lut(raw, LUT_START, LUT_END))
+
+
+def save_and_load(session: EditSession, rom: RomImage, tmp_path: Path) -> EditSession:
+    assert rom.source_path is not None
+    path = tmp_path / 'p.dkrproj'
+    path.write_text(json.dumps(session.project_document()))
+    return load_project(EditSession, path, base_path=Path(rom.source_path).resolve())
+
+
+def clip_data(library: ObjectLibrary, model: int, index: int) -> bytes:
+    clip = library.clip(model, index)
+    assert clip is not None
+    return clip.raw_data
+
+
+def test_stock_clips_reencode_exactly(rom: RomImage, library: ObjectLibrary) -> None:
+    checked = 0
+    for model in range(rom.count(MODELS)):
+        for index in range(library.clip_count(model)):
+            raw = clip_data(library, model, index)
+            parsed = library.model(model)
+            assert ac.encode_clip(parsed, ac.clip_positions(raw, parsed), ac.clip_headers(raw, parsed)) == raw
+            checked += 1
+        if checked > 60:
+            break
+    assert checked > 60
+
+
+def test_clip_format_limits(library: ObjectLibrary) -> None:
+    model = library.model(MODEL)
+    raw = clip_data(library, MODEL, 0)
+    positions = ac.clip_positions(raw, model)
+    headers = ac.clip_headers(raw, model)
+    jump = positions.copy()
+    jump[1, 0, 0] = jump[0, 0, 0] + 200
+    with pytest.raises(ac.ClipError, match='more keyframes'):
+        ac.encode_clip(model, jump, headers)
+    with pytest.raises(ac.ClipError, match='keyframes of'):
+        ac.encode_clip(model, positions[:1], headers[:1])
+    with pytest.raises(ac.ClipError, match='zero-padded'):
+        ac.validate_clip_data(model, raw + bytes(16))
+    # Automatic keyframes add frames for big steps, and loops end on the first pose.
+    fitted = ac.fit_positions(jump.astype(float))
+    assert len(fitted) > len(jump) and np.abs(np.diff(fitted, axis=0)).max() <= 127
+    looped = ac.fit_positions(positions[:-1].astype(float) + [5, 0, 0], loop=True)
+    assert np.array_equal(looped[0], looped[-1])
+    assert len(ac.resample_headers(headers, 9)) == 9
+
+
+def test_clip_list_edits_export_and_undo(session: EditSession, rom: RomImage, library: ObjectLibrary) -> None:
+    first = clip_data(library, MULTI, 0)
+    model = library.model(MULTI)
+    positions = ac.clip_positions(first, model)
+    longer = ac.encode_clip(model, ac.resample(positions.astype(float), 12).round(),
+                            ac.resample_headers(ac.clip_headers(first, model), 12))
+    assert session.add_clip(MULTI, longer) == 5
+    session.move_clip(MULTI, 5, 1)
+    session.remove_clip(MULTI, 4)
+    assert session.duplicate_clip(MULTI, 0) == 1
+    layout = session.clip_layout(MULTI)
+    assert len(layout) == 6 and isinstance(layout[1], bytes) and layout[2] == longer
+    # The editor's view and the exported ROM agree with the clip list.
+    view = ObjectLibrary(session.asset_source)
+    assert view.clip_count(MULTI) == 6 and clip_data(view, MULTI, 2) == longer
+    exported = reload(session.build_rom())
+    after = ObjectLibrary(exported)
+    assert [clip_data(after, MULTI, i) for i in range(6)] == [session.clip_raw(MULTI, i) for i in range(6)]
+    assert exported.count(CLIPS) == rom.count(CLIPS) + 1
+    for other in range(rom.count(MODELS)):
+        if other != MULTI:
+            assert after.clip_count(other) == library.clip_count(other)
+            if library.clip_count(other):
+                assert clip_data(after, other, 0) == clip_data(library, other, 0)
+    assert len(exported.section(IDS)) % 16 == 0
+    while session.can_undo:
+        session.undo()
+    assert not session.clips_relaid and session.build_rom() == rom.data
+
+
+def test_replacing_an_edited_stock_clip(session: EditSession, rom: RomImage, library: ObjectLibrary) -> None:
+    stock = session.clip_stock_id(MODEL, 0)
+    assert stock is not None
+    original = clip_data(library, MODEL, 0)
+    model = library.model(MODEL)
+    offsets = clip_offsets(AnimationClip.from_bytes(original, model), model).copy()
+    offsets[1, 0] += 3
+    edited = edit_clip_offsets(original, model, offsets)
+    session._replace_assets({(CLIPS, stock): edited}, 'Edit clip')
+    assert session.clip_raw(MODEL, 0) == edited
+    replacement = ac.encode_clip(model, ac.clip_positions(original, model)[::-1].copy(), ac.clip_headers(original, model))
+    session.replace_clip(MODEL, 0, replacement)
+    assert (CLIPS, stock) not in session._assets and session.clip_stock_id(MODEL, 0) is None
+    session.undo()
+    assert session.clip_raw(MODEL, 0) == edited and session.clip_stock_id(MODEL, 0) == stock
+    session.undo()
+    assert session.build_rom() == rom.data
+
+
+def test_clip_limits_and_static_models(session: EditSession, rom: RomImage, library: ObjectLibrary) -> None:
+    static = next(m for m in range(rom.count(MODELS)) if not library.clip_count(m) and not library.model(m).animated_count)
+    raw = clip_data(library, MODEL, 0)
+    with pytest.raises(EditError, match='no animated vertex groups'):
+        session.add_clip(static, raw)
+    with pytest.raises(EditError):
+        session.add_clip(MULTI, raw)  # Clip of a model with other vertex groups.
+    with pytest.raises(EditError, match='at most 127'):
+        session._change_clips(MODEL, (raw,) * 128, 'too many')
+    assert not session.can_undo
+
+
+def test_project_round_trip_and_version_gate(session: EditSession, rom: RomImage, tmp_path: Path) -> None:
+    session.duplicate_clip(MULTI, 2)
+    session.move_clip(MULTI, 0, 4)
+    copy = session.add_object_model(MODEL)
+    session.duplicate_clip(copy, 0)
+    expected = session.build_rom()
+    document = session.project_document()
+    assert document['version'] == 20 and len(document['clip_layouts']) == 2
+    loaded = save_and_load(session, rom, tmp_path)
+    assert loaded.build_rom() == expected
+    assert loaded.clip_layout(MULTI) == session.clip_layout(MULTI)
+    document['version'] = 19
+    path = tmp_path / 'old.dkrproj'
+    path.write_text(json.dumps(document))
+    with pytest.raises(EditError, match='version 20'):
+        assert rom.source_path is not None
+        load_project(EditSession, path, base_path=Path(rom.source_path).resolve())
+
+
+def test_gltf_and_obj_sequence_round_trips(rom: RomImage, library: ObjectLibrary, tmp_path: Path) -> None:
+    model = library.model(MULTI)
+    clips = [(f'clip_{i}', ac.clip_positions(clip_data(library, MULTI, i), model)) for i in range(library.clip_count(MULTI))]
+    textures: dict = {}
+    load_model_textures(rom, model.mesh, textures)
+    scene = aio.read_gltf(aio.write_gltf(tmp_path / 'model.glb', model, clips, textures))
+    assert [a.name for a in scene.animations] == [name for name, _ in clips]
+    for index in range(len(clips)):
+        times = aio.sample_times(scene.animations[index], None)
+        match = aio.match_groups(model, scene.rest(), scene.sample(index, times), scene.group_joints(index, times))
+        raw = clip_data(library, MULTI, index)
+        assert aio.build_clip(model, match.samples, None, headers=ac.clip_headers(raw, model)) == raw
+    # Without joint names the vertices alone carry the motion; groups with no
+    # drawn vertex (hidden reference points) follow the nearest group.
+    times = aio.sample_times(scene.animations[0], None)
+    match = aio.match_groups(model, scene.rest(), scene.sample(0, times))
+    exact = np.abs(ac.fit_positions(match.samples) - clips[0][1]).max(axis=(0, 2)) <= 1
+    assert exact.sum() >= model.animated_count - 4 and 'nearest group' in ' '.join(match.warnings)
+    files = aio.write_obj_sequence(model, clips[1][1], tmp_path / 'seq', 'walk')
+    samples = aio.read_obj_sequence(list(reversed(files)))
+    match = aio.match_groups(model, None, samples)
+    raw = clip_data(library, MULTI, 1)
+    assert aio.build_clip(model, match.samples, None, headers=ac.clip_headers(raw, model)) == raw
+    with pytest.raises(ac.ClipError, match='vertices'):
+        aio.match_groups(library.model(MODEL), None, samples)
+
+
+def test_animated_rebuild_from_gltf(session: EditSession, rom: RomImage, library: ObjectLibrary, tmp_path: Path) -> None:
+    eligible(rom, MODEL, rom.read_asset(MODELS, MODEL, decompress=True), animated=True)
+    model = library.model(MODEL)
+    raw = clip_data(library, MODEL, 0)
+    positions = ac.clip_positions(raw, model)
+    textures: dict = {}
+    load_model_textures(rom, model.mesh, textures)
+    scene = aio.read_gltf(aio.write_gltf(tmp_path / 'm.glb', model, [('idle', positions), ('fast', positions[::2])], textures))
+    clips = [ClipSamples(a.name, scene.sample(i, aio.sample_times(a, None))) for i, a in enumerate(scene.animations)]
+    compiled, data = compile_animated(rom, MODEL, scene.obj_text(), clips, header=ac.clip_headers(raw, model)[0],
+                                      nearest_references=True)
+    rebuilt = compiled.raw
+    assert len(data) == 2 and 0 < len(compiled.group_sources) <= ac.MAX_GROUPS
+    with pytest.raises(EditError):
+        session.add_clip(MODEL, data[0])  # Clips of the new mesh do not fit the old one.
+    session.rebuild_animated_model(MODEL, rebuilt, data)
+    assert session.clip_count(MODEL) == 2 and session.current_asset(MODELS, MODEL) == rebuilt
+    exported = reload(session.build_rom())
+    after = ObjectLibrary(exported)
+    assert after.model(MODEL).animated_count == len(compiled.group_sources)
+    assert [clip_data(after, MODEL, i) for i in range(2)] == list(data)
+    loaded = save_and_load(session, rom, tmp_path)
+    assert loaded.build_rom() == session.build_rom()
+    session.undo()
+    assert session.build_rom() == rom.data
+    session.redo()
+    assert session.clip_count(MODEL) == 2
+
+
+def test_copied_animated_model_takes_new_clips(session: EditSession, library: ObjectLibrary) -> None:
+    copy = session.add_object_model(MULTI)
+    assert session.clip_count(copy) == library.clip_count(MULTI)
+    session.remove_clip(copy, 0)
+    exported = reload(session.build_rom())
+    after = ObjectLibrary(exported)
+    assert after.clip_count(copy) == library.clip_count(MULTI) - 1
+    assert clip_data(after, copy, 0) == clip_data(library, MULTI, 1)
+    ids = struct.unpack_from(f'>{exported.count(MODELS) + 1}h', exported.section(IDS))
+    assert ids[-1] == exported.count(CLIPS)
+
+
+def test_model_editor_clip_controls(session: EditSession, library: ObjectLibrary, tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+    from src.ui.clip_import_dialog import ClipImportDialog
+    from src.ui.model_editor import ModelEditorDialog
+    app = QApplication.instance() or QApplication([])
+    dialog = ModelEditorDialog(session, MULTI)
+    assert dialog.add_clip.isEnabled() and dialog.import_animated.isEnabled()
+    dialog.clip.setCurrentIndex(dialog.clip.findData(1))
+    dialog._clip_operation('duplicate')
+    assert session.clip_count(MULTI) == library.clip_count(MULTI) + 1 and dialog._clip_index() == 2
+    assert 'new' in dialog.clip.currentText()
+    model = library.model(MULTI)
+    clips = [(f'clip_{i}', ac.clip_positions(clip_data(library, MULTI, i), model)) for i in range(2)]
+    path = aio.write_gltf(tmp_path / 'clips.glb', model, clips)
+    current = [session.clip_raw(MULTI, i) for i in range(session.clip_count(MULTI))]
+    importer = ClipImportDialog(model, MULTI, current, [path], replace=0)
+    importer.animation.setCurrentIndex(1)
+    assert importer.clip is not None and importer.ok.isEnabled()
+    assert ac.frame_count(importer.clip) == ac.frame_count(current[0])
+    importer.mode.setCurrentIndex(1)
+    importer.count.setValue(2)
+    assert importer.clip is not None and ac.frame_count(importer.clip) == 2
+    rebuild = ClipImportDialog(model, MULTI, current, [path], rebuild=True)
+    assert rebuild.chosen_animations() == [0, 1]
+    dialog.close()
+    app.processEvents()

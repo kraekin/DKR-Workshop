@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, IMAGE_APPEND_SECTIONS, TRANSLATION, WRITABLE_ASSETS, _integer, _raw_map
-from src.core import object_types
+from src.core import animation_clips, object_types
 from src.core.geometry import geometry_changed
 from src.core.image_assets import IMAGE_SECTIONS, TEXTURE_SECTIONS
 from src.core.level_header import LevelNames
@@ -24,7 +24,7 @@ from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS
 from src.core.texture_editing import MAX_NEW_SPRITES, MAX_NEW_TEXTURES
 
-PROJECT_VERSION = 19
+PROJECT_VERSION = 20
 # Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
 MAX_SECTION_ENTRY = 16 * 1024 * 1024
 
@@ -100,8 +100,12 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     global_edits = any(section == AssetType.OBJECTS for section, _ in session._assets)
     model_edits = any(section in MODEL_ASSETS for section, _ in session._assets)
     rebuilds = [{'index': i, 'base_asset_sha1': hashlib.sha1(session.original_asset(s, i), usedforsecurity=False).hexdigest(),
-        'encoding': 'static-model', 'data': raw.hex()} for (s, i), raw in sorted(session._assets.items())
+        'encoding': 'animated-model' if session.stock_clip_ids(session.object_model_source(i)) else 'static-model', 'data': raw.hex()}
+        for (s, i), raw in sorted(session._assets.items())
         if s == AssetType.OBJECT_MODELS and len(raw) != len(session.original_asset(s, i))]
+    # Version 20: clip lists (Phase 13). Stock clips by asset ID, new clips as data.
+    clip_layouts = [{'model': model, 'clips': [{'stock': ref} if isinstance(ref, int) else {'data': ref.hex()} for ref in layout]}
+                    for model, layout in sorted(session._clip_layouts.items())]
     section_edits = [{"section": int(s), "index": i,
                       "base_sha1": hashlib.sha1(session.original_asset(s, i), usedforsecurity=False).hexdigest(),
                       "data": raw.hex()} for (s, i), raw in sorted(session._assets.items()) if _generic(s)]
@@ -130,7 +134,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
                   for (section, index), raw in session._assets.items() if index not in session._track_imports)
     effects |= any(uses_track_effects(baseline, session.current_asset(AssetType.LEVEL_MODELS, index))
                    for index, baseline in session._track_imports.items())
-    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    animated_rebuilds = any(row['encoding'] == 'animated-model' for row in rebuilds)
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if clip_layouts or animated_rebuilds else 19 if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
@@ -139,6 +144,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
         document['object_types'] = new_types
     if new_models:
         document['object_models'] = new_models
+    if clip_layouts:
+        document['clip_layouts'] = clip_layouts
     if section_edits:
         document['section_edits'] = section_edits
     if section_appends:
@@ -179,6 +186,33 @@ def _load_object_models(session: EditSession, rows: object) -> None:
         session.add_object_model(source)
 
 
+def _load_clip_layouts(session: EditSession, rows: object) -> None:
+    """Clip lists (v20), after models and model edits so clips are checked against the final vertex groups."""
+    if not isinstance(rows, list) or len(rows) > session.object_model_count:
+        raise EditError('Invalid clip list records')
+    seen: set[int] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise EditError('Invalid clip list record')
+        model = _integer(row.get('model'), 0, session.object_model_count - 1)
+        clips = row.get('clips')
+        if model in seen or not isinstance(clips, list) or len(clips) > animation_clips.MAX_CLIPS:
+            raise EditError('Duplicate or invalid clip list')
+        seen.add(model)
+        layout: list[int | bytes] = []
+        for clip in clips:
+            if isinstance(clip, dict) and set(clip) == {'stock'}:
+                layout.append(_integer(clip['stock'], 0, session.rom.count(AssetType.OBJECT_ANIMATIONS) - 1))
+            elif isinstance(clip, dict) and set(clip) == {'data'}:
+                layout.append(_hex_entry(clip['data'], 'clip'))
+            else:
+                raise EditError('Invalid clip record')
+        try:
+            session._install_clip_layout(model, tuple(layout))
+        except ValueError as error:
+            raise EditError(f'Model {model} clips: {error}') from error
+
+
 def _load_object_types(session: EditSession, rows: object) -> None:
     """New object types (v19), each installed as its own copy so sources and IDs are checked in order."""
     stock = session.rom.count(AssetType.OBJECTS)
@@ -217,6 +251,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         raise EditError("Section edits and ROM size need a version 16 project")
     if any(key in document for key in ('image_appends', 'image_rebuilds')) and document['version'] < 17:
         raise EditError("New and rebuilt textures and sprites need a version 17 project")
+    if 'clip_layouts' in document and document['version'] < 20:
+        raise EditError('Clip lists need a version 20 project')
     if any(key in document for key in ('object_types', 'object_models')) and document['version'] < 19:
         raise EditError("New object types and models need a version 19 project")
     base = document.get("base_rom")
@@ -377,7 +413,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         index = _integer(row.get('index'), 0, session.object_model_count-1)
         key = AssetType.OBJECT_MODELS, index
         original = session.original_asset(*key)
-        if key in asset_keys or row.get('encoding') != 'static-model' or row.get('base_asset_sha1') != hashlib.sha1(original, usedforsecurity=False).hexdigest():
+        encoding = 'animated-model' if session.stock_clip_ids(session.object_model_source(index)) else 'static-model'
+        if key in asset_keys or row.get('encoding') != encoding or (encoding == 'animated-model' and document['version'] < 20) or row.get('base_asset_sha1') != hashlib.sha1(original, usedforsecurity=False).hexdigest():
             raise EditError('Duplicate/mixed static model edit or incorrect base/encoding')
         value = row.get('data')
         if not isinstance(value, str) or not 0 < len(value) <= 2*MAX_MODEL_BYTES or len(value) % 2:
@@ -389,6 +426,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         validate_rebuild(session.rom, session.object_model_source(index), original, raw)
         session._install_asset(key, raw)
         asset_keys.add(key)
+    _load_clip_layouts(session, document.get('clip_layouts', []))
     _load_object_types(session, document.get('object_types', []))
     imports = document.get('track_imports',[])
     if not isinstance(imports,list) or len(imports)>session.rom.count(AssetType.LEVEL_MODELS):

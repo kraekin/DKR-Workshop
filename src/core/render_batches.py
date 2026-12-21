@@ -181,6 +181,8 @@ def rebatch_static_model(source: RomImage, index: int, original: bytes, raw: byt
     from src.core.model_editing import structures
 
     model = ObjectModel.from_bytes(raw, index)
+    if model.animated_count:
+        return raw  # Animated models keep their batches: splitting would break the vertex-group mapping.
     seg = model.mesh.segments[0]
     vp, tp = struct.unpack_from('>2I', raw, 4)
     bp = struct.unpack_from('>I', raw, 0x38)[0]

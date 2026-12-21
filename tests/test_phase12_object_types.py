@@ -205,11 +205,15 @@ def test_new_model_exports_clip_less_row_and_round_trips(session: EditSession, r
     assert session.object_model_count == stock and session.build_rom() == rom.data
 
 
-def test_animated_models_cannot_be_copied(session: EditSession, rom: RomImage) -> None:
+def test_animated_model_copies_take_their_clips(session: EditSession, rom: RomImage) -> None:
+    # Phase 13 allows animated copies: the original clips come along as new clips.
     library = ObjectLibrary(rom)
     animated = next(i for i in range(rom.count(MODELS)) if library.clip_count(i))
-    with pytest.raises(EditError, match='static'):
-        session.add_object_model(animated)
+    copy = session.add_object_model(animated)
+    assert session.clip_count(copy) == library.clip_count(animated)
+    assert session.clip_raw(copy, 0) == library.clip(animated, 0).raw_data
+    session.remove_last_object_model()
+    assert not session.clips_relaid
     with pytest.raises(EditError, match='No object models'):
         session.remove_last_object_model()
 

@@ -76,6 +76,30 @@ def rebuild_indexed(table_raw: bytes, data_raw: bytes, updates: Mapping[int, byt
     return new_table, data
 
 
+def replace_indexed(table_raw: bytes, data_raw: bytes, chunks: Sequence[bytes], *,
+                    align_data: int = 1) -> tuple[bytes, bytes]:
+    """Rebuild an index table and data section from a whole new entry list.
+
+    Unlike ``rebuild_indexed`` entries can be inserted, removed or reordered.
+    The table keeps its terminator and tail after the new offsets and is padded
+    to 16; the data keeps its tail after the last entry. Unchanged input comes
+    back unchanged.
+    """
+    table = AssetTable.parse(table_raw, len(data_raw))
+    offsets = [0]
+    for chunk in chunks:
+        offsets.append(offsets[-1] + len(chunk))
+    data = b"".join(chunks) + data_raw[table.offsets[-1]:]
+    if tuple(offsets) == table.offsets and data == data_raw:
+        return table_raw, data_raw
+    if align_data > 1:
+        data += bytes(-len(data) % align_data)
+    packed = struct.pack(f">{len(offsets)}I", *offsets) + table_raw[4 * len(table.offsets):]
+    new_table = packed + bytes(-len(packed) % 16)
+    AssetTable.parse(new_table, len(data))
+    return new_table, data
+
+
 Validator = Callable[["EditSession", int, bytes, bytes], None]
 Describer = Callable[[int, bytes, bytes], tuple[str, ...]]
 MAX_LISTED_BYTES = 48

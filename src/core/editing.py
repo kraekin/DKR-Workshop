@@ -21,7 +21,8 @@ import numpy as np
 import zlib
 
 from src.core.objects import LevelObject, ObjectDatabase, ObjectMap, load_object_database, load_object_map
-from src.core.object_models import ObjectModel
+from src.core.object_models import AnimationClip, ObjectModel
+from src.core import animation_clips
 from src.core.object_dependencies import DefinitionUse, definition_dependencies
 from src.core.rom import INDEX_TABLES, AssetTable, AssetType, LUT_END, LUT_START, REV1_SHA1, RomImage, parse_asset_lut
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS, SectionSpec, rebuild_indexed
@@ -261,6 +262,30 @@ class ModelAppendChange:
     label: str
 
 
+ClipRef = int | bytes  # A stock clip (animation asset ID) or new clip data.
+
+
+@dataclass(frozen=True)
+class ClipLayoutChange:
+    """One model's clip list (animation_clips); None is the stock list."""
+    model: int
+    before: tuple[ClipRef, ...] | None
+    after: tuple[ClipRef, ...] | None
+    label: str
+
+
+@dataclass(frozen=True)
+class AnimatedModelChange:
+    """New topology and vertex groups of an animated model together with its clips."""
+    model: int
+    before: bytes
+    before_clips: tuple[ClipRef, ...] | None
+    clip_edits: tuple[tuple[int, bytes], ...]  # In-place edits of the model's stock clips, dropped by the rebuild.
+    after: bytes
+    after_clips: tuple[ClipRef, ...] | None
+    label: str
+
+
 @dataclass(frozen=True)
 class CompoundChange:
     """Several recorded changes undone and redone as one step (first change leads)."""
@@ -337,7 +362,11 @@ class EditSession:
         # Entries appended to registered data sections, after the ROM's own.
         self._section_appends: dict[AssetType, tuple[bytes, ...]] = {}
         self._object_type_sources: dict[int, int] = {}  # New header index -> stock header it was copied from.
-        self._new_models: tuple[int, ...] = ()  # Stock static model each new object model started as.
+        self._new_models: tuple[int, ...] = ()  # Stock model each new object model started as.
+        # Models whose clip list differs from the stock one: stock clip IDs and new clip data, in order.
+        self._clip_layouts: dict[int, tuple[ClipRef, ...]] = {}
+        self._clip_table_cache: tuple[tuple[int, ...], tuple[ClipRef, ...]] | None = None
+        self._current_models: dict[int, tuple[bytes, ObjectModel]] = {}
         # Bumped whenever a texture or sprite changes, so picture caches know to refresh.
         self.image_revision = 0
         # Size of the exported ROM; growing it is opt-in (section_writer.ROM_SIZES).
@@ -566,6 +595,10 @@ class EditSession:
             digest.update(struct.pack('>II', 0xFFFFFFFB, self.rom_size))
         if self._new_models:
             digest.update(struct.pack(f'>I{len(self._new_models)}I', 0xFFFFFFF9, *self._new_models))
+        for model, layout in sorted(self._clip_layouts.items()):
+            digest.update(struct.pack('>III', 0xFFFFFFF8, model, len(layout)))
+            for ref in layout:
+                digest.update(struct.pack('>Ii', 0, ref) if isinstance(ref, int) else struct.pack('>II', 1, len(ref)) + ref)
         for header in range(self.rom.count(AssetType.OBJECTS), self.object_header_count):
             digest.update(struct.pack('>III', 0xFFFFFFFA, header, self._object_type_sources.get(header, -1)))
         for map_id in sorted(self._structures):
@@ -948,6 +981,9 @@ class EditSession:
         for index in range(stock + len(sources), stock + len(self._new_models)):
             self._assets.pop((AssetType.OBJECT_MODELS, index), None)  # Edits of removed models go with them.
         self._new_models = tuple(sources)
+        for index in [m for m in self._clip_layouts if m >= stock + len(sources)]:
+            del self._clip_layouts[index]  # Clips of removed models go with them.
+        self._clip_table_cache = None
         self._original_object_models = {k: v for k, v in self._original_object_models.items() if k < stock}
         self._object_resources = None
         self._image_uses = None
@@ -955,19 +991,28 @@ class EditSession:
         self.image_revision += 1
 
     def add_object_model(self, source: int) -> int:
-        """Copy a static model into a new object model; returns its ID. Edit it like any model afterwards."""
+        """Copy a model into a new object model; returns its ID. Edit it like any model afterwards.
+
+        The copy starts as the source's original model; an animated source's
+        original clips are copied with it as new clips of the copy.
+        """
         self._require_idle()
-        from src.core.object_rebuild import eligible
         source = self.object_model_source(_integer(source, 0, self.object_model_count - 1))
         if self.object_model_count >= object_types.MAX_MODELS:
             raise EditError(f'At most {object_types.MAX_MODELS - self.rom.count(AssetType.OBJECT_MODELS)} new object models')
         try:
-            eligible(self.rom, source, self.original_asset(AssetType.OBJECT_MODELS, source))
+            ObjectModel.from_bytes(self.original_asset(AssetType.OBJECT_MODELS, source), source)
         except ValueError as error:
             raise EditError(f'Model {source}: {error}') from error
         before = self._new_models
+        label = f'New object model from {source}'
+        clips = tuple(self.original_asset(AssetType.OBJECT_ANIMATIONS, i) for i in self.stock_clip_ids(source))
         self._install_new_models(before + (source,))
-        self._history[self._cursor:] = [ModelAppendChange(before, self._new_models, f'New object model from {source}')]
+        changes: list[object] = [ModelAppendChange(before, self._new_models, label)]
+        if clips:
+            self._install_clip_layout(self.object_model_count - 1, clips)
+            changes.append(ClipLayoutChange(self.object_model_count - 1, None, clips, label))
+        self._history[self._cursor:] = [changes[0] if len(changes) == 1 else CompoundChange(tuple(changes), label)]
         self._push_done()
         self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, self.object_model_count - 1), None, ()
         return self.object_model_count - 1
@@ -986,12 +1031,243 @@ class EditSession:
         label = f'Remove object model {index}'
         if key in self._assets:
             changes.append(AssetChange(key, self._assets[key], self.original_asset(*key), label))
+        if index in self._clip_layouts:
+            changes.append(ClipLayoutChange(index, self._clip_layouts[index], None, label))
         changes.append(ModelAppendChange(self._new_models, self._new_models[:-1], label))
         self._install_new_models(self._new_models[:-1])
         self._history[self._cursor:] = [changes[0] if len(changes) == 1 else CompoundChange(tuple(changes), label)]
         self._push_done()
         self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, max(index - 1, 0)), None, ()
         return True
+
+    # --- Animation clips (Phase 13, animation_clips) ---------------------------------
+
+    @property
+    def _stock_animation_ids(self) -> tuple[int, ...]:
+        if not hasattr(self, '_stock_anim_ids'):
+            count = self.rom.count(AssetType.OBJECT_MODELS) + 1
+            self._stock_anim_ids = struct.unpack_from(f'>{count}h', self.rom.section(AssetType.ANIMATION_IDS))
+        return self._stock_anim_ids
+
+    def stock_clip_ids(self, model: int) -> range:
+        """Stock animation asset IDs of a model's original clips (none for new models)."""
+        model = _integer(model, 0, self.object_model_count - 1)
+        if model >= self.rom.count(AssetType.OBJECT_MODELS):
+            return range(0)
+        ids = self._stock_animation_ids
+        return range(ids[model], ids[model + 1])
+
+    def clip_layout(self, model: int) -> tuple[ClipRef, ...]:
+        model = _integer(model, 0, self.object_model_count - 1)
+        layout = self._clip_layouts.get(model)
+        return tuple(self.stock_clip_ids(model)) if layout is None else layout
+
+    def clip_count(self, model: int) -> int:
+        return len(self.clip_layout(model))
+
+    def clip_raw(self, model: int, index: int) -> bytes:
+        """Current decoded data of one of a model's clips."""
+        layout = self.clip_layout(model)
+        ref = layout[_integer(index, 0, len(layout) - 1)]
+        return self.current_asset(AssetType.OBJECT_ANIMATIONS, ref) if isinstance(ref, int) else ref
+
+    def clip_stock_id(self, model: int, index: int) -> int | None:
+        """The stock asset ID when the clip is an original one (edited in place), else None."""
+        layout = self.clip_layout(model)
+        ref = layout[_integer(index, 0, len(layout) - 1)]
+        return ref if isinstance(ref, int) else None
+
+    @property
+    def clips_relaid(self) -> bool:
+        """Whether any model's clip list differs from the stock list."""
+        return bool(self._clip_layouts)
+
+    def clip_table(self) -> tuple[tuple[int, ...], tuple[ClipRef, ...]]:
+        """First clip per model plus the end value, and every clip in export order."""
+        if self._clip_table_cache is None:
+            starts, flat = [0], []
+            for model in range(self.object_model_count):
+                flat.extend(self.clip_layout(model))
+                starts.append(len(flat))
+            self._clip_table_cache = tuple(starts), tuple(flat)
+        return self._clip_table_cache
+
+    def clip_ref_at(self, index: int) -> ClipRef:
+        """The clip at an exported animation ID."""
+        flat = self.clip_table()[1]
+        return flat[_integer(index, 0, len(flat) - 1)]
+
+    def current_object_model(self, model: int) -> ObjectModel:
+        raw = self.current_asset(AssetType.OBJECT_MODELS, _integer(model, 0, self.object_model_count - 1))
+        cached = self._current_models.get(model)
+        if cached is None or cached[0] is not raw:
+            cached = raw, ObjectModel.from_bytes(raw, model)
+            self._current_models[model] = cached
+        return cached[1]
+
+    def _validate_clip_layout(self, model: int, layout: tuple[ClipRef, ...], parsed: ObjectModel | None = None) -> None:
+        if not isinstance(layout, tuple):
+            raise EditError('A clip list must be a tuple')
+        if len(layout) > animation_clips.MAX_CLIPS:
+            raise EditError(f'A model can have at most {animation_clips.MAX_CLIPS} clips (the clip number is a signed byte)')
+        parsed = parsed or self.current_object_model(model)
+        if layout and not parsed.animated_count:
+            raise EditError(f'Model {model} has no animated vertex groups, so it cannot take clips')
+        stock = self.stock_clip_ids(model)
+        seen: set[int] = set()
+        for position, ref in enumerate(layout):
+            if isinstance(ref, int) and not isinstance(ref, bool):
+                if ref not in stock or ref in seen:
+                    raise EditError(f'Clip {position}: stock clip {ref} does not belong to model {model}')
+                seen.add(ref)
+                try:
+                    AnimationClip.from_bytes(self.current_asset(AssetType.OBJECT_ANIMATIONS, ref), parsed)
+                except ValueError as error:
+                    raise EditError(f'Clip {position}: {error}') from error
+            elif type(ref) is bytes:
+                try:
+                    animation_clips.validate_clip_data(parsed, ref)
+                except ValueError as error:
+                    raise EditError(f'Clip {position}: {error}') from error
+            else:
+                raise EditError('Clip list entries are stock clip IDs or clip data')
+
+    def _install_clip_layout(self, model: int, layout: tuple[ClipRef, ...] | None) -> None:
+        if layout is None or layout == tuple(self.stock_clip_ids(model)):
+            self._clip_layouts.pop(model, None)
+        else:
+            self._validate_clip_layout(model, layout)
+            self._clip_layouts[model] = layout
+        self._clip_table_cache = None
+        self._object_resources = None
+
+    def _change_clips(self, model: int, layout: tuple[ClipRef, ...], label: str, *, prefix: tuple[object, ...] = ()) -> bool:
+        self._require_idle()
+        model = _integer(model, 0, self.object_model_count - 1)
+        before = self._clip_layouts.get(model)
+        if layout == self.clip_layout(model) and not prefix:
+            return False
+        self._validate_clip_layout(model, layout)
+        if sum(len(self.clip_layout(m)) for m in range(self.object_model_count)) - self.clip_count(model) + len(layout) > 0x7FFF:
+            raise EditError('More than 32767 animation clips in total')
+        for ref in layout:
+            if type(ref) is bytes:
+                self._check_clip_storage(ref)
+        self._install_clip_layout(model, layout)
+        change = ClipLayoutChange(model, before, self._clip_layouts.get(model), label)
+        self._history[self._cursor:] = [CompoundChange((*prefix, change), label) if prefix else change]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, model), None, ()
+        return True
+
+    def _check_clip_storage(self, raw: bytes) -> None:
+        from src.core.compression import CompressionError, audit_inplace_rare
+        cached = self._asset_packed_cache.get((AssetType.OBJECT_ANIMATIONS, -1))
+        if cached is not None and cached[0] == raw:
+            return
+        packed = compress_asset(raw)
+        try:
+            audit_inplace_rare(packed, workspace=len(raw) + animation_clips.CLIP_SLACK, slack=animation_clips.CLIP_SLACK)
+        except CompressionError as error:
+            raise EditError(f'This clip cannot be unpacked in place by the game: {error}') from error
+        self._asset_packed_cache[(AssetType.OBJECT_ANIMATIONS, -1)] = (raw, packed)
+
+    def add_clip(self, model: int, raw: bytes, index: int | None = None) -> int:
+        """Insert a new clip (at the end by default); returns its clip number."""
+        layout = list(self.clip_layout(model))
+        index = len(layout) if index is None else _integer(index, 0, len(layout))
+        layout.insert(index, raw)
+        self._change_clips(model, tuple(layout), f'Add clip {index} to model {model}')
+        return index
+
+    def replace_clip(self, model: int, index: int, raw: bytes) -> bool:
+        layout = list(self.clip_layout(model))
+        index = _integer(index, 0, len(layout) - 1)
+        ref = layout[index]
+        if isinstance(ref, int) and raw == self.original_asset(AssetType.OBJECT_ANIMATIONS, ref):
+            new: ClipRef = ref
+        else:
+            new = raw
+        prefix: tuple[object, ...] = ()
+        if isinstance(ref, int) and (AssetType.OBJECT_ANIMATIONS, ref) in self._assets and new != ref:
+            # The in-place edit of the replaced stock clip goes with it.
+            key = AssetType.OBJECT_ANIMATIONS, ref
+            prefix = (AssetChange(key, self._assets[key], self.original_asset(*key), 'Replace clip'),)
+            self._assets.pop(key)
+        layout[index] = new
+        try:
+            return self._change_clips(model, tuple(layout), f'Replace clip {index} of model {model}', prefix=prefix)
+        except EditError:
+            for item in prefix:
+                assert isinstance(item, AssetChange)
+                self._assets[item.key] = item.before
+            raise
+
+    def remove_clip(self, model: int, index: int) -> bool:
+        layout = list(self.clip_layout(model))
+        del layout[_integer(index, 0, len(layout) - 1)]
+        return self._change_clips(model, tuple(layout), f'Remove clip {index} of model {model}')
+
+    def move_clip(self, model: int, index: int, target: int) -> bool:
+        layout = list(self.clip_layout(model))
+        index, target = _integer(index, 0, len(layout) - 1), _integer(target, 0, len(layout) - 1)
+        layout.insert(target, layout.pop(index))
+        return self._change_clips(model, tuple(layout), f'Move clip {index} of model {model} to {target}')
+
+    def duplicate_clip(self, model: int, index: int) -> int:
+        raw = self.clip_raw(model, index)
+        return self.add_clip(model, raw, index + 1)
+
+    def rebuild_animated_model(self, model: int, raw: bytes, clips: tuple[bytes, ...]) -> bool:
+        """New topology and vertex groups for an animated model, with all of its clips, as one step."""
+        self._require_idle()
+        model = _integer(model, 0, self.object_model_count - 1)
+        key = AssetType.OBJECT_MODELS, model
+        if type(raw) is not bytes or not isinstance(clips, tuple) or not clips:
+            raise EditError('An animated model rebuild needs the model and at least one clip')
+        self._validate_asset(key, raw)
+        try:
+            parsed = ObjectModel.from_bytes(raw, model)
+        except ValueError as error:
+            raise EditError(str(error)) from error
+        self._validate_clip_layout(model, clips, parsed)
+        for clip in clips:
+            self._check_clip_storage(clip)
+        label = f'Rebuild animated model {model}'
+        edits = tuple((ref, self._assets[(AssetType.OBJECT_ANIMATIONS, ref)]) for ref in self.stock_clip_ids(model)
+                      if (AssetType.OBJECT_ANIMATIONS, ref) in self._assets)
+        change = AnimatedModelChange(model, self.current_asset(*key), self._clip_layouts.get(model), edits, raw, clips, label)
+        self._install_animated_model(change, undone=False)
+        self._history[self._cursor:] = [change]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = key, None, ()
+        return True
+
+    def _install_animated_model(self, change: AnimatedModelChange, *, undone: bool) -> None:
+        """Model bytes and clips that only fit together, installed as one (rebuild_animated_model)."""
+        model = change.model
+        raw, clips = (change.before, change.before_clips) if undone else (change.after, change.after_clips)
+        for ref, edit in change.clip_edits:
+            # In-place edits of the replaced stock clips go away with them, and come back on undo.
+            key = AssetType.OBJECT_ANIMATIONS, ref
+            if undone:
+                self._assets[key] = edit
+            else:
+                self._assets.pop(key, None)
+        self._install_model_with_clips(model, raw, clips)
+
+    def _install_model_with_clips(self, model: int, raw: bytes, clips: tuple[ClipRef, ...] | None) -> None:
+        """Model bytes and clips that only fit together (rebuild_animated_model)."""
+        key = AssetType.OBJECT_MODELS, model
+        if raw == self.original_asset(*key):
+            self._assets.pop(key, None)
+        else:
+            self._assets[key] = raw
+        self._clip_layouts.pop(model, None)
+        self._install_clip_layout(model, clips)
+        self._object_resources = None
+        self._image_uses = None
+        self._definition_uses = None
 
     def _validate_object_type(self, header: int, raw: bytes) -> None:
         source = self._object_type_sources.get(header)
@@ -2233,6 +2509,10 @@ class EditSession:
             self._install_section_appends(change.section, change.before)
         elif isinstance(change, ModelAppendChange):
             self._install_new_models(change.before)
+        elif isinstance(change, ClipLayoutChange):
+            self._install_clip_layout(change.model, change.before)
+        elif isinstance(change, AnimatedModelChange):
+            self._install_animated_model(change, undone=True)
         elif isinstance(change, EditChange):
             self._install(change.key[0], change.before)
         else:
@@ -2263,6 +2543,10 @@ class EditSession:
             self._install_section_appends(change.section, change.after)
         elif isinstance(change, ModelAppendChange):
             self._install_new_models(change.after)
+        elif isinstance(change, ClipLayoutChange):
+            self._install_clip_layout(change.model, change.after)
+        elif isinstance(change, AnimatedModelChange):
+            self._install_animated_model(change, undone=False)
         elif isinstance(change, EditChange):
             self._install(change.key[0], change.after)
         else:
@@ -2278,6 +2562,9 @@ class EditSession:
             return result
         if isinstance(change,TrackImportChange):
             self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,change.index),None,()
+            return None
+        if isinstance(change, (ClipLayoutChange, AnimatedModelChange)):
+            self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, change.model), None, ()
             return None
         if isinstance(change, ModelAppendChange):
             entries = change.before if undone else change.after
@@ -2630,7 +2917,8 @@ class EditSession:
     def build_rom(self) -> bytes:
         self._require_idle()
         if (not self._modified and not self._assets and not self._custom_textures
-                and not self._section_appends and self.rom_size == len(self.rom.data)):
+                and not self._section_appends and not self._new_models and not self._clip_layouts
+                and self.rom_size == len(self.rom.data)):
             return self.rom.data
         sections, report = self._prepare_export()
         return _assemble_rom(self.rom, sections, report)
@@ -2721,6 +3009,13 @@ class EditedRom(RomImage):
         if asset_type == AssetType.OBJECT_MODELS and index >= self.session.rom.count(asset_type):
             raw = self.session.current_asset(asset_type, _integer(index, 0, self.session.object_model_count - 1))
             return raw if decompress else compress_asset(raw)
+        if asset_type == AssetType.OBJECT_ANIMATIONS and self.session.clips_relaid:
+            # Animation IDs follow the current clip lists; stock clips keep their in-place edits.
+            ref = self.session.clip_ref_at(index)
+            if isinstance(ref, int):
+                key, index = (asset_type, ref), ref
+            else:
+                return ref if decompress else compress_asset(ref)
         if asset_type in IMAGE_APPEND_SECTIONS and index >= self.session.rom.count(asset_type):
             raw = self.session.current_asset(asset_type, index)
             return store_uncompressed(raw) if asset_type == AssetType.TEXTURES_2D and raw[0x1D] else raw
@@ -2744,13 +3039,18 @@ class EditedRom(RomImage):
     def count(self, asset_type: AssetType) -> int:
         return (self.session.rom.count(asset_type)+(len(self.session.custom_textures) if asset_type==AssetType.TEXTURES_3D else 0)
                 + len(self.session.section_appends(asset_type))
-                + (len(self.session._new_models) if asset_type == AssetType.OBJECT_MODELS else 0))
+                + (len(self.session._new_models) if asset_type == AssetType.OBJECT_MODELS else 0)
+                + (len(self.session.clip_table()[1]) - self.session.rom.count(asset_type)
+                   if asset_type == AssetType.OBJECT_ANIMATIONS and self.session.clips_relaid else 0))
 
     def section(self, asset_type: AssetType) -> bytes:
         """Current bytes of a whole-section record (other sections read the original)."""
         spec = SECTION_SPECS.get(asset_type)
         if spec is not None and spec.kind == "record" and asset_type not in WRITABLE_ASSETS or asset_type == TRANSLATION:
             return self.session.current_asset(asset_type, 0)
+        if asset_type == AssetType.ANIMATION_IDS and self.session.clips_relaid:
+            return object_types.animation_id_table(super().section(asset_type), self.session.rom.count(AssetType.OBJECT_MODELS),
+                                                   [self.session.clip_count(m) for m in range(self.session.object_model_count)])
         if asset_type == AssetType.ANIMATION_IDS and self.session._new_models:
             return object_types.extend_animation_ids(super().section(asset_type), self.session.rom.count(AssetType.OBJECT_MODELS),
                                                      len(self.session._new_models))

@@ -1,11 +1,13 @@
-"""Bounded static ObjectModel compiler. Local structs.h/f3ddkr.h/objects.c.
+"""Bounded ObjectModel compiler. Local structs.h/f3ddkr.h/objects.c.
 
 The original serialized bytes remain a protected prefix. New arrays are appended
 once, with canonical pointers; repeated rebuilding does not grow a prefix chain.
-Animation table30 and texture IDs are never changed by this compiler.
+Texture IDs are never changed by this compiler. Animated models (Phase 13) get
+a new vertex-group mapping too; their clips are rebuilt by the caller.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 import re
@@ -33,11 +35,16 @@ def align(value: int) -> int:
     return (value+15) & -16
 
 
-def eligible(source: RomImage, index: int, raw: bytes) -> None:
+def animated_source(source: RomImage, index: int) -> bool:
+    """Whether a stock model has clips, so a rebuild must keep vertex groups."""
+    return ObjectLibrary(source).clip_count(index) > 0
+
+
+def eligible(source: RomImage, index: int, raw: bytes, *, animated: bool = False) -> None:
     if type(index) is not int or not 0 <= index < source.count(AssetType.OBJECT_MODELS):
         raise ValueError('Object model ID outside the original table')
-    if ObjectLibrary(source).clip_count(index):
-        raise ValueError('Topology rebuilding supports static models only; this model has animation clips')
+    if animated_source(source, index) and not animated:
+        raise ValueError('This model has animation clips; rebuild it with Import animated model')
     model = ObjectModel.from_bytes(raw, index)
     seg = model.mesh.segments[0]
     for b, end in zip(seg.batches, (*seg.batches[1:], seg.terminal_batch)):
@@ -77,7 +84,8 @@ def report_changes(before: bytes, after: bytes) -> tuple[str, ...]:
 
 def validate_rebuild(source: RomImage, index: int, original: bytes, raw: bytes) -> ObjectModel:
     from src.core.model_editing import structures
-    eligible(source, index, original)
+    animated = animated_source(source, index)
+    eligible(source, index, original, animated=animated)
     if not len(original) < len(raw) <= MAX_MODEL_BYTES or len(raw) % 16:
         raise ValueError('Rebuilt model must have a bounded, aligned appended layout')
     model = ObjectModel.from_bytes(raw, index)
@@ -85,7 +93,11 @@ def validate_rebuild(source: RomImage, index: int, original: bytes, raw: bytes) 
         raise ValueError('Rebuilt model exceeds editor vertex/triangle bounds')
     if not 1 <= len(model.mesh.segments[0].batches) <= MAX_BATCHES:
         raise ValueError('Rebuilt model batch count is outside editor bounds')
-    if model.animated_count or struct.unpack_from('>I', raw, 0x4C)[0]:
+    if animated:
+        from src.core.animation_clips import MAX_GROUPS
+        if not 1 <= model.animated_count <= MAX_GROUPS:
+            raise ValueError(f'A rebuilt animated model needs 1 to {MAX_GROUPS} vertex groups')
+    elif model.animated_count or struct.unpack_from('>I', raw, 0x4C)[0]:
         raise ValueError('Rebuilt static models must have no vertex-animation mapping')
     allowed = bytearray(len(original))
     for start, count in ((4, 8), (0x14, 4), (0x1C, 4), (0x24, 6), (0x2C, 4),
@@ -98,9 +110,10 @@ def validate_rebuild(source: RomImage, index: int, original: bytes, raw: bytes) 
     if any(p[1] < 0 and p[1] != old[1] for p, old in zip(spheres, old_spheres)):
         raise ValueError('Negative collision radius scale is not supported')
     pointer = align(len(original))
-    for field, width in ((4, model.mesh.vertex_count*10), (8, model.mesh.triangle_count*16),
-                         (0x38, (len(model.mesh.segments[0].batches)+1)*12),
-                         (0x14, len(attaches)*2), (0x1C, len(spheres)*4)):
+    arrays = ((4, model.mesh.vertex_count*10), (8, model.mesh.triangle_count*16),
+              (0x38, (len(model.mesh.segments[0].batches)+1)*12),
+              (0x14, len(attaches)*2), (0x1C, len(spheres)*4)) + (((0x4C, model.mesh.vertex_count*2),) if animated else ())
+    for field, width in arrays:
         actual = struct.unpack_from('>I', raw, field)[0]
         if width:
             if actual != pointer:
@@ -112,9 +125,7 @@ def validate_rebuild(source: RomImage, index: int, original: bytes, raw: bytes) 
         raise ValueError('Rebuilt model size/tail is not canonical')
     # Alignment between arrays is deterministic; no unchecked opaque trailer.
     ranges = [(len(original), align(len(original)))]
-    for field, width in ((4, model.mesh.vertex_count*10), (8, model.mesh.triangle_count*16),
-                         (0x38, (len(model.mesh.segments[0].batches)+1)*12),
-                         (0x14, len(attaches)*2), (0x1C, len(spheres)*4)):
+    for field, width in arrays:
         if width:
             start = struct.unpack_from('>I', raw, field)[0]
             ranges.append((start+width, align(start+width)))
@@ -173,6 +184,8 @@ class RebuiltModel:
     inferred_faces: int
     anchors: int
     warnings: tuple[str, ...]
+    # Animated rebuilds: the caller's group number of each stored vertex group.
+    group_sources: tuple[int, ...] = ()
 
 
 def _parse(text: str) -> tuple[ObjMesh, tuple[bool, ...]]:
@@ -223,17 +236,27 @@ def rebuild_obj(raw: bytes, source: RomImage) -> str:
     return '\n'.join(lines)+'\n'
 
 
-def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes | None = None) -> RebuiltModel:
-    """Restore compact OBJ positions, then rebuild in native model coordinates."""
+def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes | None = None,
+                   row_groups: Sequence[int] | None = None, nearest_references: bool = False) -> RebuiltModel:
+    """Restore compact OBJ positions, then rebuild in native model coordinates.
+
+    `row_groups` (animated models) gives each OBJ vertex row a vertex group, or
+    -1 for rows that never move. Rows of one group must share a position.
+    """
     from src.core.model_editing import structures
     original = source.read_asset(AssetType.OBJECT_MODELS, index, decompress=True)
-    eligible(source, index, original)
+    eligible(source, index, original, animated=row_groups is not None)
+    reference_notes: list[str] = []
     base = ObjectModel.from_bytes(appearance or original, index)
     reference_model = base
     original_rows = False
     mesh, has_colors = _parse(text)
     if len(mesh.vertices) > MAX_VERTICES:
         raise ValueError(f'OBJ exceeds the {MAX_VERTICES}-vertex editor limit')
+    if row_groups is not None and len(row_groups) != len(mesh.vertices):
+        raise ValueError('Every mesh vertex row needs a vertex group (or -1)')
+    def group_of(row: int) -> int:
+        return int(row_groups[row]) if row_groups is not None else -1
     positions = np.rint(np.asarray(mesh.vertices, np.float64)*GAME_UNITS_PER_OBJ_UNIT)
     if not np.isfinite(positions).all() or np.any(positions < -32768) or np.any(positions > 32767):
         raise ValueError('Object coordinates exceed signed16 storage')
@@ -336,7 +359,7 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
                 color = seg.colors[vi].astype(int)
             else:
                 color = np.clip(np.rint(weight@seg.colors[source_ids]), 0, 255).astype(int)
-            rgba.append(tuple(map(int, (*positions[vi], *color))))
+            rgba.append(tuple(map(int, (*positions[vi], *color, group_of(vi)))))
             if corner.uv is not None:
                 u, v = mesh.uvs[corner.uv]
                 pair = (u*32*(h.width if h else 1), (1-v)*32*(h.height if h else 1))
@@ -392,6 +415,16 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
             reference_rows[vi] = int(matches[0])
         attaches = tuple(reference_rows[i] for i in attaches)
         spheres = tuple((reference_rows[i], scale) for i, scale in spheres)
+    elif nearest_references and (attaches or spheres):
+        # Rows from another tool (glTF): each reference vertex takes the row nearest its current position.
+        current_vertices = reference_model.mesh.segments[0].vertices.astype(np.float64)
+        moved: dict[int, int] = {}
+        for vi in dict.fromkeys((*attaches, *(v for v, _ in spheres))):
+            distances = np.abs(positions - current_vertices[vi]).sum(axis=1)
+            moved[vi] = int(np.argmin(distances))
+            reference_notes.append(f'Reference vertex {vi} uses mesh row {moved[vi]}, {float(distances[moved[vi]]):.0f} units away.')
+        attaches = tuple(moved[i] for i in attaches)
+        spheres = tuple((moved[i], scale) for i, scale in spheres)
     anchors = 0
     for vi in dict.fromkeys((*attaches, *(v for v, _ in spheres))):
         if not 0 <= vi < len(positions):
@@ -399,7 +432,7 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
         if vi not in remap:
             start = len(vertices)
             remap[vi] = start
-            vertices.append((*map(int, positions[vi]), 255, 255, 255, 255))
+            vertices.append((*map(int, positions[vi]), 255, 255, 255, 255, group_of(vi)))
             batches.append((255, 0, start, len(faces), 255, 0, HIDDEN|NO_COLLISION))
             faces.append((0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
             anchors += 1
@@ -407,7 +440,7 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
     # geometry. Keep a non-null normal allocation for their shaded instances.
     if base.uses_normals and not any(b[4] != 255 or b[6] & ENVMAP for b in batches):
         start = len(vertices)
-        vertices.append((*map(int, positions[0]), 255, 255, 255, 255))
+        vertices.append((*map(int, positions[0]), 255, 255, 255, 255, group_of(0)))
         batches.append((255, 0, start, len(faces), 254, 0, HIDDEN|NO_COLLISION))
         faces.append((0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         anchors += 1
@@ -420,7 +453,7 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
         out.extend(data)
         out.extend(bytes(align(len(out))-len(out)))
         return start
-    vp = append(b''.join(struct.pack('>3h4B', *v) for v in vertices))
+    vp = append(b''.join(struct.pack('>3h4B', *v[:7]) for v in vertices))
     fp = append(b''.join(struct.pack('>4B6h', *f) for f in faces))
     sentinel = (255, 0, len(vertices), len(faces), 255, 0, 0)
     bp = append(b''.join(BATCH_STRUCT.pack(*b) for b in (*batches, sentinel)))
@@ -431,7 +464,19 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
         struct.pack_into('>I', out, 0x14, append(struct.pack('>'+str(len(attaches))+'h', *(remap[i] for i in attaches))))
     if spheres:
         struct.pack_into('>I', out, 0x1C, append(b''.join(struct.pack('>hh', remap[i], scale) for i, scale in spheres)))
-    struct.pack_into('>hI', out, 0x4A, 0, 0)
+    group_sources: tuple[int, ...] = ()
+    if row_groups is None:
+        struct.pack_into('>hI', out, 0x4A, 0, 0)
+    else:
+        # Number the groups that stored vertices use, in first-use order.
+        group_sources = tuple(dict.fromkeys(v[7] for v in vertices if v[7] >= 0))
+        from src.core.animation_clips import MAX_GROUPS
+        if not 1 <= len(group_sources) <= MAX_GROUPS:
+            raise ValueError(f'The animated mesh has {len(group_sources)} moving vertex groups; the game allows 1 to {MAX_GROUPS}')
+        number = {g: i for i, g in enumerate(group_sources)}
+        mapping = [number.get(v[7], -1) for v in vertices]
+        mp = append(struct.pack(f'>{len(mapping)}h', *mapping))
+        struct.pack_into('>hI', out, 0x4A, len(group_sources), mp)
     # Preserve an explicitly larger existing broad-phase distance; expand it
     # to enclose the new local geometry before the game applies its scale.
     extent_radius = float(np.linalg.norm(positions, axis=1).max())
@@ -440,9 +485,65 @@ def compile_static(source: RomImage, index: int, text: str, *, appearance: bytes
     struct.pack_into('>I', out, 0x2C, len(out))
     raw = bytes(out)
     validate_rebuild(source, index, original, raw)
-    warnings = ('No animation clips; original unused vertex-group mapping is disabled.',)
+    warnings = ((f'{len(group_sources)} animated vertex groups.',) if row_groups is not None else
+                ('No animation clips; original unused vertex-group mapping is disabled.',))
     if inferred:
         warnings += (f'{inferred} faces inherit source material/UV appearance. Review new surfaces in preview; export batch_N/UVs for explicit control.',)
-    if attaches or spheres:
+    if reference_notes:
+        warnings += tuple(reference_notes)
+    elif attaches or spheres:
         warnings += ('Reference indices follow original OBJ vertex row identities. Keep those rows ordered; compiled vertex accesses are not retargeted.',)
-    return RebuiltModel(raw, len(mesh.vertices), len(faces), inferred, anchors, warnings)
+    return RebuiltModel(raw, len(mesh.vertices), len(faces), inferred, anchors, warnings, group_sources)
+
+
+@dataclass(frozen=True)
+class ClipSamples:
+    """One clip for an animated rebuild: every mesh row sampled per keyframe, in game units."""
+    name: str
+    samples: np.ndarray  # keyframes × rows × XYZ
+    keyframes: int | None = None  # None keeps the samples as keyframes (adding some where steps are too large).
+    loop: bool = False
+    headers: np.ndarray | None = None  # Frame headers to resample; None repeats the header template.
+
+
+def compile_animated(source: RomImage, index: int, text: str, clips: Sequence[ClipSamples], *,
+                     appearance: bytes | None = None, header: np.ndarray | None = None,
+                     nearest_references: bool = False) -> tuple[RebuiltModel, tuple[bytes, ...]]:
+    """New topology for an animated model with its clips (Phase 13).
+
+    Rows that move the same way from the same place become one vertex group;
+    rows that never move stay static. Returns the model and the clip data.
+    """
+    from src.core.animation_clips import HEADER_SIZE, encode_clip, fit_positions, resample_headers
+    from src.core.animation_io import row_trajectory_groups
+    if not clips:
+        raise ValueError('An animated model needs at least one clip')
+    mesh, _ = _parse(text)
+    rest = np.asarray(mesh.vertices, np.float64) * GAME_UNITS_PER_OBJ_UNIT
+    fitted = []
+    for clip in clips:
+        samples = np.asarray(clip.samples, np.float64)
+        if samples.ndim != 3 or samples.shape[1:] != rest.shape:
+            raise ValueError(f'Clip {clip.name!r} has {samples.shape[1] if samples.ndim == 3 else "?"} rows; the mesh has {len(rest)}')
+        # Rows within half a unit of rest in every sample are treated as still.
+        still = np.abs(samples - rest).max(axis=(0, 2)) <= 0.5
+        samples = samples.copy()
+        samples[:, still] = np.rint(rest[still])
+        fitted.append(fit_positions(samples, clip.keyframes, loop=clip.loop))
+    groups = row_trajectory_groups(rest, fitted)
+    if all(g < 0 for g in groups):
+        raise ValueError('Nothing moves in these clips')
+    compiled = compile_static(source, index, text, appearance=appearance, row_groups=groups,
+                              nearest_references=nearest_references)
+    model = ObjectModel.from_bytes(compiled.raw, index)
+    first_row = {}
+    for row, group in enumerate(groups):
+        first_row.setdefault(group, row)
+    rows = [first_row[g] for g in compiled.group_sources]
+    template = np.zeros(HEADER_SIZE, np.uint8) if header is None else np.asarray(header, np.uint8)
+    out = []
+    for clip, positions in zip(clips, fitted):
+        heads = (resample_headers(clip.headers, len(positions)) if clip.headers is not None
+                 else np.tile(template, (len(positions), 1)))
+        out.append(encode_clip(model, positions[:, rows], heads))
+    return compiled, tuple(out)

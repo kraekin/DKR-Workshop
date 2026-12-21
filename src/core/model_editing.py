@@ -394,9 +394,12 @@ def prepare_sections(session: EditSession, updates: dict[AssetKey, bytes], secti
     from src.core.editing import compress_asset
     result = list(sections)
     reports = list(diffs)
-    uses = asset_uses(session) if updates else {}
+    uses = asset_uses(session) if updates or session.clips_relaid else {}
     for section in sorted(MODEL_ASSETS):
         stock = session.rom.count(section)
+        if section == AssetType.OBJECT_ANIMATIONS and session.clips_relaid:
+            _prepare_clip_lists(session, updates, result, reports, uses)
+            continue
         added = range(stock, session.object_model_count) if section == AssetType.OBJECT_MODELS else range(0)
         ids = {i for s, i in updates if s == section and i < stock and updates[s, i] != session.original_asset(s, i)}
         if not ids and not added:
@@ -448,6 +451,57 @@ def prepare_sections(session: EditSession, updates: dict[AssetKey, bytes], secti
     return tuple(result), tuple(reports)
 
 
+def _prepare_clip_lists(session: EditSession, updates: dict[AssetKey, bytes], result: list[bytes],
+                        reports: list[AssetDiff], uses: dict[int, tuple[tuple[int, ...], tuple[str, ...]]]) -> None:
+    """Rebuild sections 30-32 from every model's current clip list (animation_clips)."""
+    from src.core.editing import compress_asset
+    from src.core.animation_clips import clip_memory, validate_clip_data
+    from src.core.object_types import animation_id_table
+    from src.core.section_writer import replace_indexed
+    section = AssetType.OBJECT_ANIMATIONS
+    data, table = session.rom.section(section), session.rom.index_table(section)
+    chunks: list[bytes] = []
+    for model in range(session.object_model_count):
+        layout = session.clip_layout(model)
+        parsed = session.current_object_model(model)
+        headers, levels = uses.get(model, ((), ()))
+        before = [session.original_asset(section, i) for i in session.stock_clip_ids(model)]
+        if model in session._clip_layouts:
+            after = [updates.get((section, r)) or session.current_asset(section, r) if isinstance(r, int) else r for r in layout]
+            details = (f'Clips: {len(before)} â†’ {len(after)}; ' + ', '.join(
+                f'{i}: ' + (f'stock clip {r}' if isinstance(r, int) else f'new, {AnimationClip.from_bytes(r, parsed).frame_count} keyframes')
+                for i, r in enumerate(layout)) + '.',
+                f'Clip memory when the model loads: {sum(map(clip_memory, before)):,} â†’ {sum(map(clip_memory, after)):,} B.',
+                'Clip numbers are what animation nodes (objAnimIndex) and behaviours ask for; higher numbers than '
+                'the model has fall back to its last clip. Objects animate only if their behaviour plays clips.',
+                'Shared model headers: ' + (', '.join(map(str, headers)) or 'No header reference; compiled uses may exist'))
+            reports.append(AssetDiff(int(AssetType.ANIMATION_IDS), model, f'Clip list of model {model}',
+                                     sum(map(len, before)), sum(map(len, after)), 0, 0, levels, details))
+        for position, ref in enumerate(layout):
+            global_id = len(chunks)
+            if isinstance(ref, int):
+                raw = updates.get((section, ref)) or session.current_asset(section, ref)
+                original = session.original_asset(section, ref)
+                if raw == original:
+                    chunks.append(data[table.span(ref).start:table.span(ref).end])
+                    continue
+                validate_asset(session, (section, ref), raw)
+                label, base = f'{section.name} {global_id} (model {model} clip {position}, stock {ref})', original
+            else:
+                raw, base = ref, b''
+                validate_clip_data(parsed, raw)
+                label = f'{section.name} {global_id} (model {model} clip {position}, new)'
+            packed = compress_asset(raw)
+            audit_inplace_rare(packed, workspace=len(raw)+0x80, slack=0x80)
+            reports.append(AssetDiff(int(section), global_id, label, len(base), len(raw), 0, len(packed), levels,
+                ('Fixed decoded size and frame headers retained.',) if base else
+                (f'{AnimationClip.from_bytes(raw, parsed).frame_count} keyframes, {parsed.animated_count} vertex groups.',)))
+            chunks.append(packed)
+    result[int(section) - 1], result[int(section)] = replace_indexed(result[int(section) - 1], result[int(section)], chunks, align_data=16)
+    result[int(AssetType.ANIMATION_IDS)] = animation_id_table(session.rom.section(AssetType.ANIMATION_IDS),
+        session.rom.count(AssetType.OBJECT_MODELS), [session.clip_count(m) for m in range(session.object_model_count)])
+
+
 @dataclass(frozen=True)
 class ModelPlan:
     signature: str
@@ -475,6 +529,8 @@ def plan_models(session: EditSession, drafts: dict[AssetKey, bytes]) -> ModelPla
     for s in MODEL_ASSETS:
         if s == AssetType.OBJECT_MODELS and session.object_model_count > session.rom.count(s):
             continue  # New models keep the rebuilt table.
+        if s == AssetType.OBJECT_ANIMATIONS and session.clips_relaid:
+            continue  # Changed clip lists keep the rebuilt table.
         if not any(k[0] == s and v != session.original_asset(*k) for k, v in final.items()):
             sections[int(s)-1], sections[int(s)] = session.rom.section(AssetType(int(s)-1)), session.rom.section(s)
     report = make_export_report(session.rom, tuple(sections), diffs, rom_size=session.rom_size)

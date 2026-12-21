@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 12 of 15 (2026-12-20) — v0.30.0
+# Review fixes and data editors, Phase 13 of 15 (2026-12-21) — v0.30.0
 
 Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -9,7 +9,22 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
-Phase 12 (`docs/FIXES_2026_12_PHASE12.md`, 744da37), waiting for the user's in-game test:
+Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, commit pending), waiting for the user's in-game test:
+- Clip lists per model: add, replace (any keyframe count), duplicate,
+  reorder and remove clips; sections 30-32 rebuilt, unchanged clips kept.
+  Limits: 512 vertex groups, 127 clips per model, decoded size + 0x80 each.
+- Frame headers are the racer head pivot and tilt (`camera.c`); new clips
+  copy them from an existing clip.
+- glTF export (one joint per vertex group, one animation per clip) and import
+  (skins, morph targets; matched by joint name or rest position); OBJ
+  sequences in and out.
+- Animated mesh rebuilds from glTF (`compile_animated`) for the 90 animated
+  models without matrix-split batches; animated models can be copied.
+- Project version 20 (`clip_layouts`, `animated-model` rebuilds).
+- Fix: a ROM is now built when only new models or clips changed.
+- Test ROM: `artifacts/phase13-test/DKR_phase13_animation_clips.z64` (CHECKLIST.md).
+
+Phase 12 (`docs/FIXES_2026_12_PHASE12.md`, 744da37), confirmed by the user in game:
 - New object types: a named copy of any definition under one of the 208
   unused object IDs, with the source's behaviour (compiled) and its own
   artwork and properties, checked against the source header. Appended to
@@ -84,9 +99,10 @@ The preview and curve graph are resizable (414f9eb). Released as v0.30.0
 and pushed to GitHub `main` at the user's request.
 
 Deferred at the user's request, each to be done as its own later phase:
-Phase 9 (T.T. ghosts) and automatic UV rescaling so model textures can change
-size (research and plan in `docs/UV_RESCALE_NOTES.md`). Next after the
-Phase 12 test: Phase 13 (animation clips).
+Phase 9 (T.T. ghosts), automatic UV rescaling so model textures can change
+size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
+with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
+Next after the Phase 13 test: Phase 14 (audio browse, preview, export).
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

@@ -17,7 +17,10 @@ from src.core.model_editing import (AssetKey, ModelPlan, animation_document,
     asset_uses, clip_offsets, edit_mesh, encode_clip, import_animation,
     import_mesh_obj, plan_models, structures)
 from src.core.object_models import AnimationClip, ModelInstance, ObjectLibrary, ObjectModel
-from src.core.object_rebuild import compile_static
+from src.core.object_rebuild import ClipSamples, animated_source, compile_animated, compile_static, eligible
+from src.core import animation_clips as ac
+from src.core import animation_io as aio
+from src.ui.clip_import_dialog import ClipImportDialog
 from src.core.exporter import export_object_obj
 from src.core.objects import ObjectDefinition
 from src.core.rom import AssetType, RomImage
@@ -39,6 +42,10 @@ class DraftSource(RomImage):
 
     def read_asset(self, asset_type: AssetType, index: int, *, decompress: bool = False) -> bytes:
         key = asset_type, index
+        if asset_type == AssetType.OBJECT_ANIMATIONS and self.session.clips_relaid:
+            # Animation IDs follow the clip lists; drafts are keyed by stock clip ID.
+            ref = self.session.clip_ref_at(index)
+            key = (asset_type, ref) if isinstance(ref, int) else (asset_type, -1)
         if key in self.drafts:
             if decompress:
                 return self.drafts[key]
@@ -73,7 +80,7 @@ class ModelEditorDialog(DraftDialog):
         self.resize(1400, 930)
         root = QVBoxLayout(self)
         intro = QLabel('Shared assets affect every use of a model or clip. Static OBJ rebuilding supports added/extruded faces; '
-            'animated models retain topology/groups and frame counts. '
+            'animated models change shape with Import animated model (glTF). Clips can be added, replaced, reordered and removed. '
             'OBJ export uses 1:100 scale; import restores ×100. Leave Blender import/export Scale at 1. '
             'Preview changes, then Apply.', self)
         intro.setWordWrap(True)
@@ -96,7 +103,7 @@ class ModelEditorDialog(DraftDialog):
         models.setSpacing(8)
         self.new_model = QPushButton('New model from this', left)
         self.new_model.setObjectName('newObjectModel')
-        self.new_model.setToolTip('Copy the selected static model into a new model ID. Import an OBJ over it, '
+        self.new_model.setToolTip('Copy the selected model (and its original clips) into a new model ID. Import a mesh over it, '
                                   'then point a new object type at it in Global Object Properties.')
         self.new_model.clicked.connect(self._new_model)
         self.remove_model = QPushButton('Remove newest model', left)
@@ -143,6 +150,27 @@ class ModelEditorDialog(DraftDialog):
         wire = QCheckBox('Wireframe', top)
         wire.toggled.connect(self.viewport.set_wireframe)
         bar.addWidget(wire)
+        clips = QHBoxLayout()
+        clips.setSpacing(8)
+        tl.addLayout(clips)
+        self.add_clip = QPushButton('Add clip…', top)
+        self.add_clip.setObjectName('addObjectClip')
+        self.add_clip.setToolTip('Add a clip from a glTF animation or an OBJ sequence (one OBJ per keyframe).')
+        self.add_clip.clicked.connect(lambda: self._clip_from_file(None))
+        self.replace_clip = QPushButton('Replace…', top)
+        self.replace_clip.setToolTip('Replace the selected clip from a glTF animation or an OBJ sequence; the keyframe count may change.')
+        self.replace_clip.clicked.connect(lambda: self._clip_from_file(self._clip_index()))
+        self.duplicate_clip = QPushButton('Duplicate', top)
+        self.duplicate_clip.clicked.connect(lambda: self._clip_operation('duplicate'))
+        self.remove_clip = QPushButton('Remove', top)
+        self.remove_clip.clicked.connect(lambda: self._clip_operation('remove'))
+        self.clip_up = QPushButton('Move up', top)
+        self.clip_up.clicked.connect(lambda: self._clip_operation('up'))
+        self.clip_down = QPushButton('Move down', top)
+        self.clip_down.clicked.connect(lambda: self._clip_operation('down'))
+        for button in (self.add_clip, self.replace_clip, self.duplicate_clip, self.remove_clip, self.clip_up, self.clip_down):
+            clips.addWidget(button)
+        clips.addStretch(1)
         self.tabs = QTabWidget(vertical)
         self.vertices = self._table(['Vertex', 'X', 'Y', 'Z', 'R', 'G', 'B', 'A'], 'Model vertices')
         self.uvs = self._table(['Face', 'U0', 'V0', 'U1', 'V1', 'U2', 'V2'], 'Face UVs (s10.5)')
@@ -179,6 +207,22 @@ class ModelEditorDialog(DraftDialog):
         self.import_clip.clicked.connect(self._import_clip)
         for button in (self.export_obj, self.import_obj, self.export_clip, self.import_clip):
             files.addWidget(button)
+        animation_files = QHBoxLayout()
+        rl.addLayout(animation_files)
+        self.export_gltf = QPushButton('Export model + clips (glTF)…', right)
+        self.export_gltf.setObjectName('exportObjectGltf')
+        self.export_gltf.setToolTip('A .glb with the artwork, one joint per vertex group and one animation per clip, for Blender.')
+        self.export_gltf.clicked.connect(self._export_gltf)
+        self.export_sequence = QPushButton('Export clip as OBJ sequence…', right)
+        self.export_sequence.setToolTip('One OBJ per keyframe of the selected clip, with the model\'s vertex rows.')
+        self.export_sequence.clicked.connect(self._export_sequence)
+        self.import_animated = QPushButton('Import animated model (glTF)…', right)
+        self.import_animated.setObjectName('importAnimatedModel')
+        self.import_animated.setToolTip('Replace this animated model\'s mesh and all of its clips from a glTF file. '
+                                        'Materials must keep their batch_N names.')
+        self.import_animated.clicked.connect(self._import_animated)
+        for button in (self.export_gltf, self.export_sequence, self.import_animated):
+            animation_files.addWidget(button)
         restore = QHBoxLayout()
         rl.addLayout(restore)
         self.original = QPushButton('Restore original model + clips (draft)', right)
@@ -261,8 +305,22 @@ class ModelEditorDialog(DraftDialog):
         key = key or (AssetType.OBJECT_MODELS, self.current)
         return self.drafts.get(key, self.session.current_asset(*key))
 
+    def _clip_index(self) -> int | None:
+        data = self.clip.currentData()
+        return int(data) if data is not None and data >= 0 else None
+
     def _clip_key(self) -> AssetKey | None:
-        return (AssetType.OBJECT_ANIMATIONS, int(self.clip.currentData())) if self.clip.currentData() is not None and self.clip.currentData() >= 0 else None
+        """The draft key of the selected clip when it is a stock clip (edited in place); new clips have none."""
+        index = self._clip_index()
+        ref = self.session.clip_stock_id(self.current, index) if index is not None else None
+        return (AssetType.OBJECT_ANIMATIONS, ref) if ref is not None else None
+
+    def _clip_raw(self) -> bytes | None:
+        index = self._clip_index()
+        if index is None:
+            return None
+        key = self._clip_key()
+        return self._raw(key) if key is not None else self.session.clip_raw(self.current, index)
 
     def _row(self, table: QTreeWidget, index: int, values: list[str], *, editable: tuple[int, ...] = ()) -> None:
         item = QTreeWidgetItem([str(index), *values])
@@ -288,9 +346,9 @@ class ModelEditorDialog(DraftDialog):
         self.clip.clear()
         self.clip.addItem('Base mesh', -1)
         for i in range(self.library.clip_count(self.current)):
-            aid = self.library.animation_ids[self.current]+i
             clip = self.library.clip(self.current, i)
-            self.clip.addItem(f'Clip {i} · asset {aid} · {clip.frame_count} stored frames', aid)
+            stock = self.session.clip_stock_id(self.current, i)
+            self.clip.addItem(f'Clip {i} · {clip.frame_count} keyframes · ' + (f'stock asset {stock}' if stock is not None else 'new'), i)
         self.clip.setCurrentIndex(max(0, self.clip.findData(selected_clip)))
         for table in (self.vertices, self.uvs, self.attachments, self.spheres, self.properties):
             table.clear()
@@ -349,14 +407,17 @@ class ModelEditorDialog(DraftDialog):
         if self._loading:
             return
         self._loading = True
-        key = self._clip_key()
-        self.export_clip.setEnabled(key is not None)
-        self.import_clip.setEnabled(key is not None)
-        self.play.setEnabled(key is not None)
-        self.timeline.setEnabled(key is not None)
-        if key is None:
+        raw = self._clip_raw()
+        selected = raw is not None
+        self.export_clip.setEnabled(selected)
+        self.import_clip.setEnabled(selected and (self._clip_key() is not None or not self.drafts))
+        self.export_sequence.setEnabled(selected)
+        self.play.setEnabled(selected)
+        self.timeline.setEnabled(selected)
+        if not selected:
             self.play.setChecked(False)
-        frames = AnimationClip.from_bytes(self._raw(key), self.model).frame_count if key else 1
+        frames = AnimationClip.from_bytes(raw, self.model).frame_count if raw is not None else 1
+        self._update_clip_buttons()
         self.timeline.setRange(0, max(0, (frames-1)*16))
         self._loading = False
         self._frame_changed()
@@ -366,17 +427,17 @@ class ModelEditorDialog(DraftDialog):
             return
         self._loading = True
         self.animation.clear()
-        key = self._clip_key()
+        raw = self._clip_raw()
         frame16 = self.timeline.value()
         frame = frame16//16
         self.frame_label.setText(f'Frame {frame} + {frame16 % 16}/16')
-        if key:
-            clip = AnimationClip.from_bytes(self._raw(key), self.model)
+        if raw is not None:
+            clip = AnimationClip.from_bytes(raw, self.model)
             for i, p in enumerate(clip_offsets(clip, self.model)[frame]):
                 self._row(self.animation, i, list(map(str, p)))
         definition = ObjectDefinition(0, 'Preview', 2, 1., model_type=0, model_ids=(self.current,))
         instance = ModelInstance(0, definition, self.current, (0., 0., 0.), 1., (0., 0., 0.),
-            clip_index=self.clip.currentIndex()-1, sampled_frame=frame16 if key else None)
+            clip_index=self.clip.currentIndex()-1, sampled_frame=frame16 if raw is not None else None)
         self.viewport.set_model_instances(self.library, (instance,))
         self._loading = False
 
@@ -399,12 +460,22 @@ class ModelEditorDialog(DraftDialog):
                 raise ValueError('Lit/environment normal bytes are protected')
             index = int(item.data(0, ROLE))
             if table is self.animation:
+                current = self._clip_raw()
+                if current is None:
+                    return
+                offsets = clip_offsets(AnimationClip.from_bytes(current, self.model), self.model).copy()
+                offsets[self.timeline.value()//16, index] = [int(item.text(c)) for c in range(1, 4)]
+                raw = encode_clip(current, self.model, offsets)
                 key = self._clip_key()
                 if key is None:
+                    # New clips are project data rather than drafts: each edit is one undoable step.
+                    if self.drafts:
+                        raise ValueError('Apply or reset the pending drafts before editing a new clip')
+                    self.session.replace_clip(self.current, self._clip_index(), raw)
+                    self.assets_changed.emit()
+                    self._load_model()
+                    self.message.setText('New clip updated (Ctrl+Z undoes it).')
                     return
-                offsets = clip_offsets(AnimationClip.from_bytes(self._raw(key), self.model), self.model).copy()
-                offsets[self.timeline.value()//16, index] = [int(item.text(c)) for c in range(1, 4)]
-                raw = encode_clip(self._raw(key), self.model, offsets)
             else:
                 key = AssetType.OBJECT_MODELS, self.current
                 if table is self.properties:
@@ -450,12 +521,36 @@ class ModelEditorDialog(DraftDialog):
         except (ValueError, OSError) as error:
             self.message.setText(f'Cannot remove: {error}')
 
+    def _update_clip_buttons(self) -> None:
+        idle = not self.drafts
+        index = self._clip_index()
+        count = self.session.clip_count(self.current)
+        animated = self.model.animated_count > 0 if hasattr(self, 'model') else False
+        self.add_clip.setEnabled(idle and animated and count < ac.MAX_CLIPS)
+        self.add_clip.setToolTip('Add a clip from a glTF animation or an OBJ sequence (one OBJ per keyframe).' if animated else
+                                 'This model has no animated vertex groups. Import animated model gives an animated model a new mesh.')
+        for button in (self.replace_clip, self.duplicate_clip, self.remove_clip):
+            button.setEnabled(idle and index is not None)
+        self.duplicate_clip.setEnabled(idle and index is not None and count < ac.MAX_CLIPS)
+        self.clip_up.setEnabled(idle and index is not None and index > 0)
+        self.clip_down.setEnabled(idle and index is not None and index < count - 1)
+        self.export_gltf.setEnabled(hasattr(self, 'model'))
+        source = self.session.object_model_source(self.current)
+        try:
+            eligible(self.session.rom, source, self.session.original_asset(AssetType.OBJECT_MODELS, source), animated=True)
+            rebuildable = animated_source(self.session.rom, source)
+        except ValueError:
+            rebuildable = False
+        self.import_animated.setEnabled(idle and rebuildable)
+        self.import_animated.setToolTip('Replace this animated model\'s mesh and all of its clips from a glTF file. '
+            'Materials must keep their batch_N names.' if rebuildable else
+            'Only models that started with clips, without batches split between transform matrices, can be rebuilt.')
+
     def _invalidate(self) -> None:
         idle = not self.drafts
-        static = self.library is not None and self.library.clip_count(self.current) == 0
-        self.new_model.setEnabled(idle and static)
-        self.new_model.setToolTip('Copy this static model into a new model ID.' if static else
-                                  'Only static models (no animation clips) can be copied.')
+        self.new_model.setEnabled(idle)
+        if hasattr(self, 'model'):
+            self._update_clip_buttons()
         self.remove_model.setEnabled(idle and self.session.object_model_count > self.session.rom.count(AssetType.OBJECT_MODELS))
         self.plan = None
         self.apply.setEnabled(False)
@@ -497,9 +592,8 @@ class ModelEditorDialog(DraftDialog):
             self.reload()
 
     def _model_keys(self) -> tuple[AssetKey, ...]:
-        assert self.library is not None
-        return ((AssetType.OBJECT_MODELS, self.current), *((AssetType.OBJECT_ANIMATIONS, i)
-            for i in range(self.library.animation_ids[self.current], self.library.animation_ids[self.current+1])))
+        return ((AssetType.OBJECT_MODELS, self.current), *((AssetType.OBJECT_ANIMATIONS, ref)
+            for ref in self.session.clip_layout(self.current) if isinstance(ref, int)))
 
     def _original(self) -> None:
         for key in self._model_keys():
@@ -555,30 +649,156 @@ class ModelEditorDialog(DraftDialog):
                 self.message.setText(f'Import rejected: {error}')
 
     def _export_clip(self) -> None:
-        key = self._clip_key()
-        if key is None:
+        raw = self._clip_raw()
+        if raw is None:
             return
-        path, _ = QFileDialog.getSaveFileName(self, 'Export vertex animation', f'animation_{key[1]}.json', 'Animation JSON (*.json)')
+        path, _ = QFileDialog.getSaveFileName(self, 'Export vertex animation', f'model_{self.current}_clip_{self._clip_index()}.json', 'Animation JSON (*.json)')
         if path:
             try:
-                Path(path).write_text(json.dumps(animation_document(self._raw(key), self.model), indent=2)+'\n', encoding='utf-8')
+                Path(path).write_text(json.dumps(animation_document(raw, self.model), indent=2)+'\n', encoding='utf-8')
                 self.message.setText('Clip exported with frame/group metadata and integer XYZ offsets.')
             except (OSError, ValueError) as error:
                 self.message.setText(str(error))
 
     def _import_clip(self) -> None:
-        key = self._clip_key()
-        if key is None:
+        current = self._clip_raw()
+        if current is None:
             return
+        key = self._clip_key()
         path, _ = QFileDialog.getOpenFileName(self, 'Replace existing vertex animation', '', 'Animation JSON (*.json)')
         if path:
             try:
                 file = Path(path)
                 if file.stat().st_size > 32*1024*1024:
                     raise ValueError('Animation JSON exceeds 32 MiB')
-                raw = import_animation(self._raw(key), self.model, json.loads(file.read_text(encoding='utf-8-sig')))
+                raw = import_animation(current, self.model, json.loads(file.read_text(encoding='utf-8-sig')))
+                if key is None:
+                    self.session.replace_clip(self.current, self._clip_index(), raw)
+                    self.assets_changed.emit()
+                    self._load_model()
+                    self.message.setText('New clip replaced (Ctrl+Z undoes it).')
+                    return
                 self._set_draft(key, raw)
                 self._load_model()
                 self.message.setText('Replacement clip staged. Review playback and Preview pending changes before Apply.')
             except (OSError, ValueError, RecursionError) as error:
                 self.message.setText(f'Import rejected: {error}')
+
+    # --- Clip lists (Phase 13) ---------------------------------------------------------
+
+    def _current_clips(self) -> list[bytes]:
+        return [self.session.clip_raw(self.current, i) for i in range(self.session.clip_count(self.current))]
+
+    def _select_clip(self, index: int | None) -> None:
+        self.reload()
+        if index is not None:
+            self.clip.setCurrentIndex(max(0, self.clip.findData(index)))
+
+    def _clip_from_file(self, replace: int | None) -> None:
+        if self.drafts:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, 'Animation for the clip', '',
+                                                'Animation (*.glb *.gltf *.obj);;glTF (*.glb *.gltf);;OBJ sequence (*.obj)')
+        if not paths:
+            return
+        try:
+            dialog = ClipImportDialog(self.model, self.current, self._current_clips(), [Path(p) for p in paths],
+                                      replace=replace, parent=self)
+        except (ValueError, OSError, KeyError, IndexError) as error:
+            self.message.setText(f'Cannot read the animation: {error}')
+            return
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.clip is None:
+            return
+        try:
+            if replace is None:
+                index = self.session.add_clip(self.current, dialog.clip)
+                text = f'Added clip {index}.'
+            else:
+                self.session.replace_clip(self.current, replace, dialog.clip)
+                index, text = replace, f'Replaced clip {replace}.'
+            self.assets_changed.emit()
+            self._select_clip(index)
+            self.message.setText(text + ' Ctrl+Z undoes it. ' + ' '.join(dialog.warnings))
+        except ValueError as error:
+            self.message.setText(f'Clip rejected: {error}')
+
+    def _clip_operation(self, operation: str) -> None:
+        index = self._clip_index()
+        if self.drafts or index is None:
+            return
+        try:
+            if operation == 'duplicate':
+                target = self.session.duplicate_clip(self.current, index)
+            elif operation == 'remove':
+                self.session.remove_clip(self.current, index)
+                target = min(index, self.session.clip_count(self.current) - 1) if self.session.clip_count(self.current) else None
+            else:
+                target = index - 1 if operation == 'up' else index + 1
+                self.session.move_clip(self.current, index, target)
+            self.assets_changed.emit()
+            self._select_clip(target)
+            self.message.setText({'duplicate': f'Clip {index} copied to clip {target}.', 'remove': f'Removed clip {index}.',
+                                  'up': f'Clip {index} is now clip {target}.', 'down': f'Clip {index} is now clip {target}.'}[operation]
+                                 + ' Animation nodes and behaviours ask for clips by number. Ctrl+Z undoes it.')
+        except ValueError as error:
+            self.message.setText(f'Clip change rejected: {error}')
+
+    def _export_gltf(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, 'Export model and clips', f'model_{self.current}.glb', 'glTF binary (*.glb)')
+        if not path:
+            return
+        try:
+            from src.core.textures import load_model_textures
+            textures: dict = {}
+            load_model_textures(DraftSource(self.session, self.drafts), self.model.mesh, textures)
+            clips = [(f'clip_{i}', ac.clip_positions(self.library.clip(self.current, i).raw_data, self.model))
+                     for i in range(self.library.clip_count(self.current))] if self.model.animated_count else []
+            written = aio.write_gltf(Path(path), self.model, clips, textures)
+            self.message.setText(f'Exported {written.name}: {len(clips)} clip(s) as animations, one joint per vertex group, '
+                                 f'{aio.KEYFRAME_SECONDS:.3g} s per keyframe. In Blender keep the batch_N material names; '
+                                 'reimport clips with Add clip or Replace, or the whole model with Import animated model.')
+        except (ValueError, OSError) as error:
+            self.message.setText(f'Export failed: {error}')
+
+    def _export_sequence(self) -> None:
+        raw = self._clip_raw()
+        if raw is None:
+            return
+        folder = QFileDialog.getExistingDirectory(self, 'Folder for the OBJ sequence')
+        if not folder:
+            return
+        try:
+            stem = f'model_{self.current}_clip_{self._clip_index()}'
+            written = aio.write_obj_sequence(self.model, ac.clip_positions(raw, self.model), Path(folder), stem)
+            self.message.setText(f'Wrote {len(written)} OBJ files ({stem}_0000.obj …), one per keyframe, with this model\'s vertex rows.')
+        except (ValueError, OSError) as error:
+            self.message.setText(f'Export failed: {error}')
+
+    def _import_animated(self) -> None:
+        if self.drafts:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, 'Animated model', '', 'glTF (*.glb *.gltf)')
+        if not path:
+            return
+        try:
+            dialog = ClipImportDialog(self.model, self.current, self._current_clips(), [Path(path)], rebuild=True, parent=self)
+        except (ValueError, OSError, KeyError, IndexError) as error:
+            self.message.setText(f'Cannot read the model: {error}')
+            return
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.scene is None:
+            return
+        try:
+            scene = dialog.scene
+            clips = [ClipSamples(scene.animations[i].name, dialog.samples(i)[0], dialog.keyframes(), dialog.loop.isChecked())
+                     for i in dialog.chosen_animations()]
+            header = dialog.header_rows()
+            compiled, data = compile_animated(self.session.rom, self.session.object_model_source(self.current), scene.obj_text(), clips,
+                                              appearance=self._raw(), header=None if header is None else header[0],
+                                              nearest_references=True)
+            self.session.rebuild_animated_model(self.current, compiled.raw, data)
+            self.assets_changed.emit()
+            self._select_clip(0)
+            self.message.setText(f'Rebuilt model {self.current}: {compiled.triangles} triangles, {len(data)} clip(s). '
+                                 + ' '.join(compiled.warnings) + ' Ctrl+Z undoes it.')
+        except (ValueError, OSError) as error:
+            self.message.setText(f'Rebuild rejected: {error}')

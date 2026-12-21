@@ -15,6 +15,7 @@ as the shared-property editor, checked against the source header. The name at
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import struct
 
 UNMAPPED = 512
@@ -46,6 +47,23 @@ def extend_animation_ids(raw: bytes, models: int, added: int) -> bytes:
     body = raw[:2 * models] + struct.pack(f'>{added + 1}h', *([end] * (added + 1)))
     tail = raw[2 * models + 2:]
     out = body + tail
+    return out + bytes(-len(out) % 16)
+
+
+def animation_id_table(raw: bytes, models: int, counts: Sequence[int]) -> bytes:
+    """ANIMATION_IDS for a clip count per model (object_models.c:905), after the stock `models`.
+
+    Holds each model's first clip and the end value; the stock tail after the
+    end value is kept and the result is padded to the 16-byte section step.
+    With stock counts this returns the stock bytes, and with clip-less new
+    models it matches extend_animation_ids.
+    """
+    values = [0]
+    for count in counts:
+        values.append(values[-1] + count)
+    if values[-1] > 0x7FFF:
+        raise ValueError('More than 32767 animation clips in total')
+    out = struct.pack(f'>{len(values)}h', *values) + raw[2 * models + 2:]
     return out + bytes(-len(out) % 16)
 
 
