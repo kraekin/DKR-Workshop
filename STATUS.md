@@ -9,7 +9,7 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
-Phase 12 (`docs/FIXES_2026_12_PHASE12.md`), waiting for the user's in-game test:
+Phase 12 (`docs/FIXES_2026_12_PHASE12.md`, 744da37), waiting for the user's in-game test:
 - New object types: a named copy of any definition under one of the 208
   unused object IDs, with the source's behaviour (compiled) and its own
   artwork and properties, checked against the source header. Appended to
