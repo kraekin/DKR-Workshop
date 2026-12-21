@@ -9,7 +9,7 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE11.md`.
 
-Phase 11 (`docs/FIXES_2026_12_PHASE11.md`), waiting for the user's test:
+Phase 11 (`docs/FIXES_2026_12_PHASE11.md`, 05dd858 + 7d6a4cf), confirmed by the user in game:
 - Segment visibility rows edited by hand or baked (software cube-map depth
   test from camera points over each segment's floor, conservative), in
   Geometry → Track visibility… with its own preview. Imports bake by
@@ -21,8 +21,10 @@ Phase 11 (`docs/FIXES_2026_12_PHASE11.md`), waiting for the user's test:
 - Importer: readable material tags (`_water`, `_hidden`, `_anim`, …) and
   animation bits 23/26; compiler version 7.
 - Project version 18, only when effects or visibility change.
-- Test ROM: `artifacts/phase11-test/DKR_phase11_tracks.z64` plus
-  CHECKLIST.md.
+- Test ROMs: `artifacts/phase11-test/DKR_phase11_tracks.z64` (CHECKLIST.md)
+  and `DKR_phase11_retest.z64` (CHECKLIST_RETEST.md: animation modes on a
+  gauge texture, shading on Ancient Lake). Bit 23 is "random play" (waits,
+  then plays forward and back once), not a blink.
 
 Phase 10 (`docs/FIXES_2026_12_PHASE10.md`, 945088b), confirmed by the user in game and in the editor:
 - Textures rebuild at a new size, format (RGBA16/32, IA4/8/16, I4/8; CI4
