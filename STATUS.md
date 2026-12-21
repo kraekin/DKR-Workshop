@@ -9,7 +9,7 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
-Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, 9a85912), waiting for the user's in-game test:
+Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, 9a85912 + b8b7e71), confirmed by the user in game:
 - Clip lists per model: add, replace (any keyframe count), duplicate,
   reorder and remove clips; sections 30-32 rebuilt, unchanged clips kept.
   Limits: 512 vertex groups, 127 clips per model, decoded size + 0x80 each.
@@ -22,6 +22,8 @@ Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, 9a85912), waiting for the user's in-g
   models without matrix-split batches; animated models can be copied.
 - Project version 20 (`clip_layouts`, `animated-model` rebuilds).
 - Fix: a ROM is now built when only new models or clips changed.
+- Follow-up b8b7e71: glTF export puts the selected clip first (Blender opens
+  the first animation); group joints match by rest pose (all 470 clips exact).
 - Test ROM: `artifacts/phase13-test/DKR_phase13_animation_clips.z64` (CHECKLIST.md).
 
 Phase 12 (`docs/FIXES_2026_12_PHASE12.md`, 744da37), confirmed by the user in game:
@@ -102,7 +104,7 @@ Deferred at the user's request, each to be done as its own later phase:
 Phase 9 (T.T. ghosts), automatic UV rescaling so model textures can change
 size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
 with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
-Next after the Phase 13 test: Phase 14 (audio browse, preview, export).
+Next: Phase 14 (audio browse, preview, export), when the user starts it.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 
