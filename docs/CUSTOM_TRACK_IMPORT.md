@@ -120,7 +120,7 @@ name can end in one or more tags, in any order, before any `_flags_` suffix:
 | `_nocollide`, `_nocollision` | No collision (`200`) |
 | `_decal`, `_noshadow`, `_cutout`, `_vertexalpha`, `_pulse` | `800`, `4000`, `10`, `8000000`, `40000` |
 | `_anim`, `_animated` | Animated texture with the sub-frame bit (`10000` + `80000000`) |
-| `_pingpong`, `_backwards` (`_reverse`), `_blink` | Animated, plus that mode (`2000000`, `4000000`, `800000`) |
+| `_pingpong`, `_backwards` (`_reverse`), `_random` | Animated, plus that mode (`2000000`, `4000000`, `800000`) |
 | `_twosided` | Drawn from both sides (face flag `40`) |
 
 Tags combine with a `_flags_` suffix (the bits are added) and are stripped
@@ -146,7 +146,7 @@ every face.
 | `40000` | Pulsing lights | Kept only on tracks whose original uses it (the colours come from the level header's pulse data) |
 | `4000` | No shadow | Kept |
 | `1 2 4 8 10`, `80000`–`200000`, `400000`, `1000000`, `8000000` | AA, depth compare, semi-transparent, fog, cutout, object shading, wave height and wave grid reference, vertex alpha | Kept as stored |
-| `800000`, `2000000`, `4000000` | Animation modes: random blink, ping-pong, backwards (`tex_animate_texture`) | Kept (bits 23 and 26 since compiler version 7) |
+| `800000`, `2000000`, `4000000` | Animation modes: random play, ping-pong, backwards (`tex_animate_texture`) | Kept (bits 23 and 26 since compiler version 7) |
 
 Not carried: bits that come from the texture (`material_set` ORs palette `20`,
 clamp `40`/`80` and line swap `400` in from it), env-map `8000` and the

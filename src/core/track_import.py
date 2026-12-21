@@ -46,7 +46,7 @@ MAX_DENSE_CELL_FACES = 2000
 #    start frame, original batch order, clip attributes, water batch first
 #    vertices, stock grid origin, stricter wet-floor check.
 # 7: readable material tags (_water, _hidden, _anim, ...), animation modes
-#    random blink (bit 23) and backwards (bit 26).
+#    random play (bit 23) and backwards (bit 26).
 COMPILER_VERSION = 7
 
 

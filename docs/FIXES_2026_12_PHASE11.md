@@ -58,7 +58,7 @@ New editable batch bits, each checked against what it depends on:
 | Bits | Effect | Check |
 |---|---|---|
 | `2000` | Water: the first vertex sets the segment's water height | Only on a batch in the see-through pass (translucent texture, not a decal); the game skips a batch drawn in the wrong pass |
-| `10000` + mode | Animated texture: Loop, Loop backwards (`4000000`), Ping-pong (`2000000`), Random blink (`800000`) | One mode at a time; not on untextured batches. Turning it on sets the sub-frame bit (`80000000`) and miscData 0 like stock tracks, and the header count (0x1E) follows, since `track_tex_anim` only runs while it is nonzero |
+| `10000` + mode | Animated texture: Loop, Loop backwards (`4000000`), Ping-pong (`2000000`), Random play (`800000`: waits on frame 0, then at random plays forward to the end and back once) | One mode at a time; not on untextured batches. Turning it on sets the sub-frame bit (`80000000`) and miscData 0 like stock tracks, and the header count (0x1E) follows, since `track_tex_anim` only runs while it is nonzero |
 | `40000` | Pulsing lights | Every level using the track needs a pulsing light (header 0xAC) |
 | bits 28–30 | Colour cycle 1–7 | Every level using the track needs that cycle (header 0x74) |
 | bits 19–21 | Shade objects on these faces by n/8 (`tracks.c:3498`) | — |
@@ -83,7 +83,7 @@ passable faces.
 
 - Readable tags in material names (`_water`, `_hidden`, `_nocollide`,
   `_anim`, `_pingpong`, …), documented in `docs/CUSTOM_TRACK_IMPORT.md`.
-- The animation modes random blink (bit 23) and backwards (bit 26) are
+- The animation modes random play (bit 23) and backwards (bit 26) are
   carried too. The bit 25 label is corrected to "Animation ping-pong".
 - "Bake visibility" (on by default) bakes the rows in the build worker, with
   progress, and stores them on top of the compiled baseline in the same undo

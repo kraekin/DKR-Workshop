@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from src.core.editing import EditError, EditSession
-from src.core.materials import (ANIM_BLINK, ANIM_PINGPONG, ANIM_REVERSE, ANIM_SUBFRAME, COLOUR_SHIFT, PULSING_LIGHTS,
+from src.core.materials import (ANIM_RANDOM, ANIM_PINGPONG, ANIM_REVERSE, ANIM_SUBFRAME, COLOUR_SHIFT, PULSING_LIGHTS,
     SHADE_SHIFT, TEX_ANIM, WATER, MaterialEdit, describe_flags, edit_materials, material_base_name, material_flags,
     material_two_sided, segment_void, segment_waves, uses_track_effects)
 from src.core.compression import decompress_rare
@@ -42,7 +42,7 @@ def test_readable_tags_and_flag_names() -> None:
     assert material_base_name('lake_water') == 'lake' and material_flags('lake_water') == WATER
     assert material_flags('wall_hidden_twosided.001') == 0x100 and material_two_sided('wall_hidden_twosided.001')
     assert material_flags('lava_anim_pingpong') == TEX_ANIM | ANIM_SUBFRAME | ANIM_PINGPONG
-    assert material_flags('sign_blink') == TEX_ANIM | ANIM_SUBFRAME | ANIM_BLINK
+    assert material_flags('sign_random') == TEX_ANIM | ANIM_SUBFRAME | ANIM_RANDOM
     assert material_flags('fall_backwards') & ANIM_REVERSE
     assert material_flags('road_collision') == 0x100 and material_flags('fence_nocollide') == 0x200
     # Stock exports keep working, tags combine with _flags_, and a bare tag word is just a name.
@@ -74,7 +74,7 @@ def test_invalid_animation_edits_are_refused(session: EditSession, value) -> Non
 
 def test_two_animation_modes_at_once_are_refused(session: EditSession) -> None:
     with pytest.raises(EditError, match="one animation mode"):
-        flags_edit(session, PLAIN, SEE_THROUGH, TEX_ANIM | ANIM_BLINK | ANIM_PINGPONG)
+        flags_edit(session, PLAIN, SEE_THROUGH, TEX_ANIM | ANIM_RANDOM | ANIM_PINGPONG)
 
 
 def test_water_only_on_see_through_batches(session: EditSession) -> None:

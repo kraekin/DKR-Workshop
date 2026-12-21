@@ -29,10 +29,10 @@ BATCH_FLAGS: tuple[tuple[int, str], ...] = ((0x10, "Cutout"), (0x100, "Hidden"),
 # (tracks.c:3498: objects on the surface darken by n/8). Env-map 0x8000 is never
 # read for tracks and per-triangle 0x80 would desync the stored collision facets.
 WAVE_REFERENCE, WAVE_LEVEL = 0x1000000, 0x400000
-ANIM_BLINK, ANIM_PINGPONG, ANIM_REVERSE = 0x800000, 0x2000000, 0x4000000
-ANIM_MODE_MASK = ANIM_BLINK | ANIM_PINGPONG | ANIM_REVERSE
+ANIM_RANDOM, ANIM_PINGPONG, ANIM_REVERSE = 0x800000, 0x2000000, 0x4000000
+ANIM_MODE_MASK = ANIM_RANDOM | ANIM_PINGPONG | ANIM_REVERSE
 ANIM_MODES: tuple[tuple[str, int], ...] = (("Loop", 0), ("Loop backwards", ANIM_REVERSE), ("Ping-pong", ANIM_PINGPONG),
-                                           ("Random blink", ANIM_BLINK))
+                                           ("Random play", ANIM_RANDOM))
 SHADE_MASK, SHADE_SHIFT = 0x380000, 19
 COLOUR_MASK, COLOUR_SHIFT = 0x70000000, 28
 TRACK_EFFECT_FLAGS = (0x2000 | WAVE_LEVEL | 0x10000 | ANIM_MODE_MASK | 0x80000000 | 0x40000 | SHADE_MASK | COLOUR_MASK)
@@ -80,7 +80,7 @@ MATERIAL_TAGS: dict[str, int] = {
     'nocollide': 0x200, 'nocollision': 0x200, 'decal': 0x800, 'noshadow': 0x4000, 'cutout': 0x10,
     'vertexalpha': 0x08000000, 'pulse': 0x40000, 'anim': _ANIMATED, 'animated': _ANIMATED,
     'pingpong': _ANIMATED | 0x2000000, 'backwards': _ANIMATED | 0x4000000, 'reverse': _ANIMATED | 0x4000000,
-    'blink': _ANIMATED | 0x800000,
+    'random': _ANIMATED | 0x800000,
 }
 
 
@@ -127,7 +127,7 @@ CARRIED_FLAG_NAMES = ((0x1, 'Anti-aliased'), (0x2, 'Depth compare'), (0x4, 'Semi
                       (WATER, 'Water'), (0x4000, 'No shadow'), (TEX_ANIM, 'Animated texture'),
                       (PULSING_LIGHTS, 'Pulsing lights'), (ANIM_SUBFRAME, 'Animation sub-frame'),
                       (0x80000, 'Shading bit 19'), (0x100000, 'Shading bit 20'), (0x200000, 'Shading bit 21'),
-                      (0x400000, 'Wave level'), (0x800000, 'Animation random blink'), (0x1000000, 'Wave reference'),
+                      (0x400000, 'Wave level'), (0x800000, 'Animation random play'), (0x1000000, 'Wave reference'),
                       (0x2000000, 'Animation ping-pong'), (0x4000000, 'Animation backwards'),
                       (0x08000000, 'Vertex alpha'))
 
@@ -319,9 +319,9 @@ def validate_material_edit(original: bytes, updated: bytes, refs: Sequence[Textu
                 raise ValueError(f"{where}: miscData is protected unless the batch keeps an animation sub-frame (bit 31)")
             if b.flags & TEX_ANIM and b.texture_index == UNTEXTURED:
                 raise ValueError(f"{where}: an untextured batch cannot animate")
-            if b.flags & ANIM_BLINK and b.flags & (ANIM_PINGPONG | ANIM_REVERSE) or (
+            if b.flags & ANIM_RANDOM and b.flags & (ANIM_PINGPONG | ANIM_REVERSE) or (
                     b.flags & ANIM_PINGPONG and b.flags & ANIM_REVERSE):
-                raise ValueError(f"{where}: choose one animation mode (random blink, ping-pong or backwards)")
+                raise ValueError(f"{where}: choose one animation mode (random play, ping-pong or backwards)")
             if (b.flags ^ old.batches[i].flags) & WATER and _opaque(base, s.index, i, refs) != _opaque(new, s.index, i, refs):
                 raise ValueError(f"{where}: Water draws in the see-through pass, and this batch is in the opaque pass "
                                  "(its texture is opaque and it is not a decal). The game would skip it")
