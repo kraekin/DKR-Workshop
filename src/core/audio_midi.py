@@ -16,6 +16,7 @@ MAX_FILE = 16 * 1024 * 1024
 MAX_EVENTS = 200_000
 MAX_SONG = 0xFFFF  # Bytes. Stock songs are up to 13,031.
 NATIVE_TEXT = b"DKR Workshop instruments"  # Written by to_midi: programs are the game's own.
+LEVEL_VOICES = 18  # Voice limit of nearly every stock level.
 DRUM_CHANNEL = 9
 DRUM_KIT = 116
 VOLUME, PAN, EXPRESSION, SUSTAIN, REVERB = 7, 10, 11, 64, 91

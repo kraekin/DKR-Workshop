@@ -530,8 +530,8 @@ class MidiDialog(QDialog):
             lines.append(f"{made.dropped:,} notes are left out: the chosen instruments have no sound on those keys.")
         if made.high:
             lines.append(f"{made.high:,} notes are too high for their samples, which play at most one octave up, and will sound flat.")
-        if made.voices > 24:
-            lines.append(f"Up to {made.voices} notes sound at once. The game plays about 24, so some will be cut short.")
+        if made.voices > midi.LEVEL_VOICES:
+            lines.append(f"Up to {made.voices} notes sound at once. Most levels play {midi.LEVEL_VOICES}, so some will be cut short.")
         self.message.setText("\n".join(lines))
 
     def _listen(self, solo: bool) -> None:

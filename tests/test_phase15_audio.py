@@ -487,8 +487,15 @@ def test_browser_edits_values(browser, session: EditSession) -> None:  # type: i
     browser.flush_edits()
     assert session.audio.song_settings[10].volume == 77 and browser.song_revert.isEnabled()
     assert browser.trees[ab.SONGS].currentItem().font(0).bold()
+    # Changing a value keeps the chosen way to play.
+    browser.mix.setCurrentIndex(1)
+    browser.song_fields.widgets["volume"].setValue(78)
+    browser.flush_edits()
+    assert browser.mix.currentIndex() == 1
+    browser._history(False)
     browser._history(False)
     assert not session.audio_edited and browser.song_fields.widgets["volume"].value() == session.audio.song_settings[10].volume
+    browser._history(True)
     browser._history(True)
     browser.revert()
     assert not session.audio_edited

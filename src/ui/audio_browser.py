@@ -119,6 +119,14 @@ class NumberItem(QTreeWidgetItem):
         return self.text(column).casefold() < other.text(column).casefold()
 
 
+def level_mixes(levels: list[LevelMusic]) -> dict[tuple[int, int], list[str]]:
+    """Level names by the (channels, voices) they play a song with."""
+    mixes: dict[tuple[int, int], list[str]] = {}
+    for level in levels:
+        mixes.setdefault((level.channels, level.voices), []).append(level.name)
+    return mixes
+
+
 class Keyboard(QWidget):
     """A piano for trying an instrument. Keys without a sound are grey."""
     pressed = Signal(int)
@@ -376,14 +384,16 @@ class AudioBrowser(QDialog):
         form.setSpacing(8)
         self.mix = QComboBox(page)
         self.mix.setAccessibleName("Channel mix")
-        self.mix.setToolTip("Levels can play a song with some channels switched off")
+        self.mix.setToolTip("Levels limit how many notes sound at once, usually to 18, and some switch channels off. "
+                            "The other choice plays the song without the level's settings.")
         self.mix.currentIndexChanged.connect(self._mix_chosen)
         self.passes = QSpinBox(page)
         self.passes.setRange(1, 10)
         self.passes.setMaximumWidth(90)
         self.passes.setToolTip("How often the repeating part plays before fading out")
         self.passes.valueChanged.connect(lambda *_: None if self._loading else self.mix_timer.start())
-        form.addRow("Play as in", self.mix)
+        form.addRow("Play", self.mix)
+        self.mix_label = form.labelForField(self.mix)
         form.addRow("Loops", self.passes)
         layout.addLayout(form)
         self.channels = QTreeWidget(page)
@@ -695,7 +705,10 @@ class AudioBrowser(QDialog):
             return
         self.select(SONGS, level.song)
         self._show_selected()
-        self.mix.setCurrentIndex(max(self.mix.findText(name), 0))
+        for row in range(self.mix.count()):
+            if tuple(self.mix.itemData(row)) == (level.channels, level.voices):
+                self.mix.setCurrentIndex(row)
+                break
 
     def _tab_changed(self, tab: int) -> None:
         self.pages.setCurrentIndex(tab)
@@ -751,12 +764,16 @@ class AudioBrowser(QDialog):
         names = ", ".join(level.name for level in levels)
         lines.append(f"Levels: {names}" if names else "No level header uses this song")
         self.facts.setText("\n".join(lines))
-        previous = self.mix.currentText() if self._shown_song == index else ""
+        previous = self.mix.currentText() if self._shown_song == index and self.mix.count() > 1 else ""
         self._loading = True
         self.mix.clear()
-        self.mix.addItem("All channels", (0xFFFF, synth.MUSIC_VOICES))
-        for level in levels:
-            self.mix.addItem(level.name, (level.channels, level.voices))
+        # What the game plays comes first, so it is what Play does unless something else is chosen.
+        for mix, names_with_it in level_mixes(levels).items():
+            others = f" and {len(names_with_it) - 1} more" if len(names_with_it) > 1 else ""
+            self.mix.addItem(f"As in {names_with_it[0]}{others}", mix)
+        self.mix.addItem("All channels, no level limits", (0xFFFF, synth.MUSIC_VOICES))
+        self.mix.setVisible(bool(levels))
+        self.mix_label.setVisible(bool(levels))
         self.mix.setCurrentIndex(max(self.mix.findText(previous), 0))
         self.passes.setEnabled(index >= len(self.infos) or self.infos[index].loops)
         self._loading = False
@@ -905,7 +922,6 @@ class AudioBrowser(QDialog):
             tree.verticalScrollBar().setValue(place)
         self._loading = False
         self.infos = ()
-        self._shown_song = -1 if self.current()[0] == SONGS else self._shown_song
         self._load_infos()
         self._show_selected()
 
@@ -1164,7 +1180,7 @@ class AudioBrowser(QDialog):
                 self.render_task = None
                 if isinstance(task.result, np.ndarray):
                     self._begin(task.result, 0.0)
-        self.render_task = self._start(lambda task: synth.render_song(audio, index, waves=self.waves,
+        self.render_task = self._start(lambda task: synth.render_song(audio, index, voices=midi.LEVEL_VOICES, waves=self.waves,
                                                                       cancelled=task.isInterruptionRequested), ready)
 
     def use_in_level(self) -> None:
@@ -1461,9 +1477,12 @@ class AudioBrowser(QDialog):
 
     def export_everything(self, folder: Path) -> None:
         audio = self.audio
+        mixes: dict[int, tuple[int, int]] = {}
+        for level in self.levels():
+            mixes.setdefault(level.song, (level.channels, level.voices))  # The same as Play uses.
 
         def work(task: AudioTask) -> object:
-            return export_all(audio, folder, progress=task.progress.emit, cancelled=task.isInterruptionRequested)
+            return export_all(audio, folder, mixes=mixes, progress=task.progress.emit, cancelled=task.isInterruptionRequested)
         self.progress.setValue(0)
         self.progress.show()
         self.export_button.setText("Cancel export")

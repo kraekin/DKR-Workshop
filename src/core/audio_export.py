@@ -1,7 +1,7 @@
 """Writes audio as WAV and MIDI files. No Qt/OpenGL."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 import re
 
@@ -21,9 +21,13 @@ def file_name(index: int, name: str, suffix: str) -> str:
     return f"{index:03d} {clean}{suffix}" if clean else f"{index:03d}{suffix}"
 
 
-def export_all(audio: AudioData, folder: Path, *, progress: Callable[[int, int], None] | None = None,
+def export_all(audio: AudioData, folder: Path, *, mixes: Mapping[int, tuple[int, int]] | None = None, progress: Callable[[int, int], None] | None = None,
                cancelled: Callable[[], bool] | None = None) -> int:
-    """Every song as WAV and MIDI, every used effect as heard, and every stored sample. Returns the file count."""
+    """Every song as WAV and MIDI, every used effect as heard, and every stored sample. Returns the file count.
+
+    `mixes` has the channel mask and voice limit of songs that levels play.
+    """
+    mixes = mixes or {}
     waves = synth.Waves()
     jobs: list[tuple[Path, Callable[[], bytes]]] = []
     for index, song in enumerate(audio.songs):
@@ -31,8 +35,11 @@ def export_all(audio: AudioData, folder: Path, *, progress: Callable[[int, int],
         if not info.notes:
             continue
         name = song_name(audio, index)
+        mask, voices = mixes.get(index, (0xFFFF, synth.MUSIC_VOICES))
+        muted = frozenset(channel for channel in range(16) if not mask >> channel & 1)
         jobs.append((folder / "Songs WAV" / file_name(index, name, ".wav"),
-                     lambda i=index: synth.wav_bytes(synth.render_song(audio, i, waves=waves, cancelled=cancelled))))
+                     lambda i=index, m=muted, v=voices: synth.wav_bytes(
+                         synth.render_song(audio, i, muted=m, voices=v, waves=waves, cancelled=cancelled))))
         jobs.append((folder / "Songs MIDI" / file_name(index, name, ".mid"),
                      lambda i=index, n=name: sequence.to_midi(audio.songs[i], audio.song_settings[i], audio.music_bank, n)))
     for index, row in enumerate(audio.effects):

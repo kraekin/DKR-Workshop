@@ -380,13 +380,20 @@ def test_file_names_are_safe() -> None:
     assert file_name(3, "...", ".wav") == "003.wav"
 
 
-def test_export_all(tmp_path: Path) -> None:
+def test_export_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     song = song_bytes(TEMPO + b"\x00\x90\x3c\x7f\x60\x60" + END)
     steps: list[tuple[int, int]] = []
     count = export_all(tone_audio(song), tmp_path / "out", progress=lambda *step: steps.append(step))
     files = sorted(str(path.relative_to(tmp_path / "out")).replace("\\", "/") for path in (tmp_path / "out").rglob("*.*"))
     assert count == len(files) == 5 and steps == [(i, 5) for i in range(5)]
     assert files[1:] == ["Songs MIDI/000 tune.mid", "Songs WAV/000 tune.wav", "Sound effects/000 BEEP.wav", "Sound samples/001 beep.wav"]
+    # Songs that levels play come out as the first level plays them.
+    asked: list[object] = []
+    real = synth.render_song
+    monkeypatch.setattr(synth, "render_song", lambda *a, **k: (asked.append((k["muted"], k["voices"])), real(*a, **k))[1])
+    export_all(tone_audio(song), tmp_path / "mixed", mixes={0: (0xFFFD, 18)})
+    export_all(tone_audio(song), tmp_path / "plain", mixes={5: (0, 1)})
+    assert asked == [(frozenset({1}), 18), (frozenset(), synth.MUSIC_VOICES)]
     with pytest.raises(synth.Cancelled):
         export_all(tone_audio(song), tmp_path / "none", cancelled=lambda: True)
     assert not (tmp_path / "none").exists()
@@ -417,12 +424,19 @@ def test_audio_browser(rom: RomImage, tmp_path: Path, monkeypatch: pytest.Monkey
         wait_until(lambda: not window.tasks)
         assert [tree.topLevelItemCount() for tree in window.trees] == [66, 128, 640, 784, 30]
         window.show_level("Test (5)")
-        assert window.current() == (ab.SONGS, 2) and window.mix.currentText() == "Test (5)"
+        assert window.current() == (ab.SONGS, 2) and window.mix.currentText() == "As in Test (5)"
         request = window.request()
         assert request[3] == 18 and request[2] and all(channel not in (0, 2) for channel in request[2])  # type: ignore[union-attr]
         window.play()
         wait_until(lambda: window.render_task is None and played)
         assert played[-1][0] > synth.RATE
+        # A song opens as its first level plays it; songs without a level have nothing to choose.
+        window.select(ab.SONGS, 3)
+        assert window.mix.isHidden() and window.request()[3] == synth.MUSIC_VOICES
+        window.select(ab.SONGS, 2)
+        assert not window.mix.isHidden() and window.request() == request
+        window.mix.setCurrentIndex(window.mix.count() - 1)
+        assert window.request()[2:4] == (frozenset(), synth.MUSIC_VOICES)
         window.select(ab.EFFECTS, 1)
         window.play()
         assert len(played) == 2

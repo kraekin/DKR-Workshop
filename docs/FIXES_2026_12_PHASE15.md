@@ -63,6 +63,15 @@ reverb must keep its length.
   Central Area, placed objects fade song 20's channels as racers drive around,
   so a new song there should use a new ID.
 
+## Playing songs as in the game
+
+Levels limit how many notes sound at once (18 almost everywhere; the player
+itself allows 24), and Boulder Canyon and Central Area switch channels off.
+Play, Export WAV and Export everything now use the settings of the first level
+with the song unless another choice is made. Before, songs opened with all
+channels and 24 notes, which the game never does in a race. Listen in the MIDI
+import uses 18.
+
 ## Bugs found while testing
 
 - A ROM whose only edits were audio came out unchanged.
