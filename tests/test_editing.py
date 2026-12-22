@@ -232,7 +232,7 @@ def test_failed_atomic_save_preserves_previous_file(session: EditSession, tmp_pa
 def test_export_capacity_failure_leaves_destination_untouched(session: EditSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     session.set_position((5, 0), (1, 2, 3))
     path = tmp_path / "prior.z64"; path.write_bytes(b"prior")
-    monkeypatch.setattr("src.core.editing.compress_object_map", lambda data: bytes(len(session.rom.data)))
+    monkeypatch.setattr("src.core.export_builder.compress_object_map", lambda data: bytes(len(session.rom.data)))
     with pytest.raises(EditError, match="padding"):
         session.save_rom(path)
     assert path.read_bytes() == b"prior"

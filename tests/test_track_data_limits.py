@@ -49,7 +49,7 @@ def test_texture_wrap_follows_the_loaders_power_of_two_test(size: int, clamped: 
 
 
 def test_material_only_edits_run_the_stream_and_heap_checks(session: EditSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    import src.core.editing as editing
+    import src.core.export_builder as editing
     calls: list[str] = []
     real_stream, real_heap = editing.verify_geometry_stream, editing.runtime_track_bytes
     monkeypatch.setattr(editing, 'verify_geometry_stream', lambda *a: (calls.append('stream'), real_stream(*a))[1])

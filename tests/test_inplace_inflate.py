@@ -126,7 +126,7 @@ def test_valid_multiblock_stream_overwrites_unread_input_despite_fitting_workspa
     session = EditSession(rom)
     obj = session.current_map(5).objects[0]
     session.set_position(obj.key, (obj.position[0]+1, *obj.position[1:]))
-    monkeypatch.setattr('src.core.editing.compress_object_map', lambda _: packed)
+    monkeypatch.setattr('src.core.export_builder.compress_object_map', lambda _: packed)
     report = session.export_report()
     assert any('in-place inflater' in error for error in report.errors)
     destination = tmp_path/'must-not-be-created.z64'
