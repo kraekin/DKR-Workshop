@@ -9,12 +9,12 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
-Phase 16 (`docs/FIXES_2026_12_PHASE16.md`), local, waiting for the user's in-game test:
+Phase 16 (`docs/FIXES_2026_12_PHASE16.md`), confirmed by the user in game:
 - Merge into track (Objects tab): 3D props become solid track triangles on export
   and stay editable objects in the project (version 22).
 - New object types can be solid, with the shape of their model.
 - First in-game test: the user got stuck in the large sign (its post fits between
-  the wheels). Fixed with hidden posts around thin parts; waiting for a retest.
+  the wheels). Fixed with hidden posts around thin parts, confirmed in the retest.
 - Test ROM: `artifacts/phase16-test/DKR_phase16_solid_props.z64` (CHECKLIST.md).
 - Known, not changed: ordinary edits to an original track are packed with
   `compress_asset`, which in rare cases makes the export stop with an "inflater
