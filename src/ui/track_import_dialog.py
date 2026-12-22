@@ -184,7 +184,7 @@ class TrackImportDialog(QDialog):
         self.bake_visibility.setChecked(True)
         self.bake_visibility.setToolTip('Works out which segments can be seen from each segment, so the game skips '
             'drawing the rest. Without it every segment is drawn everywhere. Takes up to a minute for large tracks; '
-            'adjust it later under Tools → Track visibility.')
+            'adjust it later under Geometry → Track visibility.')
         self.bake_visibility.toggled.connect(self.invalidate)
         geometry_layout.addWidget(self.bake_visibility)
         self.reverse = QCheckBox('Reverse face winding', self)

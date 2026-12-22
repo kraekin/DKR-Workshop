@@ -376,6 +376,21 @@ def validate_asset(session: EditSession, key: AssetKey, raw: bytes) -> None:
         raise ValueError('Not an object-model/animation asset')
 
 
+def validate_clip_mapping(session: EditSession, model: int, raw: bytes) -> None:
+    """Refuse model bytes whose vertex groups differ from the ones the model's changed clip list was made for.
+
+    Groups are numbered, so clips on another mapping are unreadable (other count) or move the wrong
+    vertices (same count). rebuild_animated_model and restore_object_model change both together.
+    """
+    if not session.clip_layout(model) or model not in session._clip_layouts:
+        return
+    before = session.current_object_model(model)
+    after = ObjectModel.from_bytes(raw, model)
+    if before.animated_count != after.animated_count or not np.array_equal(before.animated_indices, after.animated_indices):
+        raise ValueError(f'Model {model}: its clips were made for the current vertex groups, which this mesh does not have. '
+                         'Restore the original model and clips together, or import the animated model again')
+
+
 def asset_uses(session: EditSession) -> dict[int, tuple[tuple[int, ...], tuple[str, ...]]]:
     uses = definition_uses(session)
     result: dict[int, tuple[tuple[int, ...], tuple[str, ...]]] = {}
@@ -468,10 +483,10 @@ def _prepare_clip_lists(session: EditSession, updates: dict[AssetKey, bytes], re
         before = [session.original_asset(section, i) for i in session.stock_clip_ids(model)]
         if model in session._clip_layouts:
             after = [updates.get((section, r)) or session.current_asset(section, r) if isinstance(r, int) else r for r in layout]
-            details = (f'Clips: {len(before)} â†’ {len(after)}; ' + ', '.join(
+            details = (f'Clips: {len(before)} → {len(after)}; ' + ', '.join(
                 f'{i}: ' + (f'stock clip {r}' if isinstance(r, int) else f'new, {AnimationClip.from_bytes(r, parsed).frame_count} keyframes')
                 for i, r in enumerate(layout)) + '.',
-                f'Clip memory when the model loads: {sum(map(clip_memory, before)):,} â†’ {sum(map(clip_memory, after)):,} B.',
+                f'Clip memory when the model loads: {sum(map(clip_memory, before)):,} → {sum(map(clip_memory, after)):,} B.',
                 'Clip numbers are what animation nodes (objAnimIndex) and behaviours ask for; higher numbers than '
                 'the model has fall back to its last clip. Objects animate only if their behaviour plays clips.',
                 'Shared model headers: ' + (', '.join(map(str, headers)) or 'No header reference; compiled uses may exist'))
@@ -518,6 +533,8 @@ def plan_models(session: EditSession, drafts: dict[AssetKey, bytes]) -> ModelPla
             raise ValueError('Invalid object-model draft')
         integer(key[1], 0, (session.object_model_count if key[0] == AssetType.OBJECT_MODELS else session.rom.count(key[0]))-1)
         validate_asset(session, key, raw)
+        if key[0] == AssetType.OBJECT_MODELS:
+            validate_clip_mapping(session, key[1], raw)
     changed = {key: raw for key, raw in drafts.items() if raw != session.current_asset(*key)}
     sections, old = session._prepare_export()
     old_layout_errors = make_export_report(session.rom, sections, old.assets, rom_size=session.rom_size).errors

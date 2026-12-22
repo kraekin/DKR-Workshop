@@ -268,6 +268,11 @@ class GltfScene:
                 out[g].append(world(node)[:3, 3] * GAME_UNITS_PER_OBJ_UNIT)
         return {g: np.array(v) for g, v in out.items()}
 
+    @property
+    def workshop_export(self) -> bool:
+        """Whether the file started as a write_gltf export (group_N joints), so its clips use that keyframe spacing."""
+        return any(re.fullmatch(r'group_\d+(?:\.\d+)?', name) for name in self.names)
+
     def group_joint_rest(self) -> dict[int, NDArray[np.float64]]:
         """Rest-pose world positions (game units) of the group_N joints."""
         return {g: v[0] for g, v in self.group_joints(None, (0.0,)).items()}
@@ -598,6 +603,11 @@ def clip_order(names: Sequence[str]) -> list[int]:
     """Animation indices sorted by clip number; animations without one keep their place after them."""
     numbers = [clip_number(n) for n in names]
     return sorted(range(len(names)), key=lambda i: (numbers[i] is None, numbers[i] or 0, i))
+
+
+def exported_keyframes(animation: GltfAnimation) -> int:
+    """Keyframes at the spacing write_gltf uses. Blender adds a key on every frame when it saves the file again."""
+    return max(2, round((animation.end - animation.start) / KEYFRAME_SECONDS) + 1)
 
 
 def sample_times(animation: GltfAnimation, keyframes: int | None) -> tuple[float, ...]:

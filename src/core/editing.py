@@ -182,7 +182,8 @@ def _assemble_rom(rom: RomImage, sections: tuple[bytes, ...], report: ExportRepo
     return bytes(result)
 
 
-def _atomic_write(path: Path, payload: bytes, base_path: Path | None) -> Path:
+def _atomic_write(path: Path, payload: bytes, base_path: Path | None,
+                  check: Callable[[Path], object] | None = None) -> Path:
     destination = path.resolve()
     if base_path is not None and destination == base_path.resolve():
         raise EditError("Choose a new file; the original ROM is read-only")
@@ -194,6 +195,8 @@ def _atomic_write(path: Path, payload: bytes, base_path: Path | None) -> Path:
             # Reach the disk before the swap so a crash cannot leave a truncated file.
             stream.flush()
             os.fsync(stream.fileno())
+        if check is not None:
+            check(temporary)  # Raises to keep the file that is already there.
         temporary.replace(destination)
         temporary = None
     finally:
@@ -1032,7 +1035,8 @@ class EditSession:
         if key in self._assets:
             changes.append(AssetChange(key, self._assets[key], self.original_asset(*key), label))
         if index in self._clip_layouts:
-            changes.append(ClipLayoutChange(index, self._clip_layouts[index], None, label))
+            # First, so undo (which runs backwards) has the mesh back before the clips made for it.
+            changes.insert(0, ClipLayoutChange(index, self._clip_layouts[index], None, label))
         changes.append(ModelAppendChange(self._new_models, self._new_models[:-1], label))
         self._install_new_models(self._new_models[:-1])
         self._history[self._cursor:] = [changes[0] if len(changes) == 1 else CompoundChange(tuple(changes), label)]
@@ -1081,6 +1085,18 @@ class EditSession:
     def clips_relaid(self) -> bool:
         """Whether any model's clip list differs from the stock list."""
         return bool(self._clip_layouts)
+
+    def clip_list_changed(self, model: int) -> bool:
+        """Whether a model's clips are not simply its original ones (a copy's are its source's)."""
+        layout = self._clip_layouts.get(_integer(model, 0, self.object_model_count - 1))
+        return layout is not None and layout != self._original_clips(model)
+
+    def _original_clips(self, model: int) -> tuple[ClipRef, ...] | None:
+        """The clip list a model starts with, as stored in _clip_layouts (None: the stock list)."""
+        if model < self.rom.count(AssetType.OBJECT_MODELS):
+            return None
+        return tuple(self.original_asset(AssetType.OBJECT_ANIMATIONS, i)
+                     for i in self.stock_clip_ids(self.object_model_source(model))) or None
 
     def clip_table(self) -> tuple[tuple[int, ...], tuple[ClipRef, ...]]:
         """First clip per model plus the end value, and every clip in export order."""
@@ -1237,6 +1253,26 @@ class EditSession:
         edits = tuple((ref, self._assets[(AssetType.OBJECT_ANIMATIONS, ref)]) for ref in self.stock_clip_ids(model)
                       if (AssetType.OBJECT_ANIMATIONS, ref) in self._assets)
         change = AnimatedModelChange(model, self.current_asset(*key), self._clip_layouts.get(model), edits, raw, clips, label)
+        self._install_animated_model(change, undone=False)
+        self._history[self._cursor:] = [change]
+        self._push_done()
+        self.last_asset_key, self.last_key, self.last_keys = key, None, ()
+        return True
+
+    def restore_object_model(self, model: int) -> bool:
+        """The original mesh and clips together, as one step."""
+        self._require_idle()
+        model = _integer(model, 0, self.object_model_count - 1)
+        key = AssetType.OBJECT_MODELS, model
+        stock = self.stock_clip_ids(model)
+        edits = tuple((ref, self._assets[(AssetType.OBJECT_ANIMATIONS, ref)]) for ref in stock
+                      if (AssetType.OBJECT_ANIMATIONS, ref) in self._assets)
+        clips = self._original_clips(model)
+        before, before_clips = self.current_asset(*key), self._clip_layouts.get(model)
+        original = self.original_asset(*key)
+        if before == original and before_clips == clips and not edits:
+            return False
+        change = AnimatedModelChange(model, before, before_clips, edits, original, clips, f'Restore original model {model}')
         self._install_animated_model(change, undone=False)
         self._history[self._cursor:] = [change]
         self._push_done()
@@ -2618,9 +2654,21 @@ class EditSession:
         if path.suffix.casefold() != ".dkrproj":
             raise EditError("Object projects use the .dkrproj extension")
         payload = (json.dumps(self.project_document(selected_level), indent=2) + "\n").encode("utf-8")
-        self.project_path = _atomic_write(path, payload, self.rom.source_path)
+        self.project_path = _atomic_write(path, payload, self.rom.source_path, self._check_saved_project)
         self._saved_signature = self._signature()
         return self.project_path
+
+    def _check_saved_project(self, path: Path) -> None:
+        """A project that would not open again must not replace a good one."""
+        from src.core.project_io import load_project
+        try:
+            loaded = load_project(type(self), path, base_rom=self.rom)
+        except Exception as error:  # Whatever stops it here would stop it from opening later.
+            raise EditError(f'Not saved: this project would not open again ({error}). '
+                            'Any earlier saved file is unchanged. Undo the last change and save again.') from error
+        if loaded._signature() != self._signature():
+            raise EditError('Not saved: the project would open with different edits. Any earlier saved file is unchanged. '
+                            'Undo the last change and save again.')
 
     @classmethod
     def load_project(cls, path: Path, *, base_path: Path | None = None) -> EditSession:

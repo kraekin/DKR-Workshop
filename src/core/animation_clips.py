@@ -132,9 +132,10 @@ def keyframes_needed(samples: NDArray[np.floating]) -> int:
     span = len(samples) - 1
     if span < 1:
         return MIN_FRAMES
-    largest = float(np.abs(np.diff(samples, axis=0)).max(initial=0.0))
+    steps = np.diff(np.rint(samples), axis=0)  # As stored: float noise around -128 needs no extra keyframe.
+    largest = float(np.abs(steps).max(initial=0.0))
     count = max(MIN_FRAMES, len(samples))
-    if largest > 127:
+    if steps.max(initial=0.0) > 127 or steps.min(initial=0.0) < -128:
         count = max(count, int(np.ceil(span * largest / 120.0)) + 1)
     return count
 
@@ -171,7 +172,8 @@ def fit_positions(samples: object, keyframes: int | None = None, *, loop: bool =
     if not MIN_FRAMES <= count <= MAX_FRAMES:
         raise ClipError(f'The clip needs {count} keyframes; the limit is {MAX_FRAMES}')
     fitted = np.rint(resample(values, count)).astype(np.int64)
-    if np.any(np.abs(np.diff(fitted, axis=0)) > 127):
+    steps = np.diff(fitted, axis=0)
+    if np.any(steps > 127) or np.any(steps < -128):
         raise ClipError('Some vertices move more than 127 units between keyframes; use more keyframes')
     return fitted
 

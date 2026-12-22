@@ -269,7 +269,7 @@ def test_model_editor_clip_controls(session: EditSession, library: ObjectLibrary
     importer.animation.setCurrentIndex(1)
     assert importer.clip is not None and importer.ok.isEnabled()
     assert ac.frame_count(importer.clip) == ac.frame_count(current[0])
-    importer.mode.setCurrentIndex(1)
+    importer.mode.setCurrentIndex(importer.mode.findData('count'))
     importer.count.setValue(2)
     assert importer.clip is not None and ac.frame_count(importer.clip) == 2
     rebuild = ClipImportDialog(model, MULTI, current, [path], rebuild=True)
@@ -289,3 +289,106 @@ def test_model_editor_clip_controls(session: EditSession, library: ObjectLibrary
     assert 'clip_3 plays first' in dialog.message.text()
     dialog.close()
     app.processEvents()
+
+
+def rebuild_from_export(session: EditSession, library: ObjectLibrary, model_id: int, path: Path) -> None:
+    model = library.model(model_id)
+    clips = [(f'clip_{i}', ac.clip_positions(clip_data(library, model_id, i), model)) for i in range(library.clip_count(model_id))]
+    scene = aio.read_gltf(aio.write_gltf(path, model, clips))
+    samples = [ClipSamples(a.name, scene.sample(i, aio.sample_times(a, None))) for i, a in enumerate(scene.animations)]
+    compiled, data = compile_animated(session.rom, session.object_model_source(model_id), scene.obj_text(), samples, nearest_references=True)
+    session.rebuild_animated_model(model_id, compiled.raw, data)
+
+
+@pytest.mark.parametrize('model_id', [MULTI, 302])  # A rebuild with another group count, and one with the same count reordered.
+def test_restoring_a_rebuilt_model_restores_its_clips(session: EditSession, rom: RomImage, library: ObjectLibrary,
+                                                      tmp_path: Path, model_id: int) -> None:
+    from PySide6.QtWidgets import QApplication
+    from src.core.model_editing import plan_models
+    from src.ui.model_editor import ModelEditorDialog
+    app = QApplication.instance() or QApplication([])
+    rebuild_from_export(session, library, model_id, tmp_path / 'm.glb')
+    rebuilt = session.build_rom()
+    with pytest.raises(ValueError, match='vertex groups'):  # The mesh alone would leave clips that do not fit it.
+        plan_models(session, {(MODELS, model_id): session.original_asset(MODELS, model_id)})
+    dialog = ModelEditorDialog(session, model_id)
+    dialog.original.click()
+    assert not dialog.drafts and 'restored' in dialog.message.text()
+    assert session.build_rom() == rom.data and not session.clip_list_changed(model_id)
+    save_and_load(session, rom, tmp_path)
+    session.undo()
+    assert session.build_rom() == rebuilt
+    session.redo()
+    assert session.build_rom() == rom.data
+    dialog.close()
+    app.processEvents()
+
+
+def test_removing_a_rebuilt_copy_can_be_undone(session: EditSession, library: ObjectLibrary, tmp_path: Path) -> None:
+    index = session.add_object_model(MULTI)
+    assert not session.clip_list_changed(index) and not session.restore_object_model(index)
+    copied = session.build_rom()
+    model = library.model(MULTI)
+    clips = [(f'clip_{i}', ac.clip_positions(clip_data(library, MULTI, i), model)) for i in range(library.clip_count(MULTI))]
+    scene = aio.read_gltf(aio.write_gltf(tmp_path / 'm.glb', model, clips))
+    compiled, data = compile_animated(session.rom, MULTI, scene.obj_text(), [
+        ClipSamples(a.name, scene.sample(i, aio.sample_times(a, None))) for i, a in enumerate(scene.animations)], nearest_references=True)
+    session.rebuild_animated_model(index, compiled.raw, data)
+    rebuilt = session.build_rom()
+    session.remove_last_object_model()
+    session.undo()
+    assert session.build_rom() == rebuilt
+    session.redo()
+    session.undo()
+    assert session.restore_object_model(index) and session.build_rom() == copied
+
+
+def test_blender_frame_keys_keep_exported_timing_and_heads(session: EditSession, library: ObjectLibrary, tmp_path: Path) -> None:
+    """Blender saves a key per frame (24 a second); imports go back to the exported keyframes and head motion."""
+    from PySide6.QtWidgets import QApplication
+    from src.ui.clip_import_dialog import ClipImportDialog
+    app = QApplication.instance() or QApplication([])
+    for model_id in (226, 302):
+        model = library.model(model_id)
+        stock = [clip_data(library, model_id, i) for i in range(library.clip_count(model_id))]
+        path = aio.write_gltf(tmp_path / f'{model_id}.glb', model, [
+            (f'clip_{i}', ac.clip_positions(raw, model)) for i, raw in enumerate(stock)])
+        original = aio.read_gltf
+        def baked(source: Path) -> aio.GltfScene:
+            scene = original(source)
+            scene.animations = tuple(aio.GltfAnimation(a.name, a.start, a.end, tuple(
+                np.linspace(a.start, a.end, round((a.end - a.start) * 24) + 1))) for a in scene.animations)
+            return scene
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(aio, 'read_gltf', baked)
+            add = ClipImportDialog(model, model_id, stock, [path])
+            rebuild = ClipImportDialog(model, model_id, stock, [path], rebuild=True)
+        assert add.clip is not None and ac.frame_count(add.clip) == ac.frame_count(stock[0])
+        add.mode.setCurrentIndex(add.mode.findData('file'))
+        assert add.clip is not None and ac.frame_count(add.clip) == 8 * (ac.frame_count(stock[0]) - 1) + 1
+        samples = [rebuild.rebuild_samples(i) for i in rebuild.chosen_animations()]
+        assert [len(s.samples) for s in samples] == [ac.frame_count(raw) for raw in stock]
+        for sample, raw in zip(samples, stock):
+            assert sample.headers is not None and np.array_equal(sample.headers, ac.clip_headers(raw, model))
+        if model_id == 302:
+            _, data = compile_animated(session.rom, model_id, rebuild.scene.obj_text(), samples, nearest_references=True)
+            assert [ac.frame_count(d) for d in data] == [ac.frame_count(raw) for raw in stock]
+    app.processEvents()
+
+
+def test_a_project_that_would_not_reopen_is_not_saved(session: EditSession, library: ObjectLibrary, tmp_path: Path) -> None:
+    path = tmp_path / 'course.dkrproj'
+    session.duplicate_clip(MULTI, 0)
+    session.save_project(path)
+    good = path.read_bytes()
+    session._clip_layouts[MULTI] = (b'broken',)  # Stands in for any state the loader refuses.
+    session._clip_table_cache = None
+    with pytest.raises(EditError, match='would not open again'):
+        session.save_project(path)
+    assert path.read_bytes() == good and session.dirty and [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+def test_clip_list_report_text(session: EditSession) -> None:
+    session.duplicate_clip(MULTI, 0)
+    text = session.export_report().to_text()
+    assert 'Clips: 5 → 6' in text and 'â' not in text

@@ -236,7 +236,9 @@ def _load_object_types(session: EditSession, rows: object) -> None:
         session._install_asset((AssetType.OBJECTS, header), raw)
 
 
-def load_project(session_type: type[EditSession], path: Path, *, base_path: Path | None = None) -> EditSession:
+def load_project(session_type: type[EditSession], path: Path, *, base_path: Path | None = None,
+                 base_rom: RomImage | None = None) -> EditSession:
+    """`base_rom` uses an already loaded original ROM instead of reading the project's ROM path."""
     document = read_json(path)
     if (any(key in document for key in ('structural_edits', 'stable_entries'))
             or ('structural_maps' in document and document.get('version') not in range(7, PROJECT_VERSION + 1))
@@ -261,7 +263,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
     source_path = base_path or Path(base["path"])
     if not source_path.is_absolute():
         source_path = path.resolve().parent / source_path
-    session = session_type(RomImage.from_file(source_path))
+    session = session_type(base_rom if base_rom is not None else RomImage.from_file(source_path))
     pool = document.get('custom_textures',[])
     if not isinstance(pool,list) or len(pool)>MAX_CUSTOM_TEXTURES:
         raise EditError('Invalid custom texture pool')

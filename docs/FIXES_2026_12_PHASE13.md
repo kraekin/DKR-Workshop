@@ -110,3 +110,25 @@ format limits, clip-list edits/export/undo, replacing an edited stock clip,
 limits and static models, project round trip and version gate, glTF and OBJ
 sequence round trips (exact), animated rebuild from glTF with export/project/
 undo, animated copies, and the Object Models controls and import window.
+
+## Review fixes (2026-12-21)
+
+- **Restore original after a rebuild.** It restored the mesh but kept the
+  rebuilt clips. Of 30 models tried, 17 could then no longer be exported and
+  their project would not reopen, and 12 played scrambled animation.
+  `restore_object_model` now restores both as one step, and `plan_models`
+  refuses a mesh whose vertex groups differ from those its clips were made for.
+- **Undoing the removal of a rebuilt copy** restored its clips before its mesh
+  and was refused. The order is corrected.
+- **Keyframes after Blender.** Blender saves a key per frame, so Add clip and
+  Import animated model made clips about 8 times too long. Files that started
+  as an export now default to the exported spacing, per clip.
+- **Head motion.** A rebuild repeated one frame header on every keyframe of
+  every clip; 60 of the 90 rebuildable models have headers that vary. Each clip
+  now keeps its own.
+- **Steps of exactly −128** are allowed by the format but made the importer add
+  a keyframe.
+- **Export report:** two clip lines showed garbled arrows.
+- **Saving** now opens the written project before it replaces the old file. A
+  project that would not reopen, or would open differently, is not saved.
+- **Tests** that need the ROM are skipped without one (865 failed before).

@@ -17,7 +17,7 @@ from src.core.model_editing import (AssetKey, ModelPlan, animation_document,
     asset_uses, clip_offsets, edit_mesh, encode_clip, import_animation,
     import_mesh_obj, plan_models, structures)
 from src.core.object_models import AnimationClip, ModelInstance, ObjectLibrary, ObjectModel
-from src.core.object_rebuild import ClipSamples, animated_source, compile_animated, compile_static, eligible
+from src.core.object_rebuild import animated_source, compile_animated, compile_static, eligible
 from src.core import animation_clips as ac
 from src.core import animation_io as aio
 from src.ui.clip_import_dialog import ClipImportDialog
@@ -374,7 +374,7 @@ class ModelEditorDialog(DraftDialog):
             '\n\nCompiled spawns/racers/menu code may add uses.\n\n'
             'OBJ Automatic import reshapes existing vertices first, then rebuilds changed static topology. '
             'Choose Rebuild static topology to import batch_N materials/UVs even when counts match. '
-            'Existing texture assets remain fixed. Models with clips retain fixed topology. '
+            'Existing texture assets remain fixed. Models with clips keep their topology here; Import animated model (glTF) gives them a new mesh. '
             'Use the Texture Browser for artwork pixels. Lit vertex bytes remain protected; baked RGBA and fixed-point UVs are editable here.\n\n'
             'Attachments reference existing vertices (their positions follow animation). Collision sphere radius in world units is '
             '(radius scale / 64) × placed object scale × 50. Broad-phase distance controls early collision rejection; it is not the sphere radius. '
@@ -383,7 +383,7 @@ class ModelEditorDialog(DraftDialog):
             'Final stored frame is the interpolation endpoint. Root offsets, head-tilt controls and unknown frame header bytes are retained. '
             'Preview shows vertex deformation with neutral lighting, without game scripts, attachments or collision simulation.\n\n'
             'Static rebuilds report model/normal/instance/collision memory growth separately from ROM storage. '
-            'Keep referenced vertex rows ordered for assemblies/collision spheres. New topology for animated clips or mixed matrix batches is unsupported. '
+            'Keep referenced vertex rows ordered for assemblies/collision spheres. Models with batches split between transform matrices cannot be rebuilt. '
             'Scripted behavior and behavior-specific vertex references are not simulated in this preview.')
         self._loading = False
         self._clip_changed()
@@ -596,6 +596,20 @@ class ModelEditorDialog(DraftDialog):
             for ref in self.session.clip_layout(self.current) if isinstance(ref, int)))
 
     def _original(self) -> None:
+        if self.session.clip_list_changed(self.current):
+            # The mesh and a changed clip list only fit together, so they are restored at once, not as drafts.
+            if any(key not in self._model_keys() for key in self.drafts):
+                self.message.setText('Apply or reset the other models\' drafts first; restoring this model changes its clip list at once.')
+                return
+            try:
+                self.drafts.clear()
+                self.session.restore_object_model(self.current)
+                self.assets_changed.emit()
+                self.reload()
+                self.message.setText('Original model and clips restored. Ctrl+Z undoes it.')
+            except ValueError as error:
+                self.message.setText(f'Restore rejected: {error}')
+            return
         for key in self._model_keys():
             self._set_draft(key, self.session.original_asset(*key))
         self._load_model()
@@ -793,12 +807,9 @@ class ModelEditorDialog(DraftDialog):
             return
         try:
             scene = dialog.scene
-            clips = [ClipSamples(scene.animations[i].name, dialog.samples(i)[0], dialog.keyframes(), dialog.loop.isChecked())
-                     for i in dialog.chosen_animations()]
-            header = dialog.header_rows()
+            clips = [dialog.rebuild_samples(i) for i in dialog.chosen_animations()]
             compiled, data = compile_animated(self.session.rom, self.session.object_model_source(self.current), scene.obj_text(), clips,
-                                              appearance=self._raw(), header=None if header is None else header[0],
-                                              nearest_references=True)
+                                              appearance=self._raw(), nearest_references=True)
             self.session.rebuild_animated_model(self.current, compiled.raw, data)
             self.assets_changed.emit()
             self._select_clip(0)

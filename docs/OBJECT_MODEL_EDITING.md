@@ -32,8 +32,9 @@ targets, attachments and skyboxes. Compiled racer/menu spawns may add other uses
 Apply refreshes the course viewport and retains its camera and placed objects.
 Drafts never change the project until Apply. Closing discards unapplied drafts.
 **Reset this model's drafts** drops its mesh/clip drafts. **Restore original
-model + clips (draft)** stages restoration for Preview/Apply. Other models'
-drafts remain intact. Undo/Redo use shared project history and are available
+model + clips (draft)** stages restoration for Preview/Apply. If the model's
+clip list was changed or the model was rebuilt, it restores the mesh and clips
+together at once, as one undo step. Other models' drafts remain intact. Undo/Redo use shared project history and are available
 when there are no pending drafts.
 
 ## Blender / OBJ replacement
@@ -86,8 +87,30 @@ reference; the scale conversion does not bypass that check.
 
 Reshaping retains existing topology. The separate static compiler
 supports different counts/batches with verified reference and resource checks;
-animated topology/skeleton retargeting remains separate. The track importer
+animated models get new topology through glTF (below). The track importer
 builds a different format.
+
+## Clips and animated models through Blender (glTF)
+
+1. Select a clip and choose **Export model + clips (glTF)…**. Blender opens the
+   file on that clip. The other clips are in **Dope Sheet → Action Editor**, in
+   the action dropdown.
+2. Edit the clip, then use **File → Export → glTF 2.0** with Animation mode
+   **Actions**. Keep the `group_N`, `batch_N` and `clip_N` names.
+3. Bring it back with **Replace…** or **Add clip…**, or use **Import animated
+   model (glTF)…** for a new mesh with all of its clips.
+
+**Keyframes:** Blender saves a key on every frame. **Same timing as the exported
+model** goes back to the exported spacing (⅓ second per keyframe), so clips keep
+their length. It is the default for files that started as an export, except in
+Replace, which keeps the replaced clip's keyframe count. More keyframes make a
+clip play longer.
+
+**Head pivot and tilt:** a rebuilt model keeps each clip's own head motion,
+matched by `clip_N`. An animation without a matching clip holds the first pose.
+
+Import animated model works for models that started with clips and have no batch
+split between transform matrices: 90 of the 183 animated models.
 
 ## Animation editing
 
