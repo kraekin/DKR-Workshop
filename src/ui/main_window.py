@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 import re
+import struct
 import sys
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Slot, QUrl
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QDesktopServices
@@ -16,7 +18,8 @@ from src import __version__
 from src.ui.deferred_edits import flush_edits
 from src.ui.wheel_guard import install_wheel_guard
 from src.core.level_header import LevelCatalog, LevelEntry, load_level_catalog
-from src.core.rom import DecompAssets, RomImage, AssetType
+from src.core.level_settings import FIELD_BY_KEY
+from src.core.rom import AssetError, DecompAssets, RomImage, AssetType
 from src.core.level_model import LevelModel, ModelError, load_level_model
 from src.core.exporter import ExportResult, export_obj
 from src.core.editing import EditSession, EditError, ObjectKey
@@ -63,6 +66,10 @@ from src.core.placement import (TerrainSurface, patch_entry, translated_entries,
 from src.ui.about_window import AboutDialog
 
 
+if TYPE_CHECKING:
+    from src.ui.audio_browser import AudioBrowser, LevelMusic
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -79,6 +86,7 @@ class MainWindow(QMainWindow):
         self.current_objects: tuple[LevelObject,...] = ()
         self.edit_session: EditSession | None = None
         self.image_browser: ImageBrowser | None = None
+        self.audio_browser: AudioBrowser | None = None
         self.game_data: GameDataWindow | None = None
         self.current_sprites: tuple[SpriteInstance, ...] = ()
         self._sprite_cache: dict[int, SpriteAsset] = {}
@@ -226,6 +234,7 @@ class MainWindow(QMainWindow):
         self.object_inspector.level_settings.edit_requested.connect(self._apply_level_setting)
         self.object_inspector.level_settings.revert_requested.connect(self._revert_level_settings)
         self.object_inspector.level_settings.preview_changed.connect(self._set_level_fov_preview)
+        self.object_inspector.level_settings.music_requested.connect(self._play_level_music)
         self.object_inspector.nudge_requested.connect(self._nudge_selected)
         self.object_inspector.move_mode_changed.connect(self.viewport.set_object_move_mode)
         self.object_inspector.move_step_changed.connect(self.viewport.set_object_move_step)
@@ -296,6 +305,10 @@ class MainWindow(QMainWindow):
         self.game_data_action.setObjectName('openGameData')
         self.game_data_action.setStatusTip('Browse every ROM data section and edit the ones with known layouts')
         self.game_data_action.triggered.connect(self._show_game_data)
+        self.audio_browser_action = QAction('&Audio Browser…', self)
+        self.audio_browser_action.setObjectName('openAudioBrowser')
+        self.audio_browser_action.setStatusTip('Play songs, instruments and sound effects, and export them as WAV or MIDI')
+        self.audio_browser_action.triggered.connect(lambda: self._open_audio_browser())
         self.course_builder_action = QAction('Course Builder…', self)
         self.course_builder_action.setObjectName('openCourseBuilderMenu')
         self.course_builder_action.triggered.connect(self._show_course_builder)
@@ -350,7 +363,7 @@ class MainWindow(QMainWindow):
         self.delete_objects_action.triggered.connect(self._delete_objects)
         edit_menu.addActions([self.add_object_action, self.duplicate_objects_action, self.delete_objects_action])
         edit_menu.addSeparator()
-        edit_menu.addActions([self.course_builder_action,self.course_names_action,self.image_browser_action,self.global_objects_action,self.model_editor_action,self.game_data_action])
+        edit_menu.addActions([self.course_builder_action,self.course_names_action,self.image_browser_action,self.audio_browser_action,self.global_objects_action,self.model_editor_action,self.game_data_action])
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addActions([self.level_dock.toggleViewAction(), self.inspector_dock.toggleViewAction()])
         view_menu.addAction(self.camera_toolbar.toggleViewAction())
@@ -1514,6 +1527,12 @@ class MainWindow(QMainWindow):
         self.export_report_action.setEnabled(session is not None)
         self.rom_size_action.setEnabled(session is not None)
         self.game_data_action.setEnabled(session is not None)
+        self.audio_browser_action.setEnabled(session is not None)
+        if self.audio_browser is not None and (session is None or self.audio_browser.rom is not session.rom):
+            self.audio_browser.shutdown()
+            self.audio_browser.close()
+            self.audio_browser.deleteLater()
+            self.audio_browser = None
         if self.game_data is not None and self.game_data.session is not session:
             self.game_data.close()
             self.game_data.deleteLater()
@@ -1974,6 +1993,43 @@ class MainWindow(QMainWindow):
         self.game_data.raise_()
         self.game_data.activateWindow()
 
+    def _open_audio_browser(self) -> bool:
+        self._commit_editor()
+        if self.edit_session is None:
+            return False
+        if self.audio_browser is None:
+            try:
+                # Loaded on first use: Windows N editions lack the media parts Qt's audio needs.
+                from src.ui.audio_browser import AudioBrowser
+                self.audio_browser = AudioBrowser(self.edit_session.rom, self._level_music, self)
+            except (AssetError, ValueError, struct.error, ImportError) as error:
+                QMessageBox.warning(self, "Cannot open the Audio Browser", str(error))
+                return False
+        self.audio_browser.show()
+        self.audio_browser.raise_()
+        self.audio_browser.activateWindow()
+        return True
+
+    def _level_music(self) -> list[LevelMusic]:
+        """The song settings of every level, with the project's edits."""
+        from src.ui.audio_browser import LevelMusic
+        if self.catalog is None or self.edit_session is None:
+            return []
+        music, channels, voices = (FIELD_BY_KEY[key] for key in ("music", "instruments", "voice_limit"))
+        levels = []
+        for level in self.catalog.levels:
+            raw = self.edit_session.level_header(level.index).raw_data
+            if raw is not None:
+                levels.append(LevelMusic(f"{level.name} ({level.index})", int(music.read(raw)),  # type: ignore[arg-type]
+                                         int(channels.read(raw)), int(voices.read(raw))))  # type: ignore[arg-type]
+        return levels
+
+    def _play_level_music(self) -> None:
+        level = self.selected_level
+        if level is not None and self.catalog is not None and self._open_audio_browser() and self.audio_browser is not None:
+            self.audio_browser.show_level(f"{self.catalog.levels[level.index].name} ({level.index})")
+            self.audio_browser.play()
+
     def _choose_rom_size(self) -> None:
         self._commit_editor()
         session = self.edit_session
@@ -2151,6 +2207,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.object_inspector.materials.cancel_preview()
+        if self.audio_browser is not None:
+            self.audio_browser.shutdown()
         self.viewport.clearFocus()
         self.viewport.cleanup()
         super().closeEvent(event)

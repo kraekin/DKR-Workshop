@@ -124,6 +124,7 @@ class LevelSettingsPanel(QWidget):
     edit_requested = Signal(int, str, object)
     revert_requested = Signal(int)
     preview_changed = Signal(bool)
+    music_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -150,13 +151,18 @@ class LevelSettingsPanel(QWidget):
         self.preview_fov.setToolTip("Use the saved field of view in the editor camera. This checkbox is preview-only; wheel zoom does not edit the saved value.")
         self.preview_fov.toggled.connect(self.preview_changed)
         layout.addWidget(self.preview_fov)
+        self.music = QPushButton("Play this level's music", self)
+        self.music.setToolTip("Open the Audio Browser with this level's song, channel mask and voice limit")
+        self.music.setEnabled(False)
+        self.music.clicked.connect(lambda: self.music_requested.emit())
+        layout.addWidget(self.music)
         self.revert = QPushButton("Revert this level's settings", self)
         self.revert.clicked.connect(lambda: self.revert_requested.emit(self.level.index) if self.level else None)
         layout.addWidget(self.revert)
         self.message = QLabel("Double-click a value to edit. Save a project to keep your work or export a ROM to use your changes.", self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        hint = QLabel("Fog and sky defaults can be previewed in the Environment toolbar. Weather and audio playback are deferred. Geometry and object-map IDs, and bytes the game never reads, stay protected. Level type, world and vehicle changes are checked against the save-file limits.", self)
+        hint = QLabel("Fog and sky defaults can be previewed in the Environment toolbar. Weather playback is deferred. Edit → Audio Browser plays every song. Geometry and object-map IDs, and bytes the game never reads, stay protected. Level type, world and vehicle changes are checked against the save-file limits.", self)
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #94a3b8;")
         layout.addWidget(hint)
@@ -175,6 +181,7 @@ class LevelSettingsPanel(QWidget):
         raw = level.header.raw_data
         enabled = self.session is not None and raw is not None
         self.preview_fov.setEnabled(raw is not None)
+        self.music.setEnabled(bool(enabled and FIELD_BY_KEY["music"].read(raw)))
         self.revert.setEnabled(enabled and raw != self.session.rom.read_asset(AssetType.LEVEL_HEADERS, level.index))
         references = self.session.level_references(level.index) if enabled else None
         groups: dict[str, QTreeWidgetItem] = {}

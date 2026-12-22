@@ -55,6 +55,11 @@ included: all artwork is read from your ROM.
 - Resize textures, change their format, transparency, clamping and frames, and add new 2D textures and sprites. *(new)*
 - Edit sprite anchors, frame tables and frame timing.
 
+**Audio** (Edit → Audio Browser…)
+
+- Listen to every song, instrument and sound effect, mute channels, and hear a level's music with its own settings. *(new)*
+- Export songs as WAV or MIDI, and sounds and samples as WAV. Importing audio isn't possible yet. *(new)*
+
 **Game data** (Edit → Game Data…)
 
 - **MISC tables:** racer stats, acceleration curves (on a draggable graph), collision spheres, balloon weapons, T.T. times, fog and rumble presets, track lists and colour cycles.

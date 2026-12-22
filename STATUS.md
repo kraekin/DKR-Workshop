@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 13 of 15 (2026-12-21) — v0.30.0
+# Review fixes and data editors, Phase 14 of 15 (2026-12-21) — v0.30.0
 
 Branch `fixes-and-data-editors` (pushed to `main` up to Phase 13). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -8,6 +8,16 @@ Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
 presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
+
+Phase 14 (`docs/FIXES_2026_12_PHASE14.md`), local, awaiting the user's listening test:
+- Audio Browser (Edit menu): play songs, instruments, sound effects and stored
+  sounds; mute channels or use a level's channel mask; export WAV, MIDI, raw
+  samples or everything. Read-only: exported ROMs don't change.
+- `core/audio_bank.py` (sections 38/39, ADPCM decoder, 145 of 148 stored loop
+  states match exactly), `audio_sequence.py` (compact MIDI, MIDI export),
+  `audio_synth.py` (preview player and reverb), `audio_export.py`.
+- Level Settings → Play this level's music. No test ROM needed.
+- Not checked yet: playback in the packaged EXE.
 
 Phase 13 (`docs/FIXES_2026_12_PHASE13.md`, 9a85912 + b8b7e71), confirmed by the user in game:
 - Clip lists per model: add, replace (any keyframe count), duplicate,

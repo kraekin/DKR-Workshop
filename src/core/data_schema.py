@@ -432,7 +432,7 @@ SECTION_DESCRIPTIONS: dict[AssetType, str] = {
     AssetType.OBJECTS: "Object definitions. Edit them in Global Object Properties.",
     AssetType.LEVEL_OBJECT_TRANSLATION_TABLE: "Maps object-map IDs to object definitions.",
     AssetType.EMPTY_37: "Empty in USA Rev 1.",
-    AssetType.AUDIO: "Sound banks, music sequences and sound tables.",
+    AssetType.AUDIO: "Sound banks, music sequences and sound tables. Listen and export in Edit → Audio Browser.",
     AssetType.PARTICLES: "Particle looks: kind, texture, lifetime, fade, colour (24 B each; new ones can be added).",
     AssetType.PARTICLE_BEHAVIORS: "Particle emitters: timing, direction, speed, randomness (160 B each; new ones can be added).",
     AssetType.FONTS: "Font metrics.",

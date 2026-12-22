@@ -60,6 +60,8 @@ All application code goes in `src/`; no second package or module aliases.
   data gets a new version, written only when a project uses it.
 - `core/section_writer.py`: shared table rebuilds. Use it for new sections.
 - `core/export_report.py`: ROM budget and change report.
+- `core/audio_bank.py`, `audio_sequence.py`, `audio_synth.py`: audio data, songs
+  and the preview player ([layout](docs/FIXES_2026_12_PHASE14.md)). Read-only.
 
 ## Format essentials
 
