@@ -42,6 +42,14 @@ BITS: dict[TextureFormat, int] = dict(zip(TextureFormat, (32, 16, 8, 4, 16, 8, 4
 Pixels = NDArray[np.uint8]
 
 
+def rgba_pixels(image: Image.Image) -> Pixels:
+    """An opened image as RGBA. Pillow cuts 16-bit greyscale off at 255 instead of scaling it."""
+    if image.mode == "I" or image.mode.startswith("I;16"):
+        image = Image.fromarray(((np.clip(np.array(image, np.int64), 0, 65535) + 128) // 257).astype(np.uint8))
+    return np.array(image.convert("RGBA"), np.uint8)
+
+
+
 def image_size(width: int, height: int, format: TextureFormat) -> int:
     if not 1 <= width <= 255 or not 1 <= height <= 255:
         raise TextureError("Texture dimensions must be in 1..255")
@@ -247,7 +255,7 @@ def load_texture(source: RomImage | DecompAssets, texture_id: int,
             with Image.open(source._path(path.parent, filename)) as image:
                 if not 1 <= image.width <= 255 or not 1 <= image.height <= 255:
                     raise TextureError("Extracted texture dimensions exceed 1..255")
-                pixels = np.array(image.convert("RGBA"), dtype=np.uint8)
+                pixels = rgba_pixels(image)
             if metadata.get("flipped-image", False):
                 pixels = np.ascontiguousarray(pixels[::-1])
             pixels.setflags(write=False)

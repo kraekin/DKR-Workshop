@@ -352,7 +352,14 @@ class GameTextPage(QWidget):
         column.addWidget(split, 1)
         self._pages: list[list[tuple]] = []
 
-    def show_entry(self, raw: bytes, subtitle: bool, editable: bool) -> None:
+    def pending(self) -> str | None:
+        """The script, if it holds changes that were not applied."""
+        return self.script.toPlainText() if self.apply_button.isEnabled() else None
+
+    def show_entry(self, raw: bytes, subtitle: bool, editable: bool, draft: str | None = None) -> None:
+        """Shows an entry, with changes that were typed earlier but not applied."""
+        if draft is not None and draft == self.pending() and (raw, subtitle, editable) == (self.raw, self.subtitle, self.editable):
+            return  # Already shown: keep the cursor where it is.
         self.raw, self.subtitle, self.editable = raw, subtitle, editable
         self.help.setText((game_text.HELP_SUBTITLE if subtitle else game_text.HELP_TEXTBOX) if editable else
                           "Japanese text is kept as stored: the USA fonts cannot draw its two-byte codes.")
@@ -368,6 +375,8 @@ class GameTextPage(QWidget):
         self.apply_button.setEnabled(False)
         self.discard.setEnabled(False)
         self._layout(raw)
+        if draft is not None and self.editable:
+            self.script.setPlainText(draft)
 
     def _typed(self) -> None:
         changed = self.editable and self.script.toPlainText().strip() != game_text.script(self.raw, self.subtitle).strip()

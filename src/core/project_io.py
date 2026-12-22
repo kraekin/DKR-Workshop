@@ -554,7 +554,6 @@ def _load_edits(session: EditSession, document: dict[str, Any], installer: _Inst
             raise EditError('Duplicate structural map or mixed legacy/structural edits')
         states.append(state)
         counters[state.map_id] = counter
-    validate_capacity(session, tuple(states))
     session._install_states(tuple(states))
     session._next_identity.update(counters)
     # Every referenced map is now available; validate against the complete project.
@@ -605,6 +604,7 @@ def _load_edits(session: EditSession, document: dict[str, Any], installer: _Inst
             raise EditError('Section edit does not match its base entry')
         installer.install(key, _hex_entry(row.get('data'), 'section entry'))
     _load_merges(session, document.get('track_merges', []))
+    validate_capacity(session, tuple(states))  # Now that merged props are known; they are not loaded as objects.
     research = document.get("research", {})
     if not isinstance(research, dict) or (document["version"] < 3 and research):
         raise EditError("Invalid project note metadata")

@@ -299,6 +299,9 @@ class _Writer:
                 self.indexed += 1
 
 
+BEFORE_LOOP = -4  # The order of events at the loop's first tick that do not repeat.
+
+
 def _tempo(value: int) -> bytes:
     return b"\xff\x51" + min(max(value, 1), 0xFFFFFF).to_bytes(3, "big")
 
@@ -316,6 +319,11 @@ def _channel(items: tuple[Raw, ...], channel: int, choices: Mapping[tuple[int, i
     span, selected = 200.0, (127, 127)  # The bend range in cents, and the parameter being set.
     program, shown = 0, -1
     looped = False
+    sent = 8192  # The bend the game last got; it stays through program changes.
+    repeats = [] if loop is None else [item for item in items if loop[0] <= item.tick < loop[1]]
+    bends = any(item.status == 0xE0 for item in repeats)
+    # Nothing but another event resets these at a repeat; 127 is the fade's normal level.
+    resets = {item.a: 127 if item.a == 8 else 0 for item in repeats if item.status == 0xB0 and item.a in (8, SUSTAIN, REVERB)}
 
     def choice() -> PartChoice:
         return choices.get((channel, program), PartChoice(-1))
@@ -329,12 +337,17 @@ def _channel(items: tuple[Raw, ...], channel: int, choices: Mapping[tuple[int, i
         value = bend if native else _clip(8192 + (bend - 8192) * span / reach, 0, 16383)
         return bytes((0xE0 | channel, value & 127, value >> 7))
 
+    def send_bend(tick: int, order: int) -> None:
+        nonlocal sent
+        sent = bend
+        out.append((tick, order, bent()))
+
     def state(tick: int, order: int) -> None:
         out.append((tick, order, bytes((0xC0 | channel, max(choice().instrument, 0)))))
         out.append((tick, order, level()))
         out.append((tick, order, bytes((0xB0 | channel, PAN, pan))))
-        if bend != 8192 or order < 0:
-            out.append((tick, order, bent()))
+        if not bend == sent == 8192 or order < 0:
+            send_bend(tick, order)
         for controller, value in sorted(controls.items()):
             out.append((tick, order, bytes((0xB0 | channel, controller, value))))
     kept = (*NATIVE_CONTROLS, SUSTAIN, REVERB) if native else (SUSTAIN, REVERB)
@@ -343,8 +356,17 @@ def _channel(items: tuple[Raw, ...], channel: int, choices: Mapping[tuple[int, i
             break
         if loop is not None and not looped and item.tick >= loop[0]:
             looped = True
+            for controller, value in resets.items():
+                if controller in kept:
+                    controls.setdefault(controller, value)
             if shown >= 0:
                 state(loop[0], -1)
+            else:  # The first note in the loop sets the rest.
+                if bends or sent != 8192:
+                    out.append((loop[0], -1, bytes((0xE0 | channel, 0, 64))))
+                    sent = 8192
+                for controller, value in sorted(controls.items()):
+                    out.append((loop[0], -1, bytes((0xB0 | channel, controller, value))))
         tick, order = item.tick, item.order
         if item.status == 0xC0:
             program = item.a
@@ -352,7 +374,7 @@ def _channel(items: tuple[Raw, ...], channel: int, choices: Mapping[tuple[int, i
         elif item.status == 0xE0:
             bend = item.b << 7 | item.a
             if shown >= 0:
-                out.append((tick, order, bent()))
+                send_bend(tick, order)
         elif item.status == 0xB0:
             before = level()
             if item.a == VOLUME:
@@ -369,7 +391,7 @@ def _channel(items: tuple[Raw, ...], channel: int, choices: Mapping[tuple[int, i
                     controls[SUSTAIN] = 0
                     out.append((tick, order, bytes((0xB0 | channel, SUSTAIN, 0))))
                 if shown >= 0:
-                    out.append((tick, order, bent()))
+                    send_bend(tick, order)
             elif item.a in (100, 101):
                 selected = (selected[0], item.b) if item.a == 100 else (item.b, selected[1])
             elif item.a in (98, 99):
@@ -416,8 +438,8 @@ def _track(writer: _Writer, items: list[tuple[int, int, bytes]], loop: tuple[int
         pending = bytearray()
         last, status = loop[0], 0
         return len(writer.out)
-    for tick, _, data in items:
-        if loop is not None and target < 0 and tick >= loop[0]:
+    for tick, order, data in items:
+        if loop is not None and target < 0 and tick >= loop[0] and order != BEFORE_LOOP:
             target = begin()
         pending += _number(tick - last)
         pending += data[1:] if data[0] == status else data
@@ -472,8 +494,10 @@ def convert(midi: MidiFile, choices: Mapping[tuple[int, int], PartChoice], bank:
     if not tempos or tempos[0][0]:
         tempos.insert(0, (0, 500_000))
     first = min(tracks)
-    extra = [(tick, -3, _tempo(value)) for tick, value in tempos]
-    if loop is not None and loop[0] and len(tempos) > 1:
+    # The final lap plays 12% faster (racer.c:4486), until the next tempo event. A repeat therefore only
+    # sets the tempo when it has to: when the tempo changes inside it.
+    extra = [(tick, BEFORE_LOOP if loop is not None and tick <= loop[0] else -3, _tempo(value)) for tick, value in tempos]
+    if loop is not None and tempos[-1][0] > loop[0]:
         extra.append((loop[0], -2, _tempo([value for tick, value in tempos if tick <= loop[0]][-1])))
     tracks[first] = tracks[first] + extra
     song = min((_pack(tracks, first, loop, limit, midi.division, shortest) for shortest in (6, 10, 16, 24, 36)), key=len)

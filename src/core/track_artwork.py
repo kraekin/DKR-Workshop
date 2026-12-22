@@ -19,8 +19,8 @@ from PIL import Image
 from src.core.image_assets import encode_pixels
 from src.core.level_model import LevelModel, TextureInfo
 from src.core.materials import SURFACES, TextureReference
-from src.core.textures import Texture, TextureFormat, TextureHeader, Pixels
-from src.core.track_import import ImportError, texture_name
+from src.core.textures import Texture, TextureFormat, TextureHeader, Pixels, rgba_pixels
+from src.core.track_import import ImportError, obj_name, texture_name
 
 MAX_CUSTOM_TEXTURES = 128  # Editor project bound, not a game-wide texture limit.
 MAX_SIDECAR_BYTES = 1024 * 1024
@@ -64,7 +64,17 @@ def _text(path: Path) -> str:
         raise ImportError(f'Material sidecar must be UTF-8: {path.name}') from error
 
 
-def _tokens(value: str) -> list[str]:
+def _statement(line: str) -> tuple[str, str]:
+    """A line's keyword and the rest of it. Only whole lines are comments: names and file names may hold #."""
+    kind, _, rest = line.replace('\t', ' ').strip().partition(' ')
+    return ('', '') if kind.startswith('#') else (kind, rest.strip())
+
+
+def _files(base: Path, value: str) -> list[Path]:
+    """The files a line names, which may be quoted, hold spaces, quotes and #, or be followed by a comment."""
+    whole = _relative(base, value)
+    if whole.is_file():
+        return [whole]
     # POSIX shlex would consume Windows backslashes. Disable escapes, retaining
     # quoted paths/spaces, comments and forward/backslash path separators.
     parser = shlex.shlex(value, posix=True)
@@ -72,9 +82,18 @@ def _tokens(value: str) -> list[str]:
     parser.escape = ''
     parser.commenters = '#'
     try:
-        return list(parser)
-    except ValueError as error:
-        raise ImportError(f'Invalid material quoting: {error}') from error
+        words = list(parser)
+    except ValueError:  # An apostrophe, not a quote.
+        words = value.split(' #')[0].split()
+    if not words:
+        return [whole]
+    together = _relative(base, ' '.join(words))
+    return [together] if together.is_file() else [_relative(base, word) for word in words]
+
+
+def _file(base: Path, value: str) -> Path:
+    found = _files(base, value)
+    return found[0] if len(found) == 1 else _relative(base, value)
 
 
 def _relative(base: Path, value: str) -> Path:
@@ -92,14 +111,11 @@ def read_obj_materials(obj: Path) -> tuple[dict[str, ObjMaterial], tuple[str, ..
     libraries: list[Path] = []
     warnings: list[str] = []
     for line in obj.read_text(encoding='utf-8-sig').splitlines():
-        p = _tokens(line)
-        if p and p[0] == 'mtllib':
-            if not p[1:]:
+        kind, rest = _statement(line)
+        if kind == 'mtllib':
+            if not rest:
                 raise ImportError('mtllib needs a local MTL filename')
-            # Support the local decomp's unquoted filename-with-spaces form.
-            together = _relative(obj.parent, ' '.join(p[1:]))
-            paths = [together] if together.is_file() else [_relative(obj.parent, s) for s in p[1:]]
-            libraries.extend(paths)
+            libraries.extend(_files(obj.parent, rest))
     if len(libraries) > 16:
         raise ImportError('OBJ references more than 16 material libraries')
     result: dict[str, ObjMaterial] = {}
@@ -113,14 +129,14 @@ def read_obj_materials(obj: Path) -> tuple[dict[str, ObjMaterial], tuple[str, ..
             continue
         current: ObjMaterial | None = None
         for number, line in enumerate(_text(path).splitlines(), 1):
-            p = _tokens(line)
-            if not p:
+            kind, rest = _statement(line)
+            if not kind:
                 continue
-            kind, values = p[0], p[1:]
+            values = rest.partition('#')[0].split()
             if kind == 'newmtl':
                 if current is not None:
                     finish(current)
-                name = ' '.join(values)
+                name = obj_name(rest)
                 if not name or name in result:
                     raise ImportError(f'{path.name}:{number}: empty or duplicate material')
                 if len(result)>=255:
@@ -138,22 +154,23 @@ def read_obj_materials(obj: Path) -> tuple[dict[str, ObjMaterial], tuple[str, ..
                         opacity=(1-v[0] if kind == 'Tr' else v[0]) if kind != 'Kd' else current.opacity)
                 elif kind == 'map_Kd':
                     clamp = False
-                    if values[:1] == ['-clamp'] and len(values) >= 3 and values[1] in ('on', 'off'):
-                        clamp = values[1] == 'on'
-                        values = values[2:]
-                    if not values or values[0].startswith('-'):
+                    options = rest.split(None, 2)
+                    if options[:1] == ['-clamp'] and len(options) == 3 and options[1] in ('on', 'off'):
+                        clamp = options[1] == 'on'
+                        rest = options[2]
+                    if not rest or rest.startswith('-'):
                         current = replace(current, problems=current.problems+('Unsupported map_Kd options; choose a PNG manually or use a ROM slot.',))
                     else:
-                        image = _relative(path.parent, ' '.join(values))
+                        image = _file(path.parent, rest)
                         current = replace(current, image=image, clamp=clamp)
                 elif kind == 'map_d':
                     # Our OBJ exporter repeats the diffuse PNG's alpha. Other
                     # opacity maps require explicit authoring into PNG alpha.
-                    alpha_values = values[2:] if values[:2] == ['-imfchan', 'a'] else []
-                    if not alpha_values:
+                    options = rest.split(None, 2)
+                    if options[:2] != ['-imfchan', 'a'] or len(options) < 3:
                         current = replace(current, problems=current.problems+('Separate opacity maps are unsupported; combine alpha into the diffuse PNG.',))
                     else:
-                        current=replace(current,alpha_image=_relative(path.parent,' '.join(alpha_values)))
+                        current=replace(current,alpha_image=_file(path.parent, options[2]))
                 elif kind.startswith(('map_', 'bump', 'disp', 'norm')):
                     warnings.append(f'{current.name}: {kind} is not rendered; diffuse PNG, Kd and opacity are used.')
         if current is not None:
@@ -170,7 +187,7 @@ def read_png(path: Path) -> Pixels:
         with Image.open(path) as image:
             if image.format != 'PNG' or image.width * image.height > MAX_PNG_PIXELS or getattr(image, 'n_frames', 1) != 1:
                 raise ImportError('Choose a single-frame PNG up to 16 megapixels')
-            return np.array(image.convert('RGBA'), np.uint8)
+            return rgba_pixels(image)
     except Image.DecompressionBombError as error:
         raise ImportError('PNG dimensions exceed the supported pixel budget') from error
 

@@ -160,7 +160,11 @@ class Fields(QWidget):
             self.timer.start()
 
     def flush(self) -> None:
-        """Reports waiting changes now."""
+        """Reports waiting changes now, with a number still being typed."""
+        if not self._loading:
+            for widget in self.widgets.values():
+                if isinstance(widget, QSpinBox) and widget.hasFocus():
+                    widget.interpretText()
         if not self._waiting:
             return
         self._waiting = False

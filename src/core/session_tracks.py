@@ -16,6 +16,7 @@ from src.core.export_report import AssetDiff, ExportReport, make_export_report
 from src.core.level_model import LevelModel
 from src.core.geometry import VertexKey, Position, move_vertices, copy_geometry, verify_geometry_stream
 from src.core.materials import MaterialEdit, TextureReference, texture_references, edit_materials
+from src.core.textures import TextureHeader
 from src.core.minimap import SpriteReference, sprite_references, edit_minimap, copy_minimap
 from src.core.materials import header_requirements
 from src.core.track_visibility import BakeOptions, BakeResult, bake_track, read_visibility, write_visibility
@@ -32,7 +33,11 @@ class TrackEdits:
     def material_references(self) -> tuple[TextureReference, ...]:
         if self._material_refs is None:
             self._material_refs = texture_references(self.rom)
-        return self._material_refs + self._custom_refs
+        refs = list(self._material_refs)
+        for (section, index), raw in self._assets.items():
+            if section == AssetType.TEXTURES_3D and index < len(refs):  # Resized textures and new frame counts.
+                refs[index] = TextureReference(index, TextureHeader.from_bytes(raw))
+        return tuple(refs) + self._custom_refs
 
     @property
     def custom_textures(self) -> tuple[bytes, ...]:
@@ -259,6 +264,13 @@ class TrackEdits:
 
     def edit_track_materials(self, index: int, edits: tuple[MaterialEdit, ...], label: str = "Edit track materials") -> bool:
         key = AssetType.LEVEL_MODELS, index
+        for edit in edits:
+            texture = AssetType.TEXTURES_3D, edit.value
+            if edit.kind == 'texture' and texture in self._assets and TextureReference(
+                    edit.value, TextureHeader.from_bytes(self._assets[texture])).translucent != TextureReference(
+                    edit.value, TextureHeader.from_bytes(self.original_asset(*texture))).translucent:
+                raise EditError(f'Texture {edit.value} was changed between opaque and translucent; the game draws those in '
+                                'separate passes, so tracks can only use it as it was')
         try:
             current = self.current_asset(*key)
             raw = edit_materials(current, edits, self.material_references,

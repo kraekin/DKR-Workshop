@@ -163,6 +163,7 @@ class GlobalObjectsDialog(DraftDialog):
 
     def reload(self) -> None:
         self._choice_cache.clear()
+        self.current = min(self.current, self.session.object_header_count - 1)  # An undo may have removed the newest.
         self._loading = True
         self.list.clear()
         self.uses = definition_uses(self.session)

@@ -113,7 +113,8 @@ def effect_sound(wave: Wave, rate: float, old: Sound | None = None) -> Sound:
     cents = 1200 * math.log2(rate / GAME_RATE)
     semitones = round(cents / 100)
     detune = round(cents - semitones * 100)
-    decay = -1 if wave.loop else round(wave.length / rate * 1_000_000)
+    # The game divides the decay by the pitch (audiosfx.c:408), so it is stored as if the sample played at full rate.
+    decay = -1 if wave.loop else round(wave.length / GAME_RATE * 1_000_000)
     if old is None:
         return Sound(Envelope(0, decay, 1000, 127, 127), KeyMap(0, 0, 0, 0, 60 + semitones, detune), wave, 64, 127)
     keymap = replace(old.keymap, key_base=60 + semitones, detune=old.keymap.detune if old.slides else detune)

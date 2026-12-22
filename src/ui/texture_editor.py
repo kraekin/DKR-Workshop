@@ -18,7 +18,7 @@ from src.core import texture_editing as T
 from src.core.editing import EditError, EditSession
 from src.core.image_assets import png_flip_default, png_rows
 from src.core.rom import AssetType
-from src.core.textures import BITS, WRAP_SIZES, Pixels, SpriteAsset, TextureFormat, load_sprite, load_texture
+from src.core.textures import BITS, WRAP_SIZES, Pixels, SpriteAsset, TextureFormat, load_sprite, load_texture, rgba_pixels
 
 MAX_PNG_SIDE = 4096
 PREVIEW = 260
@@ -53,7 +53,7 @@ def read_png(path: Path) -> Pixels:
             raise EditError(f"{path.name} is larger than {MAX_PNG_SIDE}×{MAX_PNG_SIDE}")
         if getattr(image, "n_frames", 1) != 1:
             raise EditError(f"{path.name} has several frames; add them as separate PNGs or a sheet")
-        return np.array(image.convert("RGBA"), np.uint8)
+        return rgba_pixels(image)
 
 
 def ask_sheet(parent: QWidget, pixels: Pixels) -> tuple[Pixels, ...] | None:
@@ -266,6 +266,9 @@ class TextureEditorDialog(QDialog):
             widget.currentIndexChanged.connect(self._rebuild)
         for widget in (self.clamp_u, self.clamp_v, self.smooth_edges):
             widget.toggled.connect(self._rebuild)
+        # A side that cannot repeat shows a tick the user did not set; this is what they want when it can.
+        self.clamp_u.toggled.connect(lambda on: self._clamp.__setitem__(0, on))
+        self.clamp_v.toggled.connect(lambda on: self._clamp.__setitem__(1, on))
 
     def _load_controls(self) -> None:
         for widget in (self.width_box, self.height_box, self.advance, self.format_box, self.alpha_box,
@@ -276,6 +279,7 @@ class TextureEditorDialog(QDialog):
         self.height_box.setValue(layout.height)
         self.format_box.setCurrentIndex(max(0, self.format_box.findData(int(layout.format))))
         self.alpha_box.setCurrentText(layout.alpha)
+        self._clamp = [layout.clamp_u, layout.clamp_v]
         self.clamp_u.setChecked(layout.clamp_u)
         self.clamp_v.setChecked(layout.clamp_v)
         self.smooth_edges.setChecked(bool(layout.flags & T.ANTI_ALIAS))
@@ -389,15 +393,15 @@ class TextureEditorDialog(QDialog):
             self.alpha_box.setToolTip("IA formats are always drawn blended")
         self.width_box.setSingleStep(T.tile_step(fmt))
         # material_init clamps any side that is not a power of two up to 64, whatever the flags say.
-        for box, side in ((self.clamp_u, self.width_box.value()), (self.clamp_v, self.height_box.value())):
+        for box, side, wanted in ((self.clamp_u, self.width_box.value(), self._clamp[0]),
+                                  (self.clamp_v, self.height_box.value(), self._clamp[1])):
             forced = side not in WRAP_SIZES
             box.setEnabled(not forced)
             box.setToolTip("Only sides of 1, 2, 4, 8, 16, 32 or 64 pixels can repeat; this side always clamps"
                            if forced else "Stop the texture repeating along this side")
-            if forced and not box.isChecked():
-                box.blockSignals(True)
-                box.setChecked(True)
-                box.blockSignals(False)
+            box.blockSignals(True)
+            box.setChecked(forced or wanted)
+            box.blockSignals(False)
         self.frames.show_frames(self.sources, self.flip)
         layout = self.current_layout()
         rate = layout.advance * 60 / 256
@@ -409,7 +413,8 @@ class TextureEditorDialog(QDialog):
             self.apply.setEnabled(False)
             self._draw()
             return
-        problems = T.layout_problems(layout, original=self.original, model_users=self.model_users)
+        problems = T.layout_problems(layout, original=self.original, model_users=self.model_users, size_users=self.session.texture_model_users(
+            self.section, self.index, size=(layout.width, layout.height)) if self.model_users else ())
         smooth = self.resample.currentIndex() == 0
         if not problems:
             try:
@@ -560,7 +565,9 @@ class SpriteEditorDialog(QDialog):
         anchor_row.addStretch(1)
         form.addRow("Anchor (pixels)", anchor_row)
         self.format_box = QComboBox(right)
-        for fmt in self.FORMATS:
+        now = self._tile_layout()
+        kept = (now.format,) if now is not None and now.format in T.EDIT_FORMATS and now.format not in self.FORMATS else ()
+        for fmt in (*self.FORMATS, *kept):
             self.format_box.addItem(f"{fmt.name}  —  {T.FORMAT_NOTES[fmt]}", int(fmt))
         form.addRow("Tile format", self.format_box)
         self.alpha_box = QComboBox(right)
@@ -568,6 +575,10 @@ class SpriteEditorDialog(QDialog):
         form.addRow("Transparency", self.alpha_box)
         self.smooth_edges = QCheckBox("Anti-aliased edges", right)
         form.addRow("", self.smooth_edges)
+        if now is not None:  # Start from how the sprite is drawn now.
+            self.format_box.setCurrentIndex(max(0, self.format_box.findData(int(now.format))))
+            self.alpha_box.setCurrentText("Cutout" if now.alpha == "Cutout" else "Blend")
+            self.smooth_edges.setChecked(bool(now.flags & T.ANTI_ALIAS))
         panel.addLayout(form)
         self.preview = QLabel(right)
         self.preview.setMinimumSize(PREVIEW, PREVIEW)
@@ -600,6 +611,13 @@ class SpriteEditorDialog(QDialog):
         self.timer.timeout.connect(self._animate)
         self.timer.start()
         self._rebuild()
+
+    def _tile_layout(self) -> T.TextureLayout | None:
+        """The first tile of the sprite being replaced."""
+        if self.index is None:
+            return None
+        sprite = SpriteAsset.from_bytes(self.session.current_asset(AssetType.SPRITES, self.index))
+        return T.layout_of(self.session.current_asset(AssetType.TEXTURES_2D, sprite.base_texture_id))
 
     def _ask_pngs(self) -> list[Pixels]:
         paths, _ = QFileDialog.getOpenFileNames(self, "Choose PNG frames", "", "PNG images (*.png)")

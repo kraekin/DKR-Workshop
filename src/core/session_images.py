@@ -4,12 +4,15 @@ Part of EditSession (editing.py), which holds the data these methods use.
 """
 from __future__ import annotations
 
+import struct
+
 from src.core.edit_changes import AssetGroupChange, CompoundChange, SectionAppendChange
 from src.core.edit_common import IMAGE_APPEND_SECTIONS, AssetKey, EditError, checked_integer as _integer
 from src.core.edit_history import install_change
 from src.core.rom import AssetType
 from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, texture_from_raw, replace_frame,
     validate_texture_edit, edit_anchor, edit_timing, sprite_canvas, split_sprite_png)
+from src.core.global_objects import TEXTURE_FIELDS, field_for
 from src.core.image_usage import ImageUses, build_image_uses
 from src.core import texture_editing
 from src.core.textures import Texture, Pixels, SpriteAsset
@@ -92,6 +95,11 @@ class ImageEdits:
         """Pixel/timing edits keep the stored layout; rebuilds must be canonical and loadable."""
         palettes = self.rom.section(AssetType.EMPTY_14)
         original = self.original_asset(*key)
+        users = self.texture_model_users(*key)
+        size_users = users and self.texture_model_users(*key, size=(raw[0], raw[1])) if len(raw) > 1 else users
+        if size_users and self.current_asset(*key)[:2] != raw[:2] and raw[:2] == original[:2]:
+            raise EditError(f"{texture_editing.named_users(size_users)} uses this texture at its changed size; "
+                            "give that slot another texture first")
         try:
             validate_texture_edit(original, raw, palettes)
             return
@@ -99,16 +107,27 @@ class ImageEdits:
             pass
         try:
             texture_editing.validate_rebuilt(raw, original=original, palettes=palettes,
-                                             model_users=self.texture_model_users(*key))
+                                             model_users=users, size_users=size_users)
         except ValueError as error:
             raise EditError(f"{key[0].name.replace('_', ' ').title()} {key[1]}: {error}") from error
 
-    def texture_model_users(self, section: AssetType, index: int) -> tuple[str, ...]:
-        """Track geometry and object models that use a 3D texture (their UVs are in texels)."""
+    def texture_model_users(self, section: AssetType, index: int, *, size: tuple[int, int] | None = None) -> tuple[str, ...]:
+        """Track geometry and object models that use a 3D texture (their UVs are in texels).
+        With `size`, without the track slots that already hold that size."""
         if section != AssetType.TEXTURES_3D:
             return ()
-        return tuple(sorted(use for use in self.image_uses.direct.get((section, index), ())
-                            if use.startswith(("Geometry ", "Object model "))))
+        users = tuple(sorted(use for use in self.image_uses.direct.get((section, index), ())
+                             if use.startswith(("Geometry ", "Object model "))))
+        if size is None:
+            return users
+
+        def fits(use: str) -> bool:
+            if not use.startswith("Geometry "):
+                return False
+            track, slot = (int(part) for part in use.removeprefix("Geometry ").split(", slot "))
+            info = self.track_model(track).textures[slot]
+            return (info.width, info.height) == size
+        return tuple(use for use in users if not fits(use))
 
     def _validate_image_append(self, section: AssetType, index: int, raw: bytes) -> None:
         if type(raw) is not bytes:
@@ -293,6 +312,34 @@ class ImageEdits:
             if have < need:
                 raise EditError(f"{name} steps through {need} frames; keep at least {need}, not {have}")
 
+    def _artwork_users(self, section: AssetType, index: int) -> list[str]:
+        """Particles, object headers and fonts that show a texture or sprite; image_uses covers the rest."""
+        from src.core import fonts, id_lists
+        from src.core.particles import KIND_SPRITE
+        users: list[str] = []
+        for number in range(self.section_count(AssetType.PARTICLES)):
+            raw = self.current_asset(AssetType.PARTICLES, number)
+            value = struct.unpack_from('>H', raw, 4)[0]
+            if raw[0] == KIND_SPRITE:
+                key = AssetType.SPRITES, value
+            else:
+                key = (AssetType.TEXTURES_3D if value & 0x8000 else AssetType.TEXTURES_2D), value & 0x7FFF
+            if raw[0] and (raw[0] == KIND_SPRITE or value != 0xFFFF) and key == (section, index):
+                users.append(f'Particle {number}')
+        if section == AssetType.SPRITES:
+            raw = self.current_asset(AssetType.DUMMY_PARTICLE_IDS, 0)
+            if any(id_lists.DUMMY.thumbnail(raw, slot) == ('sprite', index) for slot in range(id_lists.DUMMY.count)):
+                users.append(id_lists.DUMMY.title)
+        else:
+            value = index | 0x8000 if section == AssetType.TEXTURES_3D else index
+            for definition in self.database.definitions:
+                for key in TEXTURE_FIELDS:
+                    if (field := field_for(definition.raw_data, key)) is not None and field.read(definition.raw_data) == value:
+                        users.append(f'{definition.name} ({field.label.lower()})')
+            if section == AssetType.TEXTURES_2D:
+                users += [font.name for font in fonts.parse_fonts(self.current_asset(AssetType.FONTS, 0)) if index in font.textures]
+        return users
+
     def remove_last_image(self, section: AssetType) -> bool:
         """Remove the newest added 2D texture or sprite (earlier IDs never move)."""
         entries = self.section_appends(section)
@@ -302,7 +349,7 @@ class ImageEdits:
         listed = next((name for name, key, _ in self._image_list_slots() if key == (section, index)), None)
         if listed is not None:
             raise EditError(f"{listed} uses it; point that slot at another asset first")
-        users = sorted(self.image_uses.direct.get((section, index), ()))
+        users = sorted(self.image_uses.direct.get((section, index), ())) or self._artwork_users(section, index)
         if users:
             raise EditError(f"{users[0]} uses it; change that first")
         if section == AssetType.TEXTURES_2D:

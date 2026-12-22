@@ -282,6 +282,7 @@ class ModelEditorDialog(DraftDialog):
         return table
 
     def reload(self) -> None:
+        self.current = min(self.current, self.session.object_model_count - 1)  # An undo may have removed the newest.
         self._loading = True
         self.list.clear()
         self.model_uses = asset_uses(self.session)

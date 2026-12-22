@@ -24,12 +24,12 @@ import numpy as np
 
 from src.core.geometry import collision_base_planes
 from src.core.level_model import BATCH_STRUCT, SEGMENT_SIZE, LevelModel, TextureInfo
-from src.core.materials import (ANIM_MODE_MASK, ANIM_SUBFRAME, BACKFACE_DRAW, DECAL, HELPER_BATCH_FLAGS, HIDDEN,
+from src.core.materials import (ANIM_MODE_MASK, ANIM_SUBFRAME, BACKFACE_DRAW, DECAL, HAS_WAVES_OFFSET, HELPER_BATCH_FLAGS, HIDDEN,
     NO_COLLISION, SURFACES, TEX_ANIM, UNTEXTURED, VERTEX_ALPHA, VOID_BIT, VOID_BYTE, TextureReference, batch_misc_data,
     collidable_batch, renders_opaque)
 from src.core.object_models import ObjectModel, smooth_normals
 from src.core.render_batches import MAX_BATCH_FACES, MAX_BATCH_VERTICES
-from src.core.track_import import WATER_SURFACES, collision_facets, vertex_color
+from src.core.track_import import WATER_SURFACES, collision_facets, vertex_color, wave_tiles
 from src.core.track_rebuild import runtime_track
 from src.core.track_segments import MAX_QUERY_ENTRIES, QUERY_SPAN, model_query_capacity
 from src.core.track_visibility import read_visibility, visibility_layout, write_visibility
@@ -511,7 +511,25 @@ def _overlapping_boxes(model: LevelModel) -> int:
     return best
 
 
+def _wave_places(model: LevelModel) -> tuple[int, int, dict[int, tuple[int, int]]] | None:
+    """The wave tile size and where each segment's waves are drawn (waves.c func_800BBE08, func_800BBF78)."""
+    header = struct.unpack_from('>I', model.raw_data, 4)[0]
+    waves = [model.raw_data[header + s.index * SEGMENT_SIZE + HAS_WAVES_OFFSET] for s in model.segments]
+    if not any(waves):
+        return None
+    boxes = [tuple(int(v) for v in (*s.bounds.minimum, *s.bounds.maximum)) for s in model.segments]
+    found = wave_tiles(boxes, [[b.flags for b in s.batches] for s in model.segments], waves)
+    if found is None:
+        return None
+    grid, tiles = found
+    return grid.size_x, grid.size_z, {i: (grid.origin[0] + x * grid.size_x, grid.origin[1] + z * grid.size_z)
+                                      for i, (x, z) in enumerate(tiles) if waves[i]}
+
+
 def _check(before: LevelModel, after: LevelModel, added: dict[int, np.ndarray]) -> None:
+    if _wave_places(before) != _wave_places(after):  # The game lays the waves out from the segment boxes.
+        raise MergeError("It reaches past the edge of the water it stands in, which would shift the track's waves. "
+                         'Move it further in, or keep it as an object')
     if any(s.bounds.minimum[a] + 8 * ((int(s.bounds.maximum[a] - s.bounds.minimum[a]) >> 3) + 1) > 32767
            for s in after.segments for a in (0, 2)):
         raise MergeError('A segment would reach outside the area a track can cover')

@@ -102,15 +102,17 @@ class AudioEdits:
         """Errors and warnings for the export report."""
         if self._audio is None:
             return (), ()
+        silent = [f"{i} ({self.audio.effect_names[i]})" for i, row in enumerate(self.audio.effects) if row.volume > 127]
+        warnings = (f"Sound effects {', '.join(silent)} are silent in the game: the highest volume is 127",) if silent else ()
         before, after = self.audio_memory()
         growth = after.total - before.total
         text = (f"Audio takes {growth:,} B more memory than in the original game (songs {after.songs - before.songs:+,}, "
                 f"banks {after.banks - before.banks:+,})")
         if growth > MEMORY_LIMIT:
-            return (f"{text}; the limit is {MEMORY_LIMIT:,} B. The longest song counts twice.",), ()
+            return (f"{text}; the limit is {MEMORY_LIMIT:,} B. The longest song counts twice.",), warnings
         if growth > MEMORY_WARNING:
-            return (), (f"{text}. Test busy levels with several players.",)
-        return (), ()
+            return (), (*warnings, f"{text}. Test busy levels with several players.")
+        return (), warnings
 
     def export_audio(self, sections: list[bytes], diffs: list[AssetDiff]) -> None:
         if self._audio is None:

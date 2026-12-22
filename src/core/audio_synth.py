@@ -496,7 +496,9 @@ def render_effect(audio: AudioData, index: int, *, hold: float = 4.0, waves: Wav
     row = audio.effects[index]
     if not row.sound:
         return np.zeros((0, 2), np.int16)
-    return render_sound(audio, row.sound, volume=min(row.volume * 256, 32767), pitch=max(row.pitch, 1) / 100,
+    # The game keeps volume * 256 in a signed 16-bit field, so 128 and up turn negative: silence (audio.c:834).
+    volume = row.volume * 256 if row.volume < 128 else 0
+    return render_sound(audio, row.sound, volume=volume, pitch=max(row.pitch, 1) / 100,
                         hold=hold, waves=waves)
 
 

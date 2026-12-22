@@ -228,7 +228,7 @@ def decoded_frames(raw: bytes, palettes: bytes = b"") -> tuple[Pixels, ...]:
 
 
 def layout_problems(layout: TextureLayout, *, original: TextureLayout | None = None,
-                    model_users: Sequence[str] = ()) -> list[str]:
+                    model_users: Sequence[str] = (), size_users: Sequence[str] | None = None) -> list[str]:
     """Why the game could not load or draw this layout (empty: it can)."""
     problems: list[str] = []
     if not (1 <= layout.width <= 255 and 1 <= layout.height <= 255):
@@ -253,18 +253,24 @@ def layout_problems(layout: TextureLayout, *, original: TextureLayout | None = N
     if any(not -128 <= v <= 127 for v in layout.position):
         problems.append("Sprite tile position must be -128 to 127")
     if model_users and original is not None:
-        names = ", ".join(model_users[:4]) + (f" and {len(model_users) - 4} more" if len(model_users) > 4 else "")
-        if (layout.width, layout.height) != (original.width, original.height):
+        names = named_users(model_users)
+        # Track slots given this texture after it was resized already hold the new size: size_users leaves them out.
+        size_users = model_users if size_users is None else size_users
+        if size_users and (layout.width, layout.height) != (original.width, original.height):
             problems.append(f"Models store UVs in texels, so a texture they use keeps its {original.width}×{original.height} "
-                            f"size (used by {names})")
+                            f"size (used by {named_users(size_users)})")
         if translucent(layout) != translucent(original):
             problems.append(f"Tracks draw opaque and translucent textures in separate passes, so this texture stays "
                             f"{'translucent' if translucent(original) else 'opaque'} (used by {names})")
     return problems
 
 
+def named_users(users: Sequence[str]) -> str:
+    return ", ".join(users[:4]) + (f" and {len(users) - 4} more" if len(users) > 4 else "")
+
+
 def validate_rebuilt(raw: bytes, *, original: bytes | None, palettes: bytes = b"",
-                     model_users: Sequence[str] = ()) -> TextureLayout:
+                     model_users: Sequence[str] = (), size_users: Sequence[str] | None = None) -> TextureLayout:
     """Check a rebuilt texture is canonical and loadable; returns its layout."""
     layout = layout_of(raw)
     expected = frame_header(layout)
@@ -280,7 +286,7 @@ def validate_rebuilt(raw: bytes, *, original: bytes | None, palettes: bytes = b"
     if len(raw) != spans[-1].end:
         raise TextureError("Rebuilt texture has bytes after its last frame")
     before = layout_of(original) if original else None
-    problems = layout_problems(layout, original=before, model_users=model_users)
+    problems = layout_problems(layout, original=before, model_users=model_users, size_users=size_users)
     if problems:
         raise TextureError(problems[0])
     texture_from_raw(raw, palettes=palettes)

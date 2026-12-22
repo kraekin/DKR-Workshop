@@ -252,8 +252,9 @@ class ObjectResources:
             return
         old, new = self.signature(kind, before), self.signature(kind, after)
         if kind == 0:
-            if old[0] != new[0] or new[1] < old[1] or new[2] < old[2] or new[3] != old[3]:
-                raise ValueError('3D replacement must keep animation clip count and lighting layout, '
+            # An animation number past the last clip plays the last one (object_models.c:970), so more clips are fine.
+            if bool(old[0]) != bool(new[0]) or new[0] < old[0] or new[1] < old[1] or new[2] < old[2] or new[3] != old[3]:
+                raise ValueError('3D replacement must keep the original animation clips and lighting layout, '
                     'and retain attachment/collision-sphere capacity')
         elif new[0] < old[0]:
             raise ValueError('Replacement needs at least the original sprite/texture frame count')

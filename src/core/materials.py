@@ -333,7 +333,8 @@ def validate_material_edit(original: bytes, updated: bytes, refs: Sequence[Textu
         if info.surface_type != old.surface_type and not 0 <= info.surface_type < len(SURFACES):
             raise ValueError("New surface assignments must use verified codes 0..18")
         ref = refs[_index(info.texture_id, len(refs), "Texture ID")]
-        if info.texture_id != old.texture_id:
+        resized = info.texture_id == old.texture_id and (old.width, old.height) != (ref.header.width, ref.header.height)
+        if info.texture_id != old.texture_id or resized and (info.width, info.height) != (old.width, old.height):
             if (info.width, info.height, info.format) != (ref.header.width, ref.header.height, ref.header.raw[2]):
                 raise ValueError("Replacement texture metadata does not match its ROM header")
         elif (info.width, info.height, info.format) != (old.width, old.height, old.format):
@@ -403,6 +404,7 @@ def edit_materials(raw: bytes, edits: Sequence[MaterialEdit], refs: Sequence[Tex
                     continue  # Do not normalize legacy metadata on a no-op.
                 base_info = LevelModel.from_bytes(original).textures[slot] if original is not None else model.textures[slot]
                 metadata = ((base_info.width, base_info.height, base_info.format) if ref.texture_id == base_info.texture_id
+                            and (base_info.width, base_info.height) == (ref.header.width, ref.header.height)
                             else (ref.header.width, ref.header.height, ref.header.raw[2]))
                 struct.pack_into(">IBBB", out, offset, ref.texture_id, *metadata)
             else:

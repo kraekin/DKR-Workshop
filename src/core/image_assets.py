@@ -14,7 +14,7 @@ from PIL import Image, PngImagePlugin
 
 from src.core.compression import CompressionError, audit_inplace_rare, decompress_rare
 from src.core.rom import AssetType, RomImage, DecompAssets
-from src.core.textures import (Texture, TextureHeader, TextureFormat, SpriteAsset,
+from src.core.textures import (rgba_pixels, Texture, TextureHeader, TextureFormat, SpriteAsset,
     TextureError, Pixels, BITS, image_size, decode_pixels, deinterlace, load_sprite, load_texture)
 
 TEXTURE_SECTIONS = frozenset((AssetType.TEXTURES_3D, AssetType.TEXTURES_2D))
@@ -327,7 +327,7 @@ def read_png(path: Path, expected_size: tuple[int, int], *,
                 if rows not in ("stored", "flip-y"):
                     raise TextureError("Unrecognized DKR PNG orientation metadata")
                 flip_y = rows == "flip-y"
-        return png_rows(np.array(image.convert("RGBA"), np.uint8), flip_y=flip_y)
+        return png_rows(rgba_pixels(image), flip_y=flip_y)
 
 
 def export_png(pixels: Pixels, path: Path, *, asset_type: AssetType | None = None,

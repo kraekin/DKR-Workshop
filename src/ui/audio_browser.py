@@ -77,7 +77,7 @@ ZONE_FIELDS = (
     Field("volume", "Volume"), Field("pan", "Pan", tip="0 is left, 64 the middle, 127 right"), *TIMES)
 EFFECT_FIELDS = (
     Field("sound", "Sound", 0, 1023, kind="named", tip="The stored sound this effect plays. 0 plays nothing."),
-    Field("volume", "Volume", 0, 255), Field("min_volume", "Lowest volume", 0, 255, tip="Volume at the edge of its range"),
+    Field("volume", "Volume"), Field("min_volume", "Lowest volume", tip="Volume at the edge of its range"),
     Field("pitch", "Pitch", 0, 255, "%"), Field("range", "Range", 0, 65535, " units", "How far away it can be heard"),
     Field("priority", "Priority", 0, 255))
 SOUND_FIELDS = (
@@ -233,6 +233,7 @@ class AudioBrowser(QDialog):
         self.tasks: set[AudioTask] = set()
         self.render_task: AudioTask | None = None
         self.export_task: AudioTask | None = None
+        self.encode_task: AudioTask | None = None
         self.last_folder = Path.home()
         self._loading = False
         self._shown_song = self._shown_instrument = -1
@@ -898,6 +899,11 @@ class AudioBrowser(QDialog):
         for fields in (self.song_fields, self.instrument_fields, self.zone_fields, self.effect_fields, self.sound_fields):
             fields.flush()
 
+    @property
+    def importing(self) -> bool:
+        """A sample is being compressed for an entry an undo could remove."""
+        return self.encode_task is not None
+
     def _history(self, redo: bool) -> None:
         self.flush_edits()
         self.history_requested.emit(redo)
@@ -1030,8 +1036,14 @@ class AudioBrowser(QDialog):
         self.progress.show()
 
         def done(task: AudioTask) -> None:
-            self.progress.setVisible(self.export_task is not None)
-            self.pages.setEnabled(True)
+            wanted = self.encode_task is task
+            if wanted:
+                self.encode_task = None
+            if self.encode_task is None:
+                self.progress.setVisible(self.export_task is not None)
+                self.pages.setEnabled(True)
+            if not wanted:  # The window was closed meanwhile.
+                return
             if isinstance(task.result, Wave):
                 self.status.clear()
                 use(task.result)
@@ -1043,8 +1055,15 @@ class AudioBrowser(QDialog):
                 return encode.make_wave(prepared, progress=task.progress.emit, cancelled=task.isInterruptionRequested)
             except InterruptedError:
                 raise synth.Cancelled from None
-        task = self._start(work, done)
+        task = self.encode_task = self._start(work, done, when_cancelled=True)
         task.progress.connect(self._export_progress)
+
+    def _cancel_encode(self) -> None:
+        """Drops an import, also one that is finished but not stored yet."""
+        if self.encode_task is not None:
+            self.encode_task.requestInterruption()
+            self.encode_task = None
+            self.status.clear()
 
     def _play_samples(self, samples: np.ndarray) -> None:
         self._cancel_render()
@@ -1369,6 +1388,7 @@ class AudioBrowser(QDialog):
         """Stops sound and background work; call before the window goes away."""
         self.player.stop()
         self.render_task = None
+        self._cancel_encode()
         for task in list(self.tasks):
             task.requestInterruption()
         for task in list(self.tasks):
@@ -1378,6 +1398,7 @@ class AudioBrowser(QDialog):
         """Esc and the close box (QDialog.closeEvent) both end here. Calling close() instead would leave the window open."""
         self.flush_edits()
         self._cancel_render()
+        self._cancel_encode()
         self.player.stop()
         super().reject()
 

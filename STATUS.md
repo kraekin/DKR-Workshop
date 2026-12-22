@@ -21,7 +21,24 @@ fixed, with a test that failed before the fix (`tests/test_review2_serious.py`):
   machine code from the ROM in a small interpreter.
 - Game Data: a typed value goes to the entry it was typed in, and Tab moves on to the
   next cell (tables are updated in place).
-Medium and minor findings are not fixed yet; reproduce each one before fixing it.
+Its 19 medium bugs were also each reproduced and fixed
+(`tests/test_review2_medium.py`, `tests/test_review2_medium_ui.py`):
+- Tracks: a merged prop that would shift the track's waves is refused; merged props
+  no longer count against object limits; resized 3D textures can be used by a track.
+- Import: constant glTF keys, mirrored glTF parts, apostrophes and # in OBJ/MTL names,
+  16-bit greyscale PNGs.
+- Audio: effect volume stops at 127 (128 and up is silent in the game; older projects
+  with such a value still open, and the export report warns). Songs repeat with the same
+  bend, pedal and reverb, and keep the final-lap speed. Sound effects below 22,050 Hz
+  free their slot in time. Songs and effects imported earlier keep their old data until
+  they are imported again.
+- Models: a copied model can be saved without clips, and types can use one with more
+  clips. "Remove newest" is refused while particles, headers, fonts or menu slots use it.
+- Windows: unapplied game text is kept per entry, and asked about on save, export and
+  close; saving includes an audio value typed a moment ago; undo waits for a WAV import
+  and closing drops it; the texture, sprite, visibility, model and object windows keep
+  the right choice or entry.
+The minor findings (27-38) are not fixed yet; reproduce each one before fixing it.
 
 Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), waiting for the user's in-game test:
 - Edit → T.T. Ghosts: watch, drag, retime, import and export the 20 staff runs, and

@@ -136,12 +136,19 @@ def validate_capacity(session: EditSession, states: tuple[MapState, ...]) -> Non
     if len({state.map_id for state in states}) != len(states):
         raise StructureError('Duplicate map in structural transaction')
     candidates: dict[int, ObjectMap] = {}
+
+
+    def placed(map_id: int, model: ObjectMap) -> tuple[LevelObject, ...]:
+        """Objects the game loads: the props merged into the track are not among them."""
+        return tuple(obj for obj in model.objects if not session.is_merged((map_id, obj.index)))
     for state in states:
         model = validate_state(session, state)
         candidates[state.map_id] = model
-        if state.raw:
-            packed = compress_object_map(state.raw)
-            errors = workspace_usage(len(state.raw), len(packed)).errors
+        kept = placed(state.map_id, model)
+        raw = state.raw if len(kept) == len(model.objects) else rebuild(session, state.map_id, tuple(obj.raw_data for obj in kept))
+        if raw:
+            packed = compress_object_map(raw)
+            errors = workspace_usage(len(raw), len(packed)).errors
             if errors:
                 raise StructureError('; '.join(errors))
             audit_inplace_rare(packed)
@@ -155,7 +162,7 @@ def validate_capacity(session: EditSession, states: tuple[MapState, ...]) -> Non
             covered.update(maps)
     contexts.extend((f'Map {m}', (m,)) for m in candidates if m not in covered)
     for name, maps in contexts:
-        objects = tuple(obj for m in maps for obj in (candidates[m] if m in candidates else session.current_map(m)).objects)
+        objects = tuple(obj for m in maps for obj in placed(m, candidates[m] if m in candidates else session.current_map(m)))
         definitions = {obj.definition.header_id: obj.definition for obj in objects}
         if len(objects) > OBJECT_SLOTS:
             raise StructureError(f'{name}: combined map entries exceed 512 object slots')

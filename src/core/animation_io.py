@@ -34,6 +34,7 @@ from src.core.obj_units import GAME_UNITS_PER_OBJ_UNIT, OBJ_UNITS_PER_GAME_UNIT
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_SEQUENCE_FILES = 1024
 MAX_ROWS = 65536
+KEY_TOLERANCE = 5e-4  # Seconds a sample time may miss a file's key by; key times are 32-bit floats.
 KEYFRAME_SECONDS = 1 / 3  # Exported keyframe spacing: 8 frames at 24 fps, 10 at 30 fps.
 MATCH_TOLERANCE = 1.0  # Game units between a file's rest position and a vertex group base.
 
@@ -313,10 +314,7 @@ class GltfScene:
             weights = trs[index][3]
             if weights is None:
                 weights = self.mesh_weights.get(node.mesh)
-            joints = None
-            if node.skin is not None:
-                names, inverse = self.skins[node.skin]
-                joints = np.stack([world(j) @ inverse[k] for k, j in enumerate(names)])
+            joints = self._joints(node, world)
             for primitive in self.primitives[node.mesh]:
                 points = primitive.positions.copy()
                 if primitive.targets and weights is not None:
@@ -324,19 +322,42 @@ class GltfScene:
                         if weight:
                             points += weight * target
                 homogeneous = np.column_stack((points, np.ones(len(points))))
-                if joints is not None and primitive.joints is not None and primitive.weights is not None:
-                    if primitive.joints.max(initial=0) >= len(joints):
-                        raise AnimationFileError('A vertex uses a joint outside its skin')
-                    blended = np.einsum('vk,vkij->vij', primitive.weights, joints[primitive.joints])
+                blended = self._blended(primitive, joints)
+                if blended is not None:
                     points = np.einsum('vij,vj->vi', blended, homogeneous)[:, :3]
                 else:
                     points = (homogeneous @ world(index).T)[:, :3]
                 out.append(points)
         return np.concatenate(out) * GAME_UNITS_PER_OBJ_UNIT if out else np.zeros((0, 3))
 
+    def _joints(self, node: _Node, world) -> NDArray[np.float64] | None:
+        if node.skin is None:
+            return None
+        names, inverse = self.skins[node.skin]
+        return np.stack([world(j) @ inverse[k] for k, j in enumerate(names)])
+
+    @staticmethod
+    def _blended(primitive: _Primitive, joints: NDArray[np.float64] | None) -> NDArray[np.float64] | None:
+        """Each vertex's skin matrix, or None when the node's own transform moves the mesh."""
+        if joints is None or primitive.joints is None or primitive.weights is None:
+            return None
+        if primitive.joints.max(initial=0) >= len(joints):
+            raise AnimationFileError('A vertex uses a joint outside its skin')
+        return np.einsum('vk,vkij->vij', primitive.weights, joints[primitive.joints])
+
+    def _outward(self, index: int, primitive: _Primitive, world) -> NDArray[np.int64]:
+        """Triangles with their front outside in the rest pose: a mirroring transform turns them around."""
+        triangles = primitive.indices.reshape(-1, 3)
+        blended = self._blended(primitive, self._joints(self.nodes[index], world))
+        if blended is None:
+            return triangles[:, ::-1] if np.linalg.det(world(index)[:3, :3]) < 0 else triangles
+        mirrored = np.linalg.det(blended[:, :3, :3])[triangles].sum(axis=1) < 0
+        return np.where(mirrored[:, None], triangles[:, ::-1], triangles)
+
     def obj_text(self) -> str:
         """The rest pose as compact OBJ text with batch_N materials, UVs and colours (topology rebuilds)."""
         rest = self.rest() * OBJ_UNITS_PER_GAME_UNIT
+        world = self._worlds(None, 0.0)
         vertex_lines: list[str] = []
         uv_lines: list[str] = []
         face_lines: list[str] = []
@@ -354,7 +375,7 @@ class GltfScene:
                         u, v = primitive.uvs[k]
                         uv_lines.append(f'vt {float(u):.9g} {1 - float(v):.9g}')
                 face_lines.append(f'usemtl {primitive.material}')
-                for triangle in primitive.indices.reshape(-1, 3):
+                for triangle in self._outward(index, primitive, world):
                     if primitive.uvs is not None:
                         face_lines.append('f ' + ' '.join(f'{row + int(v) + 1}/{uv_start + int(v) + 1}' for v in triangle))
                     else:
@@ -397,11 +418,11 @@ def _sample_channel(interpolation: str, inputs: NDArray[np.float64], outputs: ND
         return values[0].copy()
     if time >= inputs[-1]:
         return values[-1].copy()
+    if interpolation == 'STEP':  # A time just before a key means that key, not the pose it ends.
+        return values[int(np.searchsorted(inputs, time + KEY_TOLERANCE, side='right')) - 1].copy()
     k = int(np.searchsorted(inputs, time, side='right')) - 1
     t0, t1 = inputs[k], inputs[k + 1]
     u = (time - t0) / (t1 - t0) if t1 > t0 else 0.0
-    if interpolation == 'STEP':
-        return values[k].copy()
     if cubic:
         parts = outputs.reshape(len(inputs), 3, -1)
         dt = t1 - t0

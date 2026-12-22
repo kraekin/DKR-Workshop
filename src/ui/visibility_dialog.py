@@ -57,6 +57,7 @@ class VisibilityDialog(QDialog):
         self.counts = drawn_batch_counts(self.model)
         self.worker: BakeWorker | None = None
         self._loading = False
+        self._following = False
         self._close_after_bake = False
         self.applied = False
 
@@ -104,10 +105,12 @@ class VisibilityDialog(QDialog):
         self.cameras.setRootIsDecorated(False)
         self.cameras.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.cameras.currentItemChanged.connect(self._camera_selected)
+        self.cameras.currentItemChanged.connect(self._camera_picked)
+        self.cameras.itemPressed.connect(self._camera_picked)
         column.addWidget(self.cameras, 1)
         self.follow = QCheckBox('Follow the preview camera', panel)
         self.follow.setToolTip('Selects the segment the game would treat as the camera’s segment while you fly '
-                               'around the preview (RMB + WASD).')
+                               'around the preview (RMB + WASD). Choosing a segment in the list turns this off.')
         self.follow.setChecked(True)
         column.addWidget(self.follow)
         self.drawn_label = QLabel(panel)
@@ -291,7 +294,14 @@ class VisibilityDialog(QDialog):
             return
         segment = camera_segment(self.model, np.asarray(self.viewport.camera.position, np.float64))
         if segment >= 0 and segment != self._camera():
+            self._following = True
             self.cameras.setCurrentItem(self.cameras.topLevelItem(segment))
+            self._following = False
+
+    def _camera_picked(self, *_: object) -> None:
+        """A row the user chose stays: following would jump back to the camera's segment."""
+        if self.isVisible() and not self._following:
+            self.follow.setChecked(False)
 
     # Actions -------------------------------------------------------------
     def _everything(self) -> None:

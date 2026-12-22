@@ -129,6 +129,11 @@ def _numbers(values: Sequence[str], line: int) -> tuple[float, ...]:
     return result
 
 
+def obj_name(words: str) -> str:
+    """The name on a usemtl or newmtl line. Names may hold spaces, quotes and #, so nothing is a comment there."""
+    return ' '.join(words.split())
+
+
 def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
     if len(text.encode('utf-8')) > MAX_OBJ_BYTES:
         raise ImportError('OBJ exceeds the 4 MiB small-track limit')
@@ -152,7 +157,8 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
         return target
 
     for line, raw in enumerate(text.splitlines(), 1):
-        parts = raw.partition('#')[0].split()
+        named = raw.split(None, 1)[:1] == ['usemtl']
+        parts = (raw if named else raw.partition('#')[0]).split()
         if not parts:
             continue
         kind, values = parts[0], parts[1:]
@@ -186,7 +192,7 @@ def parse_obj(text: str, *, max_faces: int = MAX_FACES) -> ObjMesh:
         elif kind == 'usemtl':
             if not values:
                 raise ImportError(f'Line {line}: missing material name')
-            material = ' '.join(values)
+            material = obj_name(raw.split(None, 1)[1])
         elif kind == 'f':
             if not 3 <= len(values) <= 64:
                 raise ImportError(f'Line {line}: face needs 3..64 corners')

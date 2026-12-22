@@ -1552,6 +1552,7 @@ class MainWindow(QMainWindow):
         elif self.audio_browser is not None:
             self.audio_browser.refresh()
         if self.game_data is not None and self.game_data.session is not session:
+            self.game_data.drop_drafts()  # They belong to the project that was just closed.
             self.game_data.close()
             self.game_data.deleteLater()
             self.game_data = None
@@ -1820,6 +1821,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _undo(self) -> None:
+        if self._importing_audio():
+            return
         self._discard_editor()
         self._commit_editor()
         self.object_inspector.materials.cancel_preview()
@@ -1836,6 +1839,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _redo(self) -> None:
+        if self._importing_audio():
+            return
         self._discard_editor()
         self._commit_editor()
         self.object_inspector.materials.cancel_preview()
@@ -1916,11 +1921,26 @@ class MainWindow(QMainWindow):
                 focus.clearFocus()
             flush_edits(self)
             self.object_inspector.research.flush()
+            if self.audio_browser is not None and self.audio_browser.isVisible():
+                self.audio_browser.flush_edits()
         finally:
             self._committing_editor = False
 
-    def _confirm_unsaved(self) -> bool:
+    def _settle_text(self) -> bool:
+        """Commits open editors; asks about game text that was typed but not applied. False: the user cancelled."""
         self._commit_editor()
+        return self.game_data is None or self.game_data.settle_drafts()
+
+    def _importing_audio(self) -> bool:
+        """An undo now could remove the entry a sample is being compressed for."""
+        if self.audio_browser is None or not self.audio_browser.importing:
+            return False
+        self.statusBar().showMessage("Wait until the Audio Browser has imported the sample", 5000)
+        return True
+
+    def _confirm_unsaved(self) -> bool:
+        if not self._settle_text():
+            return False
         if self.edit_session is None or not self.edit_session.dirty:
             return True
         answer = QMessageBox.warning(self, "Unsaved edits", "Save your project before continuing?",
@@ -1977,7 +1997,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _save_project(self, *, save_as: bool = False) -> bool:
-        self._commit_editor()
+        if not self._settle_text():
+            return False
         session = self.edit_session
         if session is None:
             return False
@@ -2007,7 +2028,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _show_export_report(self) -> None:
-        self._commit_editor()
+        if not self._settle_text():
+            return
         if self.edit_session is not None:
             dialog = ExportReportDialog(self.edit_session.export_report(), self, structural=audit_session(self.edit_session),
                                         runtime_source=self.edit_session.rom)
@@ -2134,7 +2156,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _choose_save_patch(self) -> None:
-        self._commit_editor()
+        if not self._settle_text():
+            return
         if self.edit_session is None or not self._ensure_rom_fits():
             return
         name = self.edit_session.project_path.stem if self.edit_session.project_path is not None else "DKR - edited"
@@ -2151,7 +2174,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Cannot export patch", str(error))
 
     def _choose_save_rom(self) -> None:
-        self._commit_editor()
+        if not self._settle_text():
+            return
         if self.edit_session is None or not self._ensure_rom_fits():
             return
         base = self.edit_session.rom.source_path

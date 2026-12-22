@@ -65,8 +65,8 @@ Use the Texture & Sprite Browser to edit an image's pixels separately.
 - Sprite replacements retain at least the original frame count, with validated
   sprite/tile/texture references. Billboard and vehicle-part sprite types keep
   their original type and number of slots.
-- 3D replacements retain the animation clip count and generated-normal lighting
-  layout, and provide at least the original attachment and collision-sphere
+- 3D replacements have at least the original animation clips, keep the generated-normal
+  lighting layout, and provide at least the original attachment and collision-sphere
   capacities. Target mesh/animation data and attachment vertex indexes are
   validated. This preserves those data capacities; model shapes, animation
   meaning, scripted vertex assumptions and whole-scene RAM usage still need a

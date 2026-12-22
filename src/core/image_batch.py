@@ -14,7 +14,7 @@ import numpy as np
 from src.core.image_assets import (export_png, read_png, png_flip_default, png_rows,
     sprite_canvas, split_sprite_png, replace_frame, texture_from_raw, TEXTURE_SECTIONS)
 from src.core.rom import AssetType, REV1_SHA1
-from src.core.textures import load_sprite
+from src.core.textures import load_sprite, rgba_pixels
 
 if TYPE_CHECKING:
     from src.core.editing import EditSession
@@ -171,7 +171,7 @@ def stage_image_batch(session: EditSession, manifest: Path) -> BatchImagePlan:
                 expected = (max(e["x"] + e["width"] for e in same_file), max(e["y"] + e["height"] for e in same_file))
                 if image.format != "PNG" or getattr(image, "n_frames", 1) != 1 or image.width * image.height > MAX_PIXELS or image.size != expected:
                     raise ValueError("Invalid animation sheet bounds")
-                pixels = png_rows(np.array(image.crop((x, y, x + width, y + height)).convert("RGBA"), np.uint8), flip_y=entry["flip_y"])
+                pixels = png_rows(rgba_pixels(image.crop((x, y, x + width, y + height))), flip_y=entry["flip_y"])
         else:
             pixels = read_png(path, (width, height), asset_type=section, flip_y=entry["flip_y"])
         if np.array_equal(pixels, current):

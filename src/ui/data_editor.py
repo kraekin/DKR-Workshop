@@ -14,7 +14,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from src.core import ai_behaviour, game_text, id_lists, magic_codes, menu_text, misc_tables, particles, references, tt_ghosts
@@ -423,6 +423,8 @@ class GameDataWindow(QDialog):
         self.transposed = False
         self._table_shape: tuple | None = None  # The entry and layout the table shows.
         self._thumbs: dict[tuple[str, int], QIcon | None] = {}
+        self._drafts: dict[int, str] = {}  # Game text typed but not applied, by entry.
+        self._text_entry: int | None = None  # The entry the text page shows.
         self.art = AssetArt(session)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -694,7 +696,54 @@ class GameDataWindow(QDialog):
                     self.tree.setCurrentItem(item.child(child))
                     return
 
+    # Game text that was typed but not applied ------------------------------
+
+    def _keep_draft(self) -> None:
+        """Remembers the text page's changes before it shows something else."""
+        if self._text_entry is None:
+            return
+        draft = self.text_page.pending()
+        if draft is None:
+            self._drafts.pop(self._text_entry, None)
+        else:
+            self._drafts[self._text_entry] = draft
+
+    def drop_drafts(self) -> None:
+        self._drafts.clear()
+        self._text_entry = None
+
+    def settle_drafts(self) -> bool:
+        """Asks what to do with text that was typed but not applied. False: the user wants to go on editing."""
+        self._keep_draft()
+        if not self._drafts:
+            return True
+        names = ", ".join(game_text.label(index) for index in sorted(self._drafts))
+        buttons = QMessageBox.StandardButton
+        answer = QMessageBox.question(self, "Game text not applied", f"Apply the changes you typed in game text {names}?",
+                                      buttons.Apply | buttons.Discard | buttons.Cancel, buttons.Apply)
+        if answer == buttons.Discard:
+            shown = self._text_entry
+            self.drop_drafts()
+            if self.section == AssetType.GAME_TEXT and self.index == shown and shown is not None:
+                self._show_entry()
+            return True
+        if answer != buttons.Apply:
+            return False
+        for index, script in sorted(self._drafts.items()):
+            self.select_entry(AssetType.GAME_TEXT, index)
+            self.apply_game_text(script)
+            if index in self._drafts:
+                return False  # The entry is open, and the status says what is wrong with it.
+        return True
+
+    def reject(self) -> None:
+        """Esc and the close box both end here."""
+        if self.settle_drafts():
+            super().reject()
+
     def _select(self, item: QTreeWidgetItem | None) -> None:
+        self._keep_draft()
+        self._text_entry = None
         if item is None:
             self._show_nothing()
             return
@@ -729,6 +778,8 @@ class GameDataWindow(QDialog):
 
     def _show_entry(self) -> None:
         assert self.section is not None and self.index is not None
+        self._keep_draft()
+        self._text_entry = None
         section, index = self.section, self.index
         raw = self._current(section, index)
         editable = section in SECTION_SPECS
@@ -758,7 +809,8 @@ class GameDataWindow(QDialog):
         elif editable and section == AssetType.GAME_TEXT:
             subtitle = game_text.is_subtitle(self.session.rom.section(AssetType.GAME_TEXT_TABLE), index)
             editable_text = index // game_text.PER_LANGUAGE in game_text.EDITABLE_LANGUAGES
-            self.text_page.show_entry(raw, subtitle, editable_text)
+            self.text_page.show_entry(raw, subtitle, editable_text, self._drafts.get(index))
+            self._text_entry = index
             self.pages.setCurrentWidget(self.text_page)
             found = game_text.warnings(self.session, index, raw) if editable_text else ()
             self.status.setText("\n".join(("Check: " + w for w in found)) or
@@ -1236,6 +1288,8 @@ class GameDataWindow(QDialog):
         except ValueError as error:
             self.status.setText(f"Not changed: {error}")
             return False
+        self._drafts.pop(self.index, None)
+        self._text_entry = None
         self._after_change()
         item = self.tree.currentItem()
         if item is not None and item.data(0, ROLE) == (int(AssetType.GAME_TEXT), self.index):
@@ -1293,6 +1347,9 @@ class GameDataWindow(QDialog):
         except ValueError as error:
             self.status.setText(f"Not reverted: {error}")
             return
+        if self.section == AssetType.GAME_TEXT:
+            self._drafts.pop(self.index, None)
+            self._text_entry = None
         self._after_change()
 
     def _after_change(self) -> None:

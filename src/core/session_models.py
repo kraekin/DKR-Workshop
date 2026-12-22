@@ -78,6 +78,9 @@ class ModelEdits:
         users = [d.name for d in self.database.definitions if d.model_type == 0 and index in d.model_ids]
         if users:
             raise EditError(f'{users[0]} uses model {index}; point it at another model first')
+        slot = self._list_slot(('model', index))
+        if slot:
+            raise EditError(f'{slot} uses model {index}; point that slot at another model first')
         key = AssetType.OBJECT_MODELS, index
         changes: list[object] = []
         label = f'Remove object model {index}'
@@ -92,6 +95,16 @@ class ModelEdits:
         self._push_done()
         self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, max(index - 1, 0)), None, ()
         return True
+
+    def _list_slot(self, art: tuple[str, int]) -> str:
+        """A HUD or menu slot that shows a model or level object, or ''."""
+        from src.core import id_lists
+        for schema in (id_lists.HUD, id_lists.MENU):
+            raw = self.current_asset(schema.section, 0)
+            for record in range(schema.count):
+                if schema.thumbnail(raw, record) == art:
+                    return f'{schema.title}: {schema.label(record, raw)}'
+        return ''
 
     @property
     def _stock_animation_ids(self) -> tuple[int, ...]:
@@ -196,7 +209,9 @@ class ModelEdits:
                 raise EditError('Clip list entries are stock clip IDs or clip data')
 
     def _install_clip_layout(self, model: int, layout: tuple[ClipRef, ...] | None) -> None:
-        if layout is None or layout == tuple(self.stock_clip_ids(model)):
+        # A copy starts with its source's clips, so an empty list is a change there.
+        plain = not self._original_clips(model) and layout == tuple(self.stock_clip_ids(model))
+        if layout is None or plain:
             self._clip_layouts.pop(model, None)
         else:
             self._validate_clip_layout(model, layout)
