@@ -60,8 +60,8 @@ Section 38 has 13 offsets into section 39:
   opens the level's song that way.
 - Instruments: a clickable keyboard and the list of samples.
 - Export: WAV as heard, MIDI, raw samples with key and loop points (`smpl`
-  chunk), or everything at once into a new folder. That takes a minute or two
-  for about 1,900 files and can be cancelled.
+  chunk), or everything at once into a new folder. That takes about two minutes
+  for about 1,700 files (380 MB) and can be cancelled.
 - Rendering and exporting run off the GUI thread. The audio parts of Qt load on
   first use, so a PC without them still opens the editor.
 
