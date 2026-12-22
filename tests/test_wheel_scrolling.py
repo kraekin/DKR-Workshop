@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QDateTime, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -78,6 +78,9 @@ def test_wheel_edits_only_the_focused_control(
     control = factory()
     if isinstance(control, (QSpinBox, QDoubleSpinBox, QSlider, QDial)):
         control.setValue(50)
+    if isinstance(control, QDateTimeEdit):
+        # Mid-range in every field: which one the wheel steps depends on the regional date format.
+        control.setDateTime(QDateTime(2020, 6, 15, 12, 30, 30))
     layout.addWidget(control)
     other = QLineEdit()
     layout.addWidget(other)
