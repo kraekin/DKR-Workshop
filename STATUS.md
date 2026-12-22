@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 15 of 15 (2026-12-21) — v0.30.0
+# Review fixes and data editors, Phase 15 of 15 (2026-12-21) — v0.31.0
 
 Branch `fixes-and-data-editors` (pushed to `main` up to Phase 15). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -130,7 +130,7 @@ size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
 with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
 The `editing.py` split is done (`docs/EDITING_SPLIT_PLAN.md`): 3,110 to about
 750 lines, and no behaviour changed. GitHub runs the ROM-free tests on every push.
-All planned phases are done. Next: the deferred phases, when the user starts them.
+Phases 10-15 are released as v0.31.0. All planned phases are done. Next: the deferred phases, when the user starts them.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

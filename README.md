@@ -9,7 +9,7 @@ patched ROM or a BPS/xdelta patch.
 ![Status: public beta](https://img.shields.io/badge/status-public%20beta-orange)
 
 **[Download for Windows](https://github.com/kraekin/DKR-Workshop/releases)** ·
-[What's new in v0.30.0](docs/RELEASE_NOTES_0.30.0.md) ·
+[What's new in v0.31.0](docs/RELEASE_NOTES_0.31.0.md) ·
 [Guides](#guides)
 
 You need your own **USA Rev 1 (USA 1.1, `us.v80`)** ROM. No game data is
@@ -44,24 +44,24 @@ included: all artwork is read from your ROM.
 - Edit track vertices and faces, or replace a whole track with your own model from Blender (OBJ).
 - Change track materials, driving surfaces, UVs, vertex colours and render flags.
 - Edit object models and their animation clips, and import static models.
-- Add water, animated textures and pulsing lights to tracks, and set which parts of a track are drawn from where. *(new)*
-- Add, replace, reorder and remove animation clips, and move them to and from Blender (glTF or OBJ sequences). *(new)*
-- Give many animated models a new mesh with its own clips, through glTF. *(new)*
-- Add new object models, and new object types based on existing ones. *(new)*
+- Add water, animated textures and pulsing lights to tracks, and set which parts of a track are drawn from where.
+- Add, replace, reorder and remove animation clips, and move them to and from Blender (glTF or OBJ sequences).
+- Give many animated models a new mesh with its own clips, through glTF.
+- Add new object models, and new object types based on existing ones.
 
 **Artwork**
 
 - Swap textures and sprites through PNG, one at a time or in batches, including animation sheets.
-- Resize textures, change their format, transparency, clamping and frames, and add new 2D textures and sprites. *(new)*
+- Resize textures, change their format, transparency, clamping and frames, and add new 2D textures and sprites.
 - Edit sprite anchors, frame tables and frame timing.
 
 **Audio** (Edit → Audio Browser…)
 
-- Listen to every song, instrument and sound effect, mute channels, and hear a level's music with its own settings. *(new)*
-- Import your own songs from MIDI, choose a game instrument for each part, and use them in any level. *(new)*
-- Replace or add instruments and sound effects from WAV files, and change their volume, tuning, key ranges and fades. *(new)*
-- Change song volume and tempo, engine sounds and reverb. *(new)*
-- Export songs as WAV or MIDI, and sounds and samples as WAV. *(new)*
+- Listen to every song, instrument and sound effect, mute channels, and hear a level's music with its own settings.
+- Import your own songs from MIDI, choose a game instrument for each part, and use them in any level.
+- Replace or add instruments and sound effects from WAV files, and change their volume, tuning, key ranges and fades.
+- Change song volume and tempo, engine sounds and reverb.
+- Export songs as WAV or MIDI, and sounds and samples as WAV.
 
 **Game data** (Edit → Game Data…)
 
@@ -74,13 +74,10 @@ included: all artwork is read from your ROM.
 Textures and sprites are chosen from a picture picker, and other references
 (texts, objects, levels, particles) from named lists, so you rarely type an ID.
 
-Items marked *(new)* were added after v0.30.0. Until the next release, they
-need the [source version](#from-source).
-
 **Saving and sharing**
 
 - A project file keeps all your edits. Undo history lasts until you close the project.
-- Each save is checked by opening it again, so a bad save can't replace a good one. *(new)*
+- Each save is checked by opening it again, so a bad save can't replace a good one.
 - Export an edited ROM, or a BPS or xdelta patch. Every export is checked against the game's limits, and a report lists what changed.
 - The ROM can optionally grow to 16 or 32 MiB when your edits need the room.
 
