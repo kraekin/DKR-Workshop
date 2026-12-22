@@ -11,6 +11,7 @@ import struct
 import tempfile
 import zlib
 
+from src.core.compression import CompressionError, audit_inplace_rare
 from src.core.edit_common import EditError
 from src.core.export_report import ExportReport
 from src.core.rom import LUT_END, LUT_START, RomImage, parse_asset_lut
@@ -19,6 +20,12 @@ from src.core.rom import LUT_END, LUT_START, RomImage, parse_asset_lut
 def compress_asset(raw: bytes) -> bytes:
     compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
     packed = struct.pack("<IB", len(raw), 9) + compressor.compress(raw) + compressor.flush()
+    if len(packed) % 16 == 0:
+        # The game's inflater can read a byte past the end, which the padding normally covers.
+        try:
+            audit_inplace_rare(packed, workspace=len(raw) + len(packed) + 0x100, slack=len(packed) + 0x100)
+        except CompressionError:
+            packed += bytes(16)
     return packed + bytes((-len(packed)) % 16)
 
 

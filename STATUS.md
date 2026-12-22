@@ -16,9 +16,9 @@ Phase 16 (`docs/FIXES_2026_12_PHASE16.md`), confirmed by the user in game:
 - First in-game test: the user got stuck in the large sign (its post fits between
   the wheels). Fixed with hidden posts around thin parts, confirmed in the retest.
 - Test ROM: `artifacts/phase16-test/DKR_phase16_solid_props.z64` (CHECKLIST.md).
-- Known, not changed: ordinary edits to an original track are packed with
-  `compress_asset`, which in rare cases makes the export stop with an "inflater
-  lookahead" message. `compress_segmented_track` avoids it.
+- Fixed afterwards: about 1 in 400 edits to a track (fewer for models and clips)
+  stopped the export with an "inflater lookahead" message. `compress_asset` now
+  adds 16 bytes when the game's inflater would read past the end.
 
 Phase 15 (`docs/FIXES_2026_12_PHASE15.md`, 6e1539a + 11f378b + 8b7e0d9), confirmed by the user in game:
 - The Audio Browser edits: MIDI import, WAV import for instruments and sound

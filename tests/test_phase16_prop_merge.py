@@ -359,3 +359,18 @@ def test_editor_controls(rom: RomImage) -> None:
     dialog.deleteLater()
     inspector.deleteLater()
     app.processEvents()
+
+
+def test_compressed_data_leaves_the_inflater_room(rom: RomImage) -> None:
+    """Track 52 with these bytes changed packs to a multiple of 16, where the inflater read past the end."""
+    import random
+    from src.core.geometry import verify_geometry_stream
+    from src.core.rom_writer import compress_asset
+    base, generator = rom.read_asset(TRACKS, 52, decompress=True), random.Random(73)
+    for _ in range(14):
+        raw = bytearray(base)
+        for _ in range(generator.randrange(1, 6)):
+            raw[generator.randrange(len(raw) // 2, len(raw))] ^= generator.randrange(1, 256)
+    packed = compress_asset(bytes(raw))
+    verify_geometry_stream(bytes(raw), packed)
+    assert packed[-16:] == bytes(16)
