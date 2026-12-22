@@ -22,6 +22,7 @@ from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupC
     ResearchChange, SectionAppendChange, TrackImportChange, change_size as _change_size)
 from src.core.edit_common import (IMAGE_APPEND_SECTIONS, TRANSLATION, WRITABLE_ASSETS, AssetKey, EditError, ObjectKey,
     checked_integer as _integer, raw_map as _raw_map)
+from src.core.edit_history import focus_change, install_change
 from src.core.edited_rom import EditedRom
 from src.core.export_builder import prepare_export
 from src.core.rom_writer import (assemble_rom as _assemble_rom, atomic_write as _atomic_write, compress_asset,
@@ -1620,7 +1621,7 @@ class EditSession:
                 self._check_list_frames(set(keys))
         except (EditError, ValueError) as error:
             for change in reversed(changes):
-                self._undo_change(change)
+                install_change(self, change, undone=True)
             raise EditError(str(error)) from error
         if not changes:
             return False
@@ -2259,124 +2260,23 @@ class EditSession:
         assert original.raw_data is not None
         return self._replace_entry(key, original.raw_data, "Revert object")
 
-    def _undo_change(self, change: object) -> None:
-        if isinstance(change, CompoundChange):
-            for item in reversed(change.changes):
-                self._undo_change(item)
-        elif isinstance(change, TrackImportChange):
-            if change.before_textures is not None:self._set_texture_pool(change.before_textures)
-            self._install_track_import(change.index,change.before,change.before_base)
-            for key, raw in change.removed_texture_edits:
-                self._install_asset(key, raw)
-        elif isinstance(change, StructureChange):
-            self._install_states(change.before)
-            self._notes = dict(change.notes_before)
-        elif isinstance(change, GroupChange):
-            self._install_maps(change.before)
-        elif isinstance(change, ResearchChange):
-            self._install_research(change.key, change.field, change.before)
-        elif isinstance(change, AssetGroupChange):
-            for key, raw in zip(change.keys, change.before):
-                self._install_asset(key, raw)
-        elif isinstance(change, AssetChange):
-            self._install_asset(change.key, change.before)
-        elif isinstance(change, SectionAppendChange):
-            self._install_section_appends(change.section, change.before)
-        elif isinstance(change, ModelAppendChange):
-            self._install_new_models(change.before)
-        elif isinstance(change, ClipLayoutChange):
-            self._install_clip_layout(change.model, change.before)
-        elif isinstance(change, AnimatedModelChange):
-            self._install_animated_model(change, undone=True)
-        elif isinstance(change, EditChange):
-            self._install(change.key[0], change.before)
-        else:
-            raise EditError(f'Unknown history entry {type(change).__name__}')
-
-    def _redo_change(self, change: object) -> None:
-        if isinstance(change, CompoundChange):
-            for item in change.changes:
-                self._redo_change(item)
-        elif isinstance(change, TrackImportChange):
-            for key, _ in change.removed_texture_edits:
-                self._assets.pop(key, None)
-            if change.after_textures is not None:self._set_texture_pool(change.after_textures)
-            self._install_track_import(change.index,change.after,change.after_base)
-        elif isinstance(change, StructureChange):
-            self._install_states(change.after)
-            self._notes = dict(change.notes_after)
-        elif isinstance(change, GroupChange):
-            self._install_maps(change.after)
-        elif isinstance(change, ResearchChange):
-            self._install_research(change.key, change.field, change.after)
-        elif isinstance(change, AssetGroupChange):
-            for key, raw in zip(change.keys, change.after):
-                self._install_asset(key, raw)
-        elif isinstance(change, AssetChange):
-            self._install_asset(change.key, change.after)
-        elif isinstance(change, SectionAppendChange):
-            self._install_section_appends(change.section, change.after)
-        elif isinstance(change, ModelAppendChange):
-            self._install_new_models(change.after)
-        elif isinstance(change, ClipLayoutChange):
-            self._install_clip_layout(change.model, change.after)
-        elif isinstance(change, AnimatedModelChange):
-            self._install_animated_model(change, undone=False)
-        elif isinstance(change, EditChange):
-            self._install(change.key[0], change.after)
-        else:
-            raise EditError(f'Unknown history entry {type(change).__name__}')
-
-    def _focus_history(self, change: object, *, undone: bool) -> ObjectKey | None:
-        """Set last_key/last_keys/last_asset_key for the step just undone or redone."""
-        self.last_maps_changed = False
-        if isinstance(change, CompoundChange):
-            maps = any(not isinstance(item, TrackImportChange) for item in change.changes)
-            result = self._focus_history(change.changes[0], undone=undone)
-            self.last_maps_changed = maps and self.last_asset_key is not None
-            return result
-        if isinstance(change,TrackImportChange):
-            self.last_asset_key,self.last_key,self.last_keys = (AssetType.LEVEL_MODELS,change.index),None,()
-            return None
-        if isinstance(change, (ClipLayoutChange, AnimatedModelChange)):
-            self.last_asset_key, self.last_key, self.last_keys = (AssetType.OBJECT_MODELS, change.model), None, ()
-            return None
-        if isinstance(change, ModelAppendChange):
-            entries = change.before if undone else change.after
-            self.last_asset_key = (AssetType.OBJECT_MODELS, self.rom.count(AssetType.OBJECT_MODELS) + max(len(entries), 1) - 1)
-            self.last_key, self.last_keys = None, ()
-            return None
-        if isinstance(change, SectionAppendChange):
-            entries = change.before if undone else change.after
-            self.last_asset_key = (change.section, self.rom.count(change.section) + max(len(entries), 1) - 1)
-            self.last_key, self.last_keys = None, ()
-            return None
-        if isinstance(change, StructureChange):
-            selection = change.selection_before if undone else change.selection_after
-            self.last_keys, self.last_key, self.last_asset_key = selection, next(iter(selection), None), None
-            return self.last_key
-        self.last_asset_key = change.key if isinstance(change, AssetChange) else change.keys[0] if isinstance(change, AssetGroupChange) else None
-        self.last_key = change.key if isinstance(change, (EditChange, ResearchChange)) else change.keys[0] if isinstance(change, GroupChange) else None
-        self.last_keys = change.keys if isinstance(change, GroupChange) else (change.key,) if isinstance(change, EditChange) else ()
-        return self.last_key
-
     def undo(self) -> ObjectKey | None:
         self._require_idle()
         if not self.can_undo:
             return None
         change = self._history[self._cursor - 1]
-        self._undo_change(change)
+        install_change(self, change, undone=True)
         self._cursor -= 1
-        return self._focus_history(change, undone=True)
+        return focus_change(self, change, undone=True)
 
     def redo(self) -> ObjectKey | None:
         self._require_idle()
         if not self.can_redo:
             return None
         change = self._history[self._cursor]
-        self._redo_change(change)
+        install_change(self, change, undone=False)
         self._cursor += 1
-        return self._focus_history(change, undone=False)
+        return focus_change(self, change, undone=False)
 
     def project_document(self, selected_level: int = 0) -> dict[str, Any]:
         from src.core.project_io import project_document
