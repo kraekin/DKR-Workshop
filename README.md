@@ -44,11 +44,15 @@ included: all artwork is read from your ROM.
 - Edit track vertices and faces, or replace a whole track with your own model from Blender (OBJ).
 - Change track materials, driving surfaces, UVs, vertex colours and render flags.
 - Edit object models and their animation clips, and import static models.
+- Add water, animated textures and pulsing lights to tracks, and set which parts of a track are drawn from where. *(new)*
+- Add, replace, reorder and remove animation clips, and move them to and from Blender (glTF or OBJ sequences). *(new)*
+- Give many animated models a new mesh with its own clips, through glTF. *(new)*
+- Add new object models, and new object types based on existing ones. *(new)*
 
 **Artwork**
 
 - Swap textures and sprites through PNG, one at a time or in batches, including animation sheets.
-- Resize textures, change their format, transparency, clamping and frames, and add new 2D textures and sprites.
+- Resize textures, change their format, transparency, clamping and frames, and add new 2D textures and sprites. *(new)*
 - Edit sprite anchors, frame tables and frame timing.
 
 **Game data** (Edit → Game Data…)
@@ -62,9 +66,13 @@ included: all artwork is read from your ROM.
 Textures and sprites are chosen from a picture picker, and other references
 (texts, objects, levels, particles) from named lists, so you rarely type an ID.
 
+Items marked *(new)* were added after v0.30.0. Until the next release, they
+need the [source version](#from-source).
+
 **Saving and sharing**
 
-- A project file keeps your edits and full undo history.
+- A project file keeps all your edits. Undo history lasts until you close the project.
+- Each save is checked by opening it again, so a bad save can't replace a good one. *(new)*
 - Export an edited ROM, or a BPS or xdelta patch. Every export is checked against the game's limits, and a report lists what changed.
 - The ROM can optionally grow to 16 or 32 MiB when your edits need the room.
 
@@ -149,7 +157,8 @@ menu.
 | Objects | Placed objects: position, parameters, raw bytes, add/duplicate/delete |
 | Settings | Level defaults: laps, vehicles, fog, sky, waves, music and references |
 | Geometry → Mesh | Track vertices and faces, linked seams, OBJ track replacement |
-| Geometry → Materials | Batch materials, shared course materials, UVs, colours, render flags |
+| Geometry → Materials | Batch materials, shared course materials, UVs, colours, render flags, water and effects |
+| Geometry → Track visibility… | Which track segments are drawn from each segment |
 | Tools → Placement | Group moves, snapping, alignment, placing on surfaces |
 | Tools → Routes | AI lanes per checkpoint and AI-node links |
 | Tools → Minimap | Generate map art, align markers, tint, PNG exchange |
@@ -158,8 +167,8 @@ menu.
 | Edit → Game Data… | MISC tables, level and object headers, particles, text, fonts |
 | Edit → Course Names… | English, German and French course names |
 | Edit → Texture & Sprite Browser… | PNG exchange, animation sheets, texture rebuilds, new textures and sprites, anchors and timing |
-| Edit → Global Object Properties… | Shared object definitions and their artwork |
-| Edit → Object Models & Animation… | Model vertices and UVs, static topology, animation clips |
+| Edit → Global Object Properties… | Shared object definitions and their artwork, new object types |
+| Edit → Object Models & Animation… | Model vertices and UVs, new meshes, animation clips, new models |
 
 ### Objects
 
@@ -183,7 +192,11 @@ menu.
 - **Scale:**
   - OBJ files use a compact **×0.01** scale. Leave Blender's import and export **Scale at 1**.
   - The editor restores the game's scale when it imports.
-- **Models:** static object models can gain new faces. Animated models keep their existing topology.
+- **Static models:** export and import OBJ. They can gain new faces.
+- **Animated models:**
+  - **Export model + clips (glTF)…** writes the model with every clip. Blender opens on the clip you had selected; the others are in the Action Editor.
+  - **Add clip…** and **Replace…** bring an animation back.
+  - **Import animated model (glTF)…** replaces the mesh and all its clips. It works for 90 of the 183 animated models. The others, racers among them, are split between moving parts and keep their mesh.
 
 See the [Blender track guide](docs/BLENDER_TRACK_GUIDE.md) for the full workflow.
 
@@ -225,7 +238,7 @@ python -m src.main --project "my-course.dkrproj"
 python -m pytest -q
 ```
 
-- **ROM tests:** ROM integration tests use an original ROM placed in the project folder, and skip without one.
+- **ROM tests:** most tests use an original ROM placed in the project folder, and skip without one. About 550 run without it.
 - **Decomp cross-checks:** these read `research/Diddy-Kong-Racing`, or the folder in `DKR_DECOMP`.
 - **Optional checks:** these use `DKR_SAMPLES` and `DKR_BIZHAWK_LUA`.
 - **Dependencies:** runtime versions are pinned in `requirements.txt`. The full hashed Windows toolchain is locked in `pylock.toml`; see [dependency locks](docs/WINDOWS_BUILDS.md#dependency-locks).
