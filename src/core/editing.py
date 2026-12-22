@@ -1,30 +1,32 @@
 """Lossless object/header/material edits, projects and ROM rebuilding, without Qt/GL.
 
 Layouts: include/level_object_entries.h, buildObjectMap.cpp, asset_loading.c.
-Compression: DKRCompression.cpp. Checksums: local tools/n64crc.c:92-163.
+Undo records are in edit_changes.py; ROM assembly and file writes in rom_writer.py.
 """
 from __future__ import annotations
 
 # SHA-1 preserves legacy ROM/project identifiers, never authentication. See docs/HASHING_SAFETY.md.
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import os
 import struct
-import tempfile
 from typing import Any
 from collections.abc import Callable
 
 import numpy as np
-import zlib
 
+from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupChange, AssetKey, ClipLayoutChange, ClipRef,
+    CompoundChange, EditChange, EditError, GroupChange, GroupPreview, ModelAppendChange, MovePreview, ObjectKey,
+    ResearchChange, SectionAppendChange, TrackImportChange, change_size as _change_size)
+from src.core.rom_writer import (assemble_rom as _assemble_rom, atomic_write as _atomic_write, compress_asset,
+    compress_object_map, n64_checksums)
 from src.core.objects import LevelObject, ObjectDatabase, ObjectMap, load_object_database, load_object_map
 from src.core.object_models import AnimationClip, ObjectModel
 from src.core import animation_clips
 from src.core.object_dependencies import DefinitionUse, definition_dependencies
-from src.core.rom import INDEX_TABLES, AssetTable, AssetType, LUT_END, LUT_START, REV1_SHA1, RomImage, parse_asset_lut
+from src.core.rom import INDEX_TABLES, AssetTable, AssetType, REV1_SHA1, RomImage
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS, SectionSpec, rebuild_indexed
 from src.core.misc_tables import register_misc
 
@@ -81,8 +83,6 @@ from src.core.global_objects import (ObjectResources, GlobalObjectPlan,
 from src.core.model_editing import (MODEL_ASSETS, ModelPlan, validate_asset as validate_object_art,
     prepare_sections as prepare_object_art, plan_models)
 
-ObjectKey = tuple[int, int]
-AssetKey = tuple[AssetType, int]
 # Writable assets require format-specific validation before installation.
 WRITABLE_FIXED_ASSETS: frozenset[AssetType] = frozenset({AssetType.LEVEL_HEADERS, AssetType.OBJECTS})
 # Sections that take new entries through the image editor (not SECTION_SPECS).
@@ -91,258 +91,18 @@ TRANSLATION = AssetType.LEVEL_OBJECT_TRANSLATION_TABLE  # Object IDs of new obje
 WRITABLE_ASSETS = WRITABLE_FIXED_ASSETS | {AssetType.LEVEL_MODELS, AssetType.LEVEL_NAMES} | IMAGE_SECTIONS | MODEL_ASSETS
 
 
-class EditError(ValueError):
-    """Invalid edit, project or export destination."""
-
-
 def _integer(value: object, minimum: int, maximum: int) -> int:
     if type(value) is not int or not minimum <= value <= maximum:
         raise EditError(f"Value must be an integer in {minimum}..{maximum}")
     return value
 
 
-def compress_asset(raw: bytes) -> bytes:
-    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
-    packed = struct.pack("<IB", len(raw), 9) + compressor.compress(raw) + compressor.flush()
-    return packed + bytes((-len(packed)) % 16)
-
-
-def compress_object_map(raw: bytes) -> bytes:
-    return compress_asset(raw)
-
-
-def n64_checksums(data: bytes | bytearray) -> tuple[int, int]:
-    """Unsigned32 port of local n64crc.c; detect CIC from the preserved bootcode."""
-    if len(data) < 0x101000:
-        raise EditError("ROM is too short for N64 checksum verification")
-    cic = {0x6170A4A1: 6101, 0x90BB6CB5: 6102, 0x0B050EE0: 6103,
-           0x98BC2C86: 6105, 0xACC8580A: 6106}.get(zlib.crc32(data[0x40:0x1000]))
-    seeds = {6101: 0xF8CA4DDC, 6102: 0xF8CA4DDC, 6103: 0xA3886759,
-             6105: 0xDF26F436, 6106: 0x1FEA617A}
-    if cic not in seeds:
-        raise EditError("Unrecognized N64 bootcode/CIC")
-    mask = 0xFFFFFFFF
-    t1 = t2 = t3 = t4 = t5 = t6 = seeds[cic]
-    for index, (word,) in enumerate(struct.iter_unpack(">I", data[0x1000:0x101000])):
-        total = t6 + word
-        if total > mask:
-            t4 = (t4 + 1) & mask
-        t6 = total & mask
-        t3 ^= word
-        shift = word & 31
-        rotated = ((word << shift) | (word >> ((32 - shift) & 31))) & mask
-        t5 = (t5 + rotated) & mask
-        t2 ^= rotated if t2 > word else t6 ^ word
-        extra = struct.unpack_from(">I", data, 0x750 + ((0x1000 + index * 4) & 255))[0] if cic == 6105 else t5
-        t1 = (t1 + (extra ^ word)) & mask
-    if cic == 6103:
-        return ((t6 ^ t4) + t3) & mask, ((t5 ^ t2) + t1) & mask
-    if cic == 6106:
-        return ((t6 * t4) + t3) & mask, ((t5 * t2) + t1) & mask
-    return t6 ^ t4 ^ t3, t5 ^ t2 ^ t1
-
-
 def _raw_map(model: ObjectMap) -> bytes:
     return model.header + b"".join(obj.raw_data or b"" for obj in model.objects) + model.padding
 
 
-def _assemble_rom(rom: RomImage, sections: tuple[bytes, ...], report: ExportReport) -> bytes:
-    """Shared bounded byte assembly; callers separately authorize asset changes.
-
-    The result has the report's ROM size. Growing past the original size adds
-    0xFF bytes after the original end, matching the original padding.
-    """
-    if not report.can_export:
-        raise EditError('; '.join(report.errors))
-    size = report.rom_bytes or len(rom.data)
-    if size < len(rom.data) or size % 4:
-        raise EditError("Invalid exported ROM size")
-    blob = b''.join(sections)
-    end = LUT_END+len(blob)
-    old_end = rom.sections[-1].end
-    if end > size or any(value not in (0, 255) for value in rom.data[old_end:end]):
-        raise EditError("Edited assets exceed the ROM's available padding")
-    if size > len(rom.data) and any(value not in (0, 255) for value in rom.data[old_end:]):
-        raise EditError("The original ROM has data after its assets; it cannot be grown")
-    result = bytearray(rom.data) + b'\xff' * (size - len(rom.data))
-    result[LUT_END:end] = blob
-    if end < old_end:
-        # Shrunk assets: refill the freed tail with the ROM's own padding byte.
-        fill = rom.data[old_end] if old_end < len(rom.data) else 0xFF
-        result[end:old_end] = bytes([fill]) * (old_end - end)
-    relative = [0]
-    for section in sections:
-        relative.append(relative[-1]+len(section))
-    struct.pack_into('>'+str(len(relative))+'I', result, LUT_START+4, *relative)
-    struct.pack_into('>2I', result, 0x10, *n64_checksums(result))
-    spans = parse_asset_lut(result, LUT_START, LUT_END)
-    for span, expected in zip(spans, sections):
-        if result[span.start:span.end] != expected:
-            raise EditError('ROM export section validation failed')
-    return bytes(result)
-
-
-def _atomic_write(path: Path, payload: bytes, base_path: Path | None,
-                  check: Callable[[Path], object] | None = None) -> Path:
-    destination = path.resolve()
-    if base_path is not None and destination == base_path.resolve():
-        raise EditError("Choose a new file; the original ROM is read-only")
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".dkr-", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(payload)
-            # Reach the disk before the swap so a crash cannot leave a truncated file.
-            stream.flush()
-            os.fsync(stream.fileno())
-        if check is not None:
-            check(temporary)  # Raises to keep the file that is already there.
-        temporary.replace(destination)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    return destination
-
-
-@dataclass(frozen=True)
-class EditChange:
-    key: ObjectKey
-    before: bytes
-    after: bytes
-    label: str
-
-
-@dataclass(frozen=True)
-class MovePreview:
-    key: ObjectKey
-    before: bytes
-
-
-@dataclass(frozen=True)
-class AssetChange:
-    key: AssetKey
-    before: bytes
-    after: bytes
-    label: str
-
-
-@dataclass(frozen=True)
-class AssetGroupChange:
-    keys: tuple[AssetKey, ...]
-    before: tuple[bytes, ...]
-    after: tuple[bytes, ...]
-    label: str
-
-
-@dataclass(frozen=True)
-class TrackImportChange:
-    index: int
-    before: bytes
-    before_base: bytes | None
-    after: bytes
-    after_base: bytes | None
-    label: str
-    before_textures: tuple[bytes, ...] | None = None
-    after_textures: tuple[bytes, ...] | None = None
-    removed_texture_edits: tuple[tuple[AssetKey, bytes], ...] = ()
-
-
-@dataclass(frozen=True)
-class SectionAppendChange:
-    """New entries appended to a registered data section (section_writer)."""
-    section: AssetType
-    before: tuple[bytes, ...]
-    after: tuple[bytes, ...]
-    label: str
-
-
-@dataclass(frozen=True)
-class ModelAppendChange:
-    """New object models: each a copy of the stock static model at that position (object_types)."""
-    before: tuple[int, ...]
-    after: tuple[int, ...]
-    label: str
-
-
-ClipRef = int | bytes  # A stock clip (animation asset ID) or new clip data.
-
-
-@dataclass(frozen=True)
-class ClipLayoutChange:
-    """One model's clip list (animation_clips); None is the stock list."""
-    model: int
-    before: tuple[ClipRef, ...] | None
-    after: tuple[ClipRef, ...] | None
-    label: str
-
-
-@dataclass(frozen=True)
-class AnimatedModelChange:
-    """New topology and vertex groups of an animated model together with its clips."""
-    model: int
-    before: bytes
-    before_clips: tuple[ClipRef, ...] | None
-    clip_edits: tuple[tuple[int, bytes], ...]  # In-place edits of the model's stock clips, dropped by the rebuild.
-    after: bytes
-    after_clips: tuple[ClipRef, ...] | None
-    label: str
-
-
-@dataclass(frozen=True)
-class CompoundChange:
-    """Several recorded changes undone and redone as one step (first change leads)."""
-    changes: tuple[object, ...]
-    label: str
-
-
-@dataclass(frozen=True)
-class GroupChange:
-    keys: tuple[ObjectKey, ...]
-    before: tuple[tuple[int, bytes], ...]
-    after: tuple[tuple[int, bytes], ...]
-    label: str
-
-
-@dataclass(frozen=True)
-class GroupPreview:
-    keys: tuple[ObjectKey, ...]
-    before: tuple[tuple[int, bytes], ...]
-    label: str
-
-
-@dataclass(frozen=True)
-class ResearchChange:
-    key: ObjectKey | None
-    field: str
-    before: FieldNote | str
-    after: FieldNote | str
-    label: str
-
-
 # Undo history keeps whole asset copies; drop the oldest steps beyond this many bytes.
 HISTORY_BUDGET = 256 * 1024 * 1024
-
-
-def _change_size(change: object) -> int:
-    """Approximate bytes held by one history entry (shared buffers counted once)."""
-    seen: set[int] = set()
-    total = 0
-    stack = [change]
-    while stack:
-        item = stack.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
-        if isinstance(item, (bytes, bytearray)):
-            total += len(item)
-        elif isinstance(item, (tuple, list)):
-            stack.extend(item)
-        elif isinstance(item, dict):
-            stack.extend(item.values())
-        elif hasattr(item, '__dataclass_fields__'):
-            stack.extend(getattr(item, name) for name in item.__dataclass_fields__)
-    return total
 
 
 class EditSession:
