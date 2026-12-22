@@ -24,6 +24,7 @@ from src.core.track_import import COMPILER_VERSION, validate_import_runtime
 from src.core.track_controllers import Controller, find_controllers
 from src.core.track_segments import import_project_version, compress_segmented_track, track_budget_issues
 from src.core.track_artwork import texture_pool_refs
+from src.core.prop_merge import stacking_warnings
 
 
 class TrackEdits:
@@ -91,15 +92,16 @@ class TrackEdits:
         return import_project_version(self.original_asset(AssetType.LEVEL_MODELS,index),baseline,
             self.material_references,self.minimap_references,self.baseline_compiler(baseline)!=COMPILER_VERSION)
 
-    def track_budget(self, raw: bytes) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Draw-command and main-memory errors/warnings for an imported track."""
-        cached = self._track_budget_cache.get(raw)
+    def track_budget(self, index: int, raw: bytes) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Draw-command, main-memory and stacking errors/warnings for a track imported over model `index`."""
+        cached = self._track_budget_cache.get((index, raw))
         if cached is None:
             model = LevelModel.from_bytes(raw)
-            cached = track_budget_issues(model, validate_import_runtime(model).byte_size)
+            errors, warnings = track_budget_issues(model, validate_import_runtime(model).byte_size)
+            cached = errors, warnings + stacking_warnings(model, LevelModel.from_bytes(self.original_asset(AssetType.LEVEL_MODELS, index)))
             if len(self._track_budget_cache) > 8:
                 self._track_budget_cache.clear()
-            self._track_budget_cache[raw] = cached
+            self._track_budget_cache[index, raw] = cached
         return cached
 
     def preview_track_import(self, index: int, raw: bytes, *, textures: tuple[bytes, ...] = ()) -> ExportReport:
@@ -146,7 +148,7 @@ class TrackEdits:
         current_report = replace(current_report, errors=tuple(e for e in current_report.errors if not e.startswith(label)),
             warnings=tuple(w for w in current_report.warnings if not w.startswith(label)))
         report = report.retain_validation_errors(current_report, previous_layout_errors)
-        track_errors, track_warnings = self.track_budget(raw)
+        track_errors, track_warnings = self.track_budget(index, raw)
         report = replace(report, errors=report.errors+tuple(label+e for e in track_errors),
             warnings=tuple(dict.fromkeys((*report.warnings,*current_report.warnings,*(label+w for w in track_warnings)))))
         if not report.can_export:

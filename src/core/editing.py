@@ -97,7 +97,7 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
         # Compiler version of imported baselines made by another compiler
         # version (from projects). Missing entries are COMPILER_VERSION.
         self._baseline_compilers: dict[bytes, int] = {}
-        self._track_budget_cache: dict[bytes, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+        self._track_budget_cache: dict[tuple[int, bytes], tuple[tuple[str, ...], tuple[str, ...]]] = {}
         self._custom_textures: tuple[bytes, ...] = ()
         # Entries appended to registered data sections, after the ROM's own.
         self._section_appends: dict[AssetType, tuple[bytes, ...]] = {}
@@ -122,6 +122,7 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
         self._material_refs: tuple[TextureReference, ...] | None = None
         self._minimap_refs: tuple[SpriteReference, ...] | None = None
         self._asset_packed_cache: dict[AssetKey, tuple[bytes, bytes]] = {}
+        self._export_track_cache: dict[int, tuple[bytes, bytes]] = {}  # Imported tracks before and after re-batching.
         self._image_originals: dict[AssetKey, bytes] = {}
         self._image_uses: ImageUses | None = None
         self._definition_uses: dict[int, DefinitionUse] | None = None
@@ -207,7 +208,8 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
         for header in range(self.rom.count(AssetType.OBJECTS), self.object_header_count):
             digest.update(struct.pack('>III', 0xFFFFFFFA, header, self._object_type_sources.get(header, -1)))
         for map_id in sorted(self._structures):
-            digest.update(struct.pack('>II', map_id, self._next_identity.get(map_id, len(self.original_map(map_id).objects))))
+            # Not the next free number: it stays used after an undo, which is no unsaved change.
+            digest.update(struct.pack('>II', map_id, len(self._structures[map_id])))
             for identity in self._structures[map_id]:
                 template = identity.template
                 digest.update(struct.pack('>4i', identity.value, template.object_id,

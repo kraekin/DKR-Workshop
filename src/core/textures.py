@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import IntEnum
 import math
+from pathlib import Path
 import struct
 
 import numpy as np
@@ -40,6 +41,14 @@ class TextureFormat(IntEnum):
 
 BITS: dict[TextureFormat, int] = dict(zip(TextureFormat, (32, 16, 8, 4, 16, 8, 4, 4, 8)))
 Pixels = NDArray[np.uint8]
+
+
+def open_image(path: Path) -> Image.Image:
+    """Image.open, with Pillow's refusal of enormous pictures as an error the windows show."""
+    try:
+        return Image.open(path)
+    except Image.DecompressionBombError as error:
+        raise TextureError(f"{path.name} has far too many pixels") from error
 
 
 def rgba_pixels(image: Image.Image) -> Pixels:

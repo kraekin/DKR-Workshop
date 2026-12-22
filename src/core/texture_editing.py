@@ -50,6 +50,7 @@ FORMAT_NOTES = {
 ALPHA_MODES = ("Opaque", "Cutout", "Blend")
 TMEM_BYTES = 4096
 MAX_FRAMES = 255
+SURFACE_FRAMES = 64  # Tracks and models keep the place in an animation in 8 bits, a quarter frame each (tracks.c:1300-1308).
 MAX_SPRITE_ASSET = 512
 MAX_SPRITE_TILES = 255
 MAX_NEW_TEXTURES = 1024

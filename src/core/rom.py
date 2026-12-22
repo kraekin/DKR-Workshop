@@ -266,6 +266,8 @@ def read_json(path: Path, *, root: Path | None = None) -> JsonObject:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError) as error:
         raise AssetError(f"Invalid JSON in {path.name}: {error}") from error
+    except RecursionError as error:
+        raise AssetError(f"{path.name} is nested too deeply") from error
     if not isinstance(value, dict):
         raise AssetError(f"Expected a JSON object in {path.name}")
     return value

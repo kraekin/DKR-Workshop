@@ -123,7 +123,7 @@ def read_midi(data: bytes) -> MidiFile:
             at = stop
             continue
         found += 1
-        tick = status = 0
+        tick = status = running = 0
         name = ""
         while at < stop:
             delta, at = _variable(data, at, stop)
@@ -136,6 +136,8 @@ def read_midi(data: bytes) -> MidiFile:
             if data[at] & 0x80:
                 status = data[at]
                 at += 1
+                if status < 0xF0:
+                    running = status
             if status in (0xF0, 0xF7, 0xFF):
                 meta = -1
                 if status == 0xFF:
@@ -148,7 +150,9 @@ def read_midi(data: bytes) -> MidiFile:
                 if at + length > stop:
                     raise AudioError("The MIDI file is damaged")
                 at += length
-                status = 0
+                if status != 0xFF:
+                    running = 0
+                status = running  # Meta events should end running status too, but some programs go on with it.
                 if meta == 0x51 and len(body) == 3 and any(body):
                     tempos.append((tick, int.from_bytes(body, "big")))
                 elif meta == 0x58 and len(body) >= 2 and tick == 0 and body[0] and body[1] <= 6:

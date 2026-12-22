@@ -40,7 +40,10 @@ Its 19 medium bugs were also each reproduced and fixed
   the right choice or entry.
 Later fix: nine of the ten racer portrait names in Game Data's HUD list were wrong
 (found with the big combined test ROM); they now match the pictures.
-The minor findings (27-38) are not fixed yet; reproduce each one before fixing it.
+The minor findings (27-38) were reproduced with failing tests too and are fixed
+(`tests/test_review2_low.py`, `tests/test_review2_low_ui.py`). Two are now warnings, because the limit is
+the game's: more than 10 stacked surfaces in an imported track, and more than 64 frames
+in a 3D texture. Exports move the animators of old imports whose draw batches are split.
 
 Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), waiting for the user's in-game test:
 - Edit → T.T. Ghosts: watch, drag, retime, import and export the 20 staff runs, and

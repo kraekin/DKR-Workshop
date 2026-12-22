@@ -183,7 +183,7 @@ def test_preview_and_export_report_budget_warnings(rom: RomImage) -> None:
     report = s.preview_track_import(5, big.raw)
     assert report.can_export and not any(w.startswith('Track model 5:') for w in report.warnings)
     s.import_track(5, big.raw)
-    budget = s.track_budget(big.raw)
+    budget = s.track_budget(5, big.raw)
     assert budget == track_budget_issues(LevelModel.from_bytes(big.raw), big.runtime_bytes)
 
 

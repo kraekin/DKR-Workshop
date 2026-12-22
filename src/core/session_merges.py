@@ -7,6 +7,7 @@ and leaves it out of the object map.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import struct
 
@@ -17,8 +18,9 @@ from src.core.object_models import model_instances
 from src.core.object_structure import rebuild
 from src.core.objects import LevelObject
 from src.core.prop_merge import SCENERY, MergeError, MergeResult, Prop, merge_props
+from src.core.render_batches import rebatch_track, rebatched_batches
 from src.core.rom import AssetType
-from src.core.track_controllers import (ANIMATOR, TEXSCROLL, animator_batch, retarget_entry, scroll_slot, segment_at)
+from src.core.track_controllers import (ANIMATOR, TEXSCROLL, Controller, animator_batch, retarget_entry, scroll_slot, segment_at)
 
 LIT_OBJECT = 95  # BHV_DYNAMIC_LIGHT_OBJECT_2: only shows its model.
 MERGEABLE = frozenset((SCENERY, LIT_OBJECT))
@@ -113,14 +115,19 @@ class MergeEdits:
     def export_track(self, index: int) -> bytes:
         """A track model as it is exported, before any prop is merged."""
         raw = self.current_asset(AssetType.LEVEL_MODELS, index)
-        if index in self._track_imports:
-            from src.core.render_batches import rebatch_track
-            raw = rebatch_track(raw, segmented=self.track_import_version(index) == 10)
-        return raw
+        if index not in self._track_imports:
+            return raw
+        cached = self._export_track_cache.get(index)
+        if cached is None or cached[0] != raw:
+            cached = self._export_track_cache[index] = raw, rebatch_track(raw, segmented=self.track_import_version(index) == 10)
+        return cached[1]
 
     def merge_plan(self) -> MergePlan:
-        """Every merge applied to the current tracks. Always starts from the unmerged track."""
-        if not self._merges:
+        """Every merge applied to the current tracks. Always starts from the unmerged track.
+
+        Also moves the animators of old imported tracks whose batches the export has to split.
+        """
+        if not self._merges and not self._track_imports:
             return MergePlan()
         signature = self._signature()
         if self._merge_cache is None or self._merge_cache[0] != signature:
@@ -144,14 +151,30 @@ class MergeEdits:
         tracks: dict[int, MergeResult] = {}
         notes: dict[int, tuple[str, ...]] = {}
         entries: dict[ObjectKey, bytes] = {}
-        for index, objects in sorted(by_track.items()):
+        for index in sorted(by_track.keys() | self._track_imports.keys()):
+            objects = by_track.get(index, [])
             raw = self.export_track(index)
+            split = raw != self.current_asset(AssetType.LEVEL_MODELS, index)
+            if not objects and not split:
+                continue
             model = LevelModel.from_bytes(raw, model_id=index)
             controllers = self.track_controllers(index)
+            before = self.track_model(index) if split else model
+            moved = rebatched_batches(before, model) if split else {}
+            if split:
+                warnings += self._split_warnings(index, controllers, before, model, moved)
+            if not objects:
+                try:
+                    self._retarget_controllers(controllers, before, model, moved, False, entries)
+                except MergeError as error:
+                    errors.append(f'Track model {index}: {error}.')
+                continue
             scrolled = {scroll_slot(model, c.value) for c in controllers if c.kind == TEXSCROLL}
             try:
                 merged = merge_props(raw, [self._merge_prop(obj) for obj in objects], self.material_references, scrolled)
-                self._retarget_controllers(controllers, model, merged, entries)
+                for segment, numbers in merged.batch_map.items():
+                    moved[segment] = tuple(numbers[b] for b in moved.get(segment, range(len(numbers))))
+                self._retarget_controllers(controllers, before, LevelModel.from_bytes(merged.raw), moved, bool(merged.new_textures), entries)
             except MergeError as error:
                 errors.append(f'Track model {index}: {error}.')
                 continue
@@ -173,12 +196,27 @@ class MergeEdits:
             maps[map_id] = rebuild(self, map_id, tuple(entries.get(obj.key, obj.raw_data) for obj in objects if obj.index not in gone))
             map_notes[map_id] = (
                 *(f'{obj.index}: {obj.definition.name} is part of the track instead of an object' for obj in objects if obj.index in gone),
-                *(f'{obj.index}: {obj.definition.name} follows its surface in the merged track' for obj in objects if obj.key in entries))
+                *(f'{obj.index}: {obj.definition.name} follows its surface in the exported track' for obj in objects if obj.key in entries))
         return MergePlan(tracks, maps, notes, map_notes, tuple(dict.fromkeys(errors)), tuple(dict.fromkeys(warnings)))
 
-    def _retarget_controllers(self, controllers, before: LevelModel, merged: MergeResult, entries: dict[ObjectKey, bytes]) -> None:
-        """Keep every animator and texture scroller on the surface it moved before the merge."""
-        after = LevelModel.from_bytes(merged.raw)
+    def _split_warnings(self, index: int, controllers: Sequence[Controller], before: LevelModel, after: LevelModel,
+                        moved: Mapping[int, tuple[int, ...]]) -> list[str]:
+        """One animator moves one batch, so the rest of a batch that had to be split stands still."""
+        found = []
+        for item in controllers:
+            target = animator_batch(before, item.position, item.value) if item.kind == ANIMATOR else None
+            if target is None:
+                continue
+            segment, batch = target
+            numbers = (*moved[segment], len(after.segments[segment].batches))
+            if numbers[batch + 1] - numbers[batch] > 1:
+                found.append(f'Track model {index}: {item.label} moves only part of its surface, because this older import has '
+                             'draw batches that are too large for the game. Import the track again.')
+        return found
+
+    def _retarget_controllers(self, controllers: Sequence[Controller], before: LevelModel, after: LevelModel,
+                              moved: Mapping[int, tuple[int, ...]], new_textures: bool, entries: dict[ObjectKey, bytes]) -> None:
+        """Keep every animator and texture scroller on the surface it moves in the editor."""
         for item in controllers:
             if item.kind == ANIMATOR:
                 target = animator_batch(before, item.position, item.value)
@@ -188,14 +226,14 @@ class MergeEdits:
                     raise MergeError(f'{item.label} would start moving a surface')
                 if segment_at(after, item.position) != target[0]:
                     raise MergeError(f'{item.label} would move another surface, because the prop makes segment {target[0]} larger')
-                value = merged.batch_map[target[0]][target[1]] if target[0] in merged.batch_map else target[1]
+                value = moved[target[0]][target[1]] if target[0] in moved else target[1]
                 if value == item.value:
                     continue
                 if value > 127:
                     raise MergeError(f'{item.label} can\'t reach its surface any more')
             else:
                 value = scroll_slot(before, item.value)
-                if value == item.value or not merged.new_textures:
+                if value == item.value or not new_textures:
                     continue
             raw = retarget_entry(self.object(item.key).raw_data or b'', item.kind, value)
             if entries.setdefault(item.key, raw) != raw:

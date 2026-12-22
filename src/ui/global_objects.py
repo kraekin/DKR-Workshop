@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import struct
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QHeaderView, QSplitter,
     QPushButton, QPlainTextEdit, QTabWidget, QDialogButtonBox, QComboBox, QSizePolicy)
@@ -139,6 +140,8 @@ class GlobalObjectsDialog(DraftDialog):
         self.undo.clicked.connect(lambda: self._history(False))
         self.redo = QPushButton('Redo project edit', self)
         self.redo.clicked.connect(lambda: self._history(True))
+        for keys, back in ((QKeySequence.StandardKey.Undo, False), (QKeySequence.StandardKey.Redo, True)):
+            QShortcut(QKeySequence(keys), self).activated.connect(lambda redo=back: self._history(redo))
         bottom.addWidget(self.undo)
         bottom.addWidget(self.redo)
         bottom.addStretch(1)

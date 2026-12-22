@@ -7,6 +7,7 @@ import struct
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal, QModelIndex
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
     QPushButton, QSlider, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem,
@@ -242,6 +243,8 @@ class ModelEditorDialog(DraftDialog):
         self.undo.clicked.connect(lambda: self._history(False))
         self.redo = QPushButton('Redo project edit', self)
         self.redo.clicked.connect(lambda: self._history(True))
+        for keys, back in ((QKeySequence.StandardKey.Undo, False), (QKeySequence.StandardKey.Redo, True)):
+            QShortcut(QKeySequence(keys), self).activated.connect(lambda redo=back: self._history(redo))
         bottom.addWidget(self.undo)
         bottom.addWidget(self.redo)
         bottom.addStretch(1)

@@ -47,6 +47,8 @@ class _Voice:
     base_ratio: float
     end: float = math.inf
     released: bool = False
+    held: bool = False  # By the pedal (AL_PHASE_SUSTAIN).
+    let_go: bool = False  # Its key is up, but the pedal holds it (AL_PHASE_SUSTREL).
     gain: int = 0  # Current envelope target (0-127).
     attack_end: float = 0.0
     segment_end: float = 0.0
@@ -65,6 +67,7 @@ class _Channel:
     mix: int = 0
     bend: float = 1.0
     bend_range: int = 200
+    pedal: bool = False
 
 
 class Waves:
@@ -296,6 +299,7 @@ class _SongPlayer:
         voice = _Voice(sound, now, event.channel, event.a, event.b, cents_ratio(cents))
         voice.gain, voice.attack_end = envelope.attack_volume, now + envelope.attack
         voice.segment_end = voice.attack_end
+        voice.held = channel.pedal
         voice.volumes.append((now, self.level(voice), envelope.attack))
         voice.ratios.append((now, voice.base_ratio * channel.bend))
         voice.pans.append((now, self.pan(voice)))
@@ -310,6 +314,22 @@ class _SongPlayer:
 
     def pan(self, voice: _Voice) -> int:
         return min(max(self.channels[voice.channel].pan - 64 + voice.sound.pan, 0), 127)
+
+    def note_off(self, voice: _Voice, now: float) -> None:
+        """csplayer.c, AL_MIDI_NoteOff: the pedal keeps a note going after its key is up."""
+        if voice.held:
+            voice.let_go = True
+        else:
+            self.release(voice, now)
+
+    def pedal(self, channel: _Channel, voices: list[_Voice], down: bool, now: float) -> None:
+        """csplayer.c, AL_MIDI_SUSTAIN_CTRL."""
+        channel.pedal = down
+        for voice in voices:
+            if voice.let_go and not down:
+                self.release(voice, now)
+            elif not voice.let_go:
+                voice.held = down
 
     def release(self, voice: _Voice, now: float) -> None:
         if voice.released:
@@ -340,6 +360,8 @@ class _SongPlayer:
             channel.pan = event.b
             for voice in voices:
                 voice.pans.append((now, self.pan(voice)))
+        elif event.kind == sequence.CONTROL and event.a == 64:
+            self.pedal(channel, voices, event.b > 63, now)
         elif event.kind == sequence.CONTROL and event.a == 91:
             channel.mix = min(event.b, 127)
             for voice in voices:
@@ -373,7 +395,7 @@ def render_song(audio: AudioData, index: int, *, passes: int = 1, muted: frozens
             at, _, voice = heapq.heappop(ends)
             advance(at)
             player.update(now)
-            player.release(voice, now)
+            player.note_off(voice, now)
 
     for number, event in enumerate(sequence.events(song, passes=None if info.loops else 1)):
         if number % 256 == 0:

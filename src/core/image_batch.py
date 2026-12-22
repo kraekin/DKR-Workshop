@@ -116,7 +116,10 @@ def export_image_batch(session: EditSession, keys: tuple[ImageKey, ...], destina
 def stage_image_batch(session: EditSession, manifest: Path) -> BatchImagePlan:
     if manifest.stat().st_size > 8 * 1024 * 1024:
         raise ValueError("Image manifest is too large")
-    document = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    try:
+        document = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except RecursionError as error:
+        raise ValueError("The image manifest is nested too deeply") from error
     if (not isinstance(document, dict) or document.get("format") != "dkr-image-batch"
             or document.get("version") != 1 or document.get("rom_sha1") != REV1_SHA1
             or document.get("layout") not in ("frames", "sheets")):

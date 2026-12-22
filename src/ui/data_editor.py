@@ -423,6 +423,7 @@ class GameDataWindow(QDialog):
         self.transposed = False
         self._table_shape: tuple | None = None  # The entry and layout the table shows.
         self._thumbs: dict[tuple[str, int], QIcon | None] = {}
+        self._thumbs_revision = session.image_revision
         self._drafts: dict[int, str] = {}  # Game text typed but not applied, by entry.
         self._text_entry: int | None = None  # The entry the text page shows.
         self.art = AssetArt(session)
@@ -764,6 +765,7 @@ class GameDataWindow(QDialog):
         self.pages.setCurrentWidget(self.hex)
         self.status.clear()
         self.revert.setEnabled(False)
+        self.add_copy.setEnabled(False)
 
     def _show_section(self, section: AssetType) -> None:
         span = self.session.rom.sections[int(section)]
@@ -775,6 +777,7 @@ class GameDataWindow(QDialog):
         self.pages.setCurrentWidget(self.hex)
         self.status.clear()
         self.revert.setEnabled(False)
+        self.add_copy.setEnabled(False)
 
     def _show_entry(self) -> None:
         assert self.section is not None and self.index is not None
@@ -1152,6 +1155,9 @@ class GameDataWindow(QDialog):
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 12)
 
     def _thumbnail(self, kind: str, ident: int) -> QIcon | None:
+        if self._thumbs_revision != self.session.image_revision:
+            self._thumbs_revision = self.session.image_revision
+            self._thumbs.clear()
         key = (kind, ident)
         if key in self._thumbs:
             return self._thumbs[key]

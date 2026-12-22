@@ -23,6 +23,7 @@ from src.core import texture_editing
 from src.core.textures import SpriteAsset
 from src.core.object_structure import validate_capacity
 from src.core import entry_limits, tt_ghosts
+from src.core.prop_merge import stacking_warnings
 from src.core.track_rebuild import runtime_track
 from src.core.track_segments import compress_segmented_track, track_budget_issues
 from src.core.track_artwork import validate_custom_texture
@@ -69,8 +70,10 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
         if index in merges.tracks:
             model = LevelModel.from_bytes(merges.tracks[index].raw)
             track_errors, track_warnings = track_budget_issues(model, runtime_track(model).byte_size)
+            if index in session._track_imports:
+                track_warnings += stacking_warnings(model, LevelModel.from_bytes(session.original_asset(AssetType.LEVEL_MODELS, index)))
         else:
-            track_errors, track_warnings = session.track_budget(session.current_asset(AssetType.LEVEL_MODELS, index))
+            track_errors, track_warnings = session.track_budget(index, session.current_asset(AssetType.LEVEL_MODELS, index))
         level_errors += tuple(f'Track model {index}: {e}' for e in track_errors)
         level_warnings += tuple(f'Track model {index}: {w}' for w in track_warnings)
     level_warnings += tuple(f'Solid object type {name}: parts of its model are too thin at its current size, so racers '
@@ -233,8 +236,7 @@ def _track_models(session: EditSession, sections: list[bytes], diffs: list[Asset
             version = session.track_import_version(index)
             overlay = raw
             if imported:
-                from src.core.render_batches import rebatch_track
-                raw = rebatch_track(raw, segmented=version == 10)
+                raw = session.export_track(index)
             split = raw != overlay
             unmerged = raw
             merged = merges.tracks.get(index)

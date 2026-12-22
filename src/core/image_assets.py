@@ -14,7 +14,7 @@ from PIL import Image, PngImagePlugin
 
 from src.core.compression import CompressionError, audit_inplace_rare, decompress_rare
 from src.core.rom import AssetType, RomImage, DecompAssets
-from src.core.textures import (rgba_pixels, Texture, TextureHeader, TextureFormat, SpriteAsset,
+from src.core.textures import (open_image, rgba_pixels, Texture, TextureHeader, TextureFormat, SpriteAsset,
     TextureError, Pixels, BITS, image_size, decode_pixels, deinterlace, load_sprite, load_texture)
 
 TEXTURE_SECTIONS = frozenset((AssetType.TEXTURES_3D, AssetType.TEXTURES_2D))
@@ -318,7 +318,7 @@ def png_rows(pixels: Pixels, *, flip_y: bool) -> Pixels:
 
 def read_png(path: Path, expected_size: tuple[int, int], *,
              asset_type: AssetType | None = None, flip_y: bool = False) -> Pixels:
-    with Image.open(path) as image:
+    with open_image(path) as image:
         if image.format != "PNG" or image.size != expected_size or getattr(image, "n_frames", 1) != 1:
             raise TextureError(f"Choose one PNG frame at the original {expected_size[0]}×{expected_size[1]} size")
         if asset_type is not None and image.info.get("dkr-asset-section") == str(int(asset_type)):

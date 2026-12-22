@@ -186,9 +186,17 @@ def decode_textbox(raw: bytes) -> tuple[Item, ...]:
     return tuple(items)
 
 
-def encode_textbox(items: tuple[Item, ...]) -> bytes:
+def encode_textbox(items: tuple[Item, ...], *, closed: bool = True) -> bytes:
+    """Entry bytes. The game always draws a line after a page's commands (game_text.c:447), whatever comes next: the
+    next page's mark, or what an older text left in the buffer. So a page that ends in no text gets an empty line.
+    closed=False leaves those out, as the editor did before.
+    """
     out = bytearray()
+    drawn = False  # The last thing written was a line.
     for item in items:
+        if closed and item.kind == "page" and not drawn:
+            out.append(0)
+        drawn = item.kind == "text"
         if item.kind == "text":
             if not item.text or item.text[0] < 13:
                 raise ValueError("A text line cannot be empty or start with a control byte")
@@ -200,6 +208,8 @@ def encode_textbox(items: tuple[Item, ...]) -> bytes:
             if len(item.args) != count or any(not 0 <= a <= 255 for a in item.args):
                 raise ValueError(f"[{item.kind}] takes {count} value(s) of 0-255")
             out += bytes((code, *item.args))
+    if closed and items and not drawn:
+        out.append(0)
     return _pad(bytes(out))
 
 
@@ -450,7 +460,7 @@ def validate(session: EditSession, index: int, original: bytes, raw: bytes) -> N
                 problems += _line_problems(record.text)
         else:
             items = decode_textbox(raw)
-            if encode_textbox(items) != raw:
+            if raw not in (encode_textbox(items), encode_textbox(items, closed=False)):  # The latter: older projects.
                 problems.append("Textbox entries are rebuilt by the editor")
             if len(raw) > MAX_TEXTBOX:
                 problems.append(f"{len(raw)} B; textboxes hold at most {MAX_TEXTBOX} B")
@@ -491,7 +501,10 @@ def warnings(session: EditSession, index: int, raw: bytes) -> tuple[str, ...]:
             lines = [(fonts[min(r.header[5], 3)], r.text, 256) for r in decode_subtitles(raw)]
         else:
             font, box, lines = fonts[0], DEFAULT_BOX, []
-            for item in decode_textbox(raw):
+            items = decode_textbox(raw)
+            if raw != encode_textbox(items) and raw != session.original_asset(GAME_TEXT, index):
+                found.append("A page without text at its end may show leftover text; change this entry and apply it again")
+            for item in items:
                 if item.kind == "font":
                     font = fonts[min(item.args[0], 3)]
                 elif item.kind == "box":

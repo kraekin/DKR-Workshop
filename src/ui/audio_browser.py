@@ -225,6 +225,7 @@ class AudioBrowser(QDialog):
         self.audio: AudioData = session.audio
         self.stock: AudioData = session.stock_audio
         self.revision = session.audio_revision
+        self._shown_levels: list[LevelMusic] = []
         self.info_cache: dict[bytes, sequence.SongInfo] = {}
         self.instrument_users: dict[int, list[int]] = {}
         self.rows: tuple[dict[int, NumberItem], ...] = ({}, {}, {}, {}, {})
@@ -692,9 +693,9 @@ class AudioBrowser(QDialog):
         for row in range(tree.topLevelItemCount()):
             item = tree.topLevelItem(row)
             if item.data(0, ID_ROLE) == index:
+                self.tabs.setCurrentIndex(tab)  # Filters this list, so look at the row after it.
                 if item.isHidden():
                     self.search.clear()
-                self.tabs.setCurrentIndex(tab)
                 tree.setCurrentItem(item)
                 tree.scrollToItem(item)
                 return
@@ -742,7 +743,8 @@ class AudioBrowser(QDialog):
     def _show_song(self, index: int) -> None:
         audio, settings = self.audio, self.audio.song_settings[index]
         self.title.setText(f"{index} · {song_name(audio, index)}")
-        levels = [level for level in self.levels() if level.song == index]
+        self._shown_levels = list(self.levels())
+        levels = [level for level in self._shown_levels if level.song == index]
         lines = []
         self.song_fields.show_values(index if index else None, {"volume": settings.volume, "tempo": settings.tempo, "reverb": settings.reverb})
         added = index >= len(self.stock.songs)
@@ -911,6 +913,8 @@ class AudioBrowser(QDialog):
     def refresh(self) -> None:
         """Shows the session's audio again after an edit, undo or redo."""
         if self.session.audio_revision == self.revision:
+            if self.current()[0] == SONGS and self.levels() != self._shown_levels:  # A level header was edited.
+                self._show_selected()
             return
         self.revision = self.session.audio_revision
         self._cancel_render()

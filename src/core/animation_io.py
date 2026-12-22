@@ -23,6 +23,7 @@ import math
 from pathlib import Path
 import re
 import struct
+from urllib.parse import unquote
 
 import numpy as np
 from numpy.typing import NDArray
@@ -474,8 +475,9 @@ def _load_document(path: Path) -> tuple[dict, list[bytes]]:
         elif isinstance(uri, str) and uri.startswith('data:'):
             buffers.append(base64.b64decode(uri.split(',', 1)[1]))
         else:
-            name = Path(str(uri).replace('%20', ' '))
-            if name.is_absolute() or '..' in name.parts or ':' in str(uri):
+            decoded = unquote(str(uri))
+            name = Path(decoded)
+            if name.is_absolute() or name.drive or '..' in name.parts or ':' in decoded:
                 raise AnimationFileError('Buffers must be files next to the glTF')
             source = path.parent / name
             if source.stat().st_size > MAX_FILE_BYTES:
@@ -518,7 +520,23 @@ def _accessor(document: dict, buffers: list[bytes], index: int) -> NDArray[np.fl
 
 
 def read_gltf(path: Path) -> GltfScene:
-    document, buffers = _load_document(Path(path))
+    """A checked glTF file; anything wrong with it is an AnimationFileError."""
+    try:
+        scene = _read_gltf(Path(path))
+        scene.rest()  # Finds joints, parents and targets that do not exist.
+        for number, animation in enumerate(scene.animations):
+            scene.sample(number, (animation.start,))
+        return scene
+    except AnimationFileError:
+        raise
+    except RecursionError as error:
+        raise AnimationFileError('The glTF file is nested too deeply') from error
+    except (LookupError, TypeError, AttributeError, ArithmeticError, ValueError) as error:
+        raise AnimationFileError(f'The glTF file is damaged ({type(error).__name__}: {error})') from error
+
+
+def _read_gltf(path: Path) -> GltfScene:
+    document, buffers = _load_document(path)
     raw_nodes = document.get('nodes', [])
     nodes: list[_Node] = []
     for raw in raw_nodes:

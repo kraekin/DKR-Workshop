@@ -29,19 +29,20 @@ def _mono() -> QFont:
 
 
 class GlyphPainter:
-    """Draws text with the ROM's font glyphs (font.c:466-500), cached per font section bytes."""
+    """Draws text with the ROM's font glyphs (font.c:466-500), cached until the fonts or their artwork change."""
 
     def __init__(self, session: EditSession) -> None:
         self.session = session
         self._raw = b""
+        self._revision = session.image_revision
         self.fonts: tuple[Font, ...] = ()
         self._pages: dict[int, np.ndarray | None] = {}
         self._glyphs: dict[tuple[int, int, tuple[int, int, int] | None], QImage | None] = {}
 
     def refresh(self) -> None:
         raw = self.session.asset_source.section(AssetType.FONTS)
-        if raw != self._raw:
-            self._raw, self.fonts = raw, parse_fonts(raw)
+        if raw != self._raw or self._revision != self.session.image_revision:
+            self._raw, self.fonts, self._revision = raw, parse_fonts(raw), self.session.image_revision
             self._pages.clear()
             self._glyphs.clear()
 

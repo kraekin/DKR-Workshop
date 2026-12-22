@@ -499,6 +499,29 @@ def stacked_surfaces(points: np.ndarray, x: np.ndarray, z: np.ndarray) -> int:
     return int(total.max(initial=0))
 
 
+def _deepest(model: LevelModel) -> int:
+    """Most surfaces above one another anywhere, by looking at a grid over each segment and at every triangle's middle."""
+    best = 0
+    for segment in model.segments:
+        points = segment.vertices[segment.indices]
+        if len(points) <= max(best, MAX_STACKED):
+            continue
+        x, z = points[:, :, 0].astype(np.int64), points[:, :, 2].astype(np.int64)
+        grid = np.meshgrid(np.linspace(x.min(), x.max(), 48).astype(np.int64), np.linspace(z.min(), z.max(), 48).astype(np.int64))
+        best = max(best, stacked_surfaces(points, np.concatenate((grid[0].ravel(), x.mean(axis=1).astype(np.int64))),
+                                          np.concatenate((grid[1].ravel(), z.mean(axis=1).astype(np.int64)))))
+    return best
+
+
+def stacking_warnings(model: LevelModel, original: LevelModel) -> tuple[str, ...]:
+    """For an imported track, unless the track it replaces is just as deep."""
+    depth = _deepest(model)
+    if depth <= MAX_STACKED or depth <= _deepest(original):
+        return ()
+    return (f'{depth} surfaces lie above one another in one place. The game does not check this and has room for {MAX_STACKED} '
+            'where it measures heights, such as at the finish line. Use fewer layers there.',)
+
+
 def _overlapping_boxes(model: LevelModel) -> int:
     """Most segment boxes around one X/Z point (tracks.c get_inside_segment_count_xz, 4 units of margin)."""
     low = np.array([s.bounds.minimum for s in model.segments])[:, [0, 2]] - 4

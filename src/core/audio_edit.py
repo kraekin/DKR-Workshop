@@ -54,7 +54,7 @@ def _swap(items: tuple[Any, ...], index: int, value: Any) -> tuple[Any, ...]:
 
 def rom_name(text: str) -> str:
     """Names are kept in the ROM as plain ASCII, and the game never reads them."""
-    clean = re.sub(r"[^A-Za-z0-9 _\-.]+", "_", text).strip()[:31]
+    clean = re.sub(r"[^A-Za-z0-9 _\-.]+", "_", text).strip()[:31].rstrip()
     return clean or "Untitled"
 
 

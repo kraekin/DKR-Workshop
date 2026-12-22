@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 import numpy as np
-from PIL import Image
+from PIL import UnidentifiedImageError
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -18,7 +18,7 @@ from src.core import texture_editing as T
 from src.core.editing import EditError, EditSession
 from src.core.image_assets import png_flip_default, png_rows
 from src.core.rom import AssetType
-from src.core.textures import BITS, WRAP_SIZES, Pixels, SpriteAsset, TextureFormat, load_sprite, load_texture, rgba_pixels
+from src.core.textures import BITS, WRAP_SIZES, Pixels, SpriteAsset, TextureFormat, load_sprite, load_texture, open_image, rgba_pixels
 
 MAX_PNG_SIDE = 4096
 PREVIEW = 260
@@ -48,12 +48,33 @@ def checker(size: QSize, image: QImage | None = None, *, smooth: bool = False) -
 
 def read_png(path: Path) -> Pixels:
     """An RGBA image from a PNG (any size up to 4096 px)."""
-    with Image.open(path) as image:
+    with open_image(path) as image:
         if image.width > MAX_PNG_SIDE or image.height > MAX_PNG_SIDE:
             raise EditError(f"{path.name} is larger than {MAX_PNG_SIDE}×{MAX_PNG_SIDE}")
         if getattr(image, "n_frames", 1) != 1:
             raise EditError(f"{path.name} has several frames; add them as separate PNGs or a sheet")
         return rgba_pixels(image)
+
+
+def read_pngs(paths: list[str]) -> tuple[list[Pixels], list[str]]:
+    """The readable pictures, by name, and a line about each other one."""
+    frames: list[Pixels] = []
+    unread: list[str] = []
+    for path in sorted(paths):
+        try:
+            frames.append(read_png(Path(path)))
+        except (OSError, ValueError) as error:
+            reason = "it is not a readable picture" if isinstance(error, UnidentifiedImageError) else str(error)
+            unread.append(f"Could not read {Path(path).name}: {reason}")
+    return frames, unread
+
+
+def show_unread(label: QLabel, unread: list[str]) -> None:
+    """Adds the lines to what the window says now; its next message replaces them."""
+    if unread:
+        more = [f"and {len(unread) - 4} more"] if len(unread) > 5 else []
+        label.setStyleSheet("color: #f2b8b5;")
+        label.setText("\n".join([*(unread[:4] if more else unread), *more, label.text()]).strip())
 
 
 def ask_sheet(parent: QWidget, pixels: Pixels) -> tuple[Pixels, ...] | None:
@@ -298,13 +319,8 @@ class TextureEditorDialog(QDialog):
 
     def _ask_pngs(self) -> list[Pixels]:
         paths, _ = QFileDialog.getOpenFileNames(self, "Choose PNG frames", "", "PNG images (*.png)")
-        frames: list[Pixels] = []
-        for path in sorted(paths):
-            try:
-                frames.append(png_rows(read_png(Path(path)), flip_y=self.flip))
-            except (OSError, ValueError) as error:
-                self.problems.setText(f"Could not read {Path(path).name}: {error}")
-        return frames
+        frames, self._unread = read_pngs(paths)
+        return [png_rows(pixels, flip_y=self.flip) for pixels in frames]
 
     def add_frames(self, frames: list[Pixels]) -> None:
         """Append frames (stored-row RGBA); a new texture takes the first frame's size."""
@@ -328,6 +344,7 @@ class TextureEditorDialog(QDialog):
 
     def _add_pngs(self) -> None:
         self.add_frames(self._ask_pngs())
+        show_unread(self.problems, self._unread)
 
     def _add_sheet(self) -> None:
         frames = self._ask_pngs()[:1]
@@ -339,6 +356,7 @@ class TextureEditorDialog(QDialog):
                 return
             if split:
                 self.add_frames([png_rows(f, flip_y=self.flip) for f in split])
+        show_unread(self.problems, self._unread)
 
     def _replace_frame(self) -> None:
         row = self.frames.currentRow()
@@ -346,6 +364,7 @@ class TextureEditorDialog(QDialog):
         if frames and 0 <= row < len(self.sources):
             self.sources[row] = frames[0]
             self._rebuild()
+        show_unread(self.problems, self._unread)
 
     def _remove(self) -> None:
         rows = sorted({i.row() for i in self.frames.selectedIndexes()}, reverse=True)
@@ -428,7 +447,11 @@ class TextureEditorDialog(QDialog):
                           f"{layout.frames} frame(s)  ·  {layout.alpha.lower()}  ·  "
                           f"{layout.runtime_bytes:,} B of game memory while in use")
         self.problems.setStyleSheet("color: #f2b8b5;" if problems else "color: #94a3b8;")
+        late = self.section == AssetType.TEXTURES_3D and layout.frames > T.SURFACE_FRAMES
+        if late and not problems:
+            self.problems.setStyleSheet("color: #fbbf24;")
         self.problems.setText("\n".join(problems) if problems else
+                              f"Tracks and models only ever show the first {T.SURFACE_FRAMES} frames of an animation." if late else
                               ("Used by " + ", ".join(self.model_users[:3]) + (" …" if len(self.model_users) > 3 else "")
                                + ": size and opaque/translucent class stay." if self.model_users else "Ready."))
         self.apply.setEnabled(self.built is not None)
@@ -621,12 +644,7 @@ class SpriteEditorDialog(QDialog):
 
     def _ask_pngs(self) -> list[Pixels]:
         paths, _ = QFileDialog.getOpenFileNames(self, "Choose PNG frames", "", "PNG images (*.png)")
-        frames = []
-        for path in sorted(paths):
-            try:
-                frames.append(read_png(Path(path)))
-            except (OSError, ValueError) as error:
-                self.info.setText(f"Could not read {Path(path).name}: {error}")
+        frames, self._unread = read_pngs(paths)
         return frames
 
     def add_frames(self, frames: list[Pixels]) -> None:
@@ -641,6 +659,7 @@ class SpriteEditorDialog(QDialog):
 
     def _add_pngs(self) -> None:
         self.add_frames(self._ask_pngs())
+        show_unread(self.info, self._unread)
 
     def _add_sheet(self) -> None:
         frames = self._ask_pngs()[:1]
@@ -652,6 +671,7 @@ class SpriteEditorDialog(QDialog):
                 return
             if split:
                 self.add_frames(list(split))
+        show_unread(self.info, self._unread)
 
     def _replace_frame(self) -> None:
         row = self.frames.currentRow()
@@ -659,6 +679,7 @@ class SpriteEditorDialog(QDialog):
         if frames and 0 <= row < len(self.sources):
             self.sources[row] = frames[0]
             self._rebuild()
+        show_unread(self.info, self._unread)
 
     def _remove(self) -> None:
         rows = sorted({i.row() for i in self.frames.selectedIndexes()}, reverse=True)

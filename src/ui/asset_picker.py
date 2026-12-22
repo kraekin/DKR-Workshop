@@ -219,6 +219,11 @@ class AssetPicker(QDialog):
             if not hidden and enough:
                 hidden = self.art.info(self.kind, ident)[2] < self.minimum_frames
             item.setHidden(hidden)
+        current = self.grid.currentItem()
+        if text and (current is None or current.isHidden()):  # Enter then takes the typed ID, or else the first one found.
+            shown = [item for row in range(self.grid.count()) if not (item := self.grid.item(row)).isHidden()]
+            if shown:
+                self.grid.setCurrentItem(next((item for item in shown if item.text() == text), shown[0]))
         self._icons.start()
 
     def _load_visible(self) -> None:

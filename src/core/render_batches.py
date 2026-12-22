@@ -174,6 +174,15 @@ def rebatch_track(raw: bytes, *, segmented: bool) -> bytes:
     return output
 
 
+def rebatched_batches(before: LevelModel, after: LevelModel) -> dict[int, tuple[int, ...]]:
+    """By segment, the new number of each old batch: rebatch_track keeps the faces in order."""
+    result: dict[int, tuple[int, ...]] = {}
+    for old, new in zip(before.segments, after.segments):
+        starts = {batch.faces_offset: number for number, batch in enumerate(new.batches)}
+        result[old.index] = tuple(starts[batch.faces_offset] for batch in old.batches)
+    return result
+
+
 def rebatch_static_model(source: RomImage, index: int, original: bytes, raw: bytes) -> bytes:
     """Retain static attachment/sphere identities when exporting an old rebuild."""
     from src.core.object_models import ObjectModel
