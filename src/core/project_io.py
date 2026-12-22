@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core.editing import EditError, EditSession, AssetKey, ObjectKey, IMAGE_APPEND_SECTIONS, TRANSLATION, WRITABLE_ASSETS, _integer, _raw_map
-from src.core import animation_clips, object_types
+from src.core import animation_clips, audio_edit, object_types
 from src.core.geometry import geometry_changed
 from src.core.image_assets import IMAGE_SECTIONS, TEXTURE_SECTIONS
 from src.core.level_header import LevelNames
@@ -24,7 +24,7 @@ from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS
 from src.core.texture_editing import MAX_NEW_SPRITES, MAX_NEW_TEXTURES
 
-PROJECT_VERSION = 20
+PROJECT_VERSION = 21
 # Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
 MAX_SECTION_ENTRY = 16 * 1024 * 1024
 
@@ -135,7 +135,7 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     effects |= any(uses_track_effects(baseline, session.current_asset(AssetType.LEVEL_MODELS, index))
                    for index, baseline in session._track_imports.items())
     animated_rebuilds = any(row['encoding'] == 'animated-model' for row in rebuilds)
-    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if clip_layouts or animated_rebuilds else 19 if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if session.audio_edited else 20 if clip_layouts or animated_rebuilds else 19 if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
@@ -146,6 +146,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
         document['object_models'] = new_models
     if clip_layouts:
         document['clip_layouts'] = clip_layouts
+    if session.audio_edited:  # Version 21 (Phase 15).
+        document['audio'] = audio_edit.document(session.stock_audio, session.audio)
     if section_edits:
         document['section_edits'] = section_edits
     if section_appends:
@@ -255,6 +257,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         raise EditError("New and rebuilt textures and sprites need a version 17 project")
     if 'clip_layouts' in document and document['version'] < 20:
         raise EditError('Clip lists need a version 20 project')
+    if 'audio' in document and document['version'] < 21:
+        raise EditError('Audio edits need a version 21 project')
     if any(key in document for key in ('object_types', 'object_models')) and document['version'] < 19:
         raise EditError("New object types and models need a version 19 project")
     base = document.get("base_rom")
@@ -354,6 +358,11 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             raise EditError(f'Rebuilt {section.name} {key[1]} was made from a different original')
         rebuilt_keys.add(key)
         session._install_asset(key, _hex_entry(row.get('data'), 'rebuilt image'))
+    if 'audio' in document:  # Before level headers, which can use added songs.
+        try:
+            session._install_audio(audio_edit.from_document(session.stock_audio, document['audio']))
+        except ValueError as error:
+            raise EditError(f'Audio: {error}') from error
     _load_object_models(session, document.get('object_models', []))
     asset_edits = document.get("asset_edits", [])
     if not isinstance(asset_edits, list) or len(asset_edits) > sum(session.asset_source.count(section) for section in WRITABLE_ASSETS) or (document["version"] == 1 and asset_edits):

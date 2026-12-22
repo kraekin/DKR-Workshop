@@ -239,9 +239,21 @@ def to_midi(song: bytes, settings: SongSettings, bank: Bank, name: str = "") -> 
     all_events = list(events(song))
     if name:
         add(-1, 0, 0, text(3, name))
+    add(-1, 0, 0, text(1, "DKR Workshop instruments"))  # Read by audio_midi: programs are the game's own.
     if not any(event.kind == TEMPO and event.tick == 0 for event in all_events):
         add(-1, 0, 1, b"\xff\x51\x03" + min(start_tempo(settings), 0xFFFFFF).to_bytes(3, "big"))
-    marked = False
+    starts: dict[int, int] = {}
+    longest: tuple[int, int] | None = None  # Channels can loop separately; markers can only show one.
+    for event in all_events:
+        if event.kind == LOOP_START:
+            starts.setdefault(event.track, event.tick)
+        elif event.kind == LOOP_END and event.a == 0xFF:
+            start = starts.get(event.track, 0)
+            if longest is None or event.tick - start > longest[1] - longest[0]:
+                longest = start, event.tick
+    if longest is not None:
+        add(-1, longest[0], 1, text(6, "loopStart"))
+        add(-1, longest[1], 1, text(6, "loopEnd"))
     for event in all_events:
         channel, tick = event.channel, event.tick
         if event.kind == NOTE:
@@ -264,13 +276,6 @@ def to_midi(song: bytes, settings: SongSettings, bank: Bank, name: str = "") -> 
                     add(event.track, tick, 1, bytes((0xB0 | channel, controller, value & 127)))
         elif event.kind == TEMPO:
             add(-1, tick, 1, b"\xff\x51\x03" + event.a.to_bytes(3, "big"))
-        elif event.kind == LOOP_END and event.a == 0xFF and not marked:
-            marked = True
-            start = max((e.tick for e in all_events if e.kind == LOOP_START and e.track == event.track
-                         and e.tick <= tick), default=0)
-            first = min((e.tick for e in all_events if e.kind == LOOP_START and e.track == event.track), default=start)
-            add(-1, first, 1, text(6, "loopStart"))
-            add(-1, tick, 1, text(6, "loopEnd"))
     chunks = [b"MThd" + struct.pack(">I3H", 6, 1, len(tracks), division(song))]
     for _, items in sorted(tracks.items()):
         body, last = bytearray(), 0

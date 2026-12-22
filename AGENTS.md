@@ -61,7 +61,10 @@ All application code goes in `src/`; no second package or module aliases.
 - `core/section_writer.py`: shared table rebuilds. Use it for new sections.
 - `core/export_report.py`: ROM budget and change report.
 - `core/audio_bank.py`, `audio_sequence.py`, `audio_synth.py`: audio data, songs
-  and the preview player ([layout](docs/FIXES_2026_12_PHASE14.md)). Read-only.
+  and the preview player ([layout](docs/FIXES_2026_12_PHASE14.md)).
+- `core/audio_edit.py`, `audio_build.py`, `audio_encode.py`, `audio_midi.py`,
+  `session_audio.py`: audio edits and limits, section writer, WAV and MIDI import
+  ([rules](docs/FIXES_2026_12_PHASE15.md)).
 
 ## Format essentials
 

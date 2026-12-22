@@ -307,7 +307,7 @@ class MainWindow(QMainWindow):
         self.game_data_action.triggered.connect(self._show_game_data)
         self.audio_browser_action = QAction('&Audio Browser…', self)
         self.audio_browser_action.setObjectName('openAudioBrowser')
-        self.audio_browser_action.setStatusTip('Play songs, instruments and sound effects, and export them as WAV or MIDI')
+        self.audio_browser_action.setStatusTip('Play, change, import and export songs, instruments and sound effects')
         self.audio_browser_action.triggered.connect(lambda: self._open_audio_browser())
         self.course_builder_action = QAction('Course Builder…', self)
         self.course_builder_action.setObjectName('openCourseBuilderMenu')
@@ -1528,11 +1528,13 @@ class MainWindow(QMainWindow):
         self.rom_size_action.setEnabled(session is not None)
         self.game_data_action.setEnabled(session is not None)
         self.audio_browser_action.setEnabled(session is not None)
-        if self.audio_browser is not None and (session is None or self.audio_browser.rom is not session.rom):
+        if self.audio_browser is not None and (session is None or self.audio_browser.session is not session):
             self.audio_browser.shutdown()
             self.audio_browser.close()
             self.audio_browser.deleteLater()
             self.audio_browser = None
+        elif self.audio_browser is not None:
+            self.audio_browser.refresh()
         if self.game_data is not None and self.game_data.session is not session:
             self.game_data.close()
             self.game_data.deleteLater()
@@ -2001,7 +2003,9 @@ class MainWindow(QMainWindow):
             try:
                 # Loaded on first use: Windows N editions lack the media parts Qt's audio needs.
                 from src.ui.audio_browser import AudioBrowser
-                self.audio_browser = AudioBrowser(self.edit_session.rom, self._level_music, self)
+                self.audio_browser = AudioBrowser(self.edit_session, self._level_music, self)
+                self.audio_browser.data_changed.connect(self._refresh_asset)
+                self.audio_browser.history_requested.connect(lambda redo: self._redo() if redo else self._undo())
             except (AssetError, ValueError, struct.error, ImportError) as error:
                 QMessageBox.warning(self, "Cannot open the Audio Browser", str(error))
                 return False
@@ -2021,7 +2025,7 @@ class MainWindow(QMainWindow):
             raw = self.edit_session.level_header(level.index).raw_data
             if raw is not None:
                 levels.append(LevelMusic(f"{level.name} ({level.index})", int(music.read(raw)),  # type: ignore[arg-type]
-                                         int(channels.read(raw)), int(voices.read(raw))))  # type: ignore[arg-type]
+                                         int(channels.read(raw)), int(voices.read(raw)), level.index))  # type: ignore[arg-type]
         return levels
 
     def _play_level_music(self) -> None:

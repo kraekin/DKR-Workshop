@@ -12,7 +12,7 @@ from src.core.level_settings import SEQUENCE_NAMES
 
 
 def song_name(audio: AudioData, index: int) -> str:
-    known = SEQUENCE_NAMES[index] if index < len(SEQUENCE_NAMES) else ""
+    known = SEQUENCE_NAMES[index] if index < len(SEQUENCE_NAMES) and index not in audio.renamed else ""
     return audio.song_names[index] if not known or known.startswith(("None", "Unknown")) else known
 
 

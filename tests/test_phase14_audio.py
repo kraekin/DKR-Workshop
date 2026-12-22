@@ -17,6 +17,7 @@ from src.core import audio_synth as synth
 from src.core.audio_bank import (ADPCM, RAW16, AudioData, AudioError, Bank, EffectEntry, Envelope, Instrument, KeyMap,
                                  SongSettings, Sound, Wave, _BankReader, decode_wave, load_audio)
 from src.core.audio_export import export_all, file_name, song_name
+from src.core.editing import EditSession
 from src.core.rom import AssetType, RomImage
 
 
@@ -411,10 +412,10 @@ def test_audio_browser(rom: RomImage, tmp_path: Path, monkeypatch: pytest.Monkey
         played.append((len(samples), seconds))
     monkeypatch.setattr(AudioPlayer, "play", play)
     levels = [ab.LevelMusic("Test (5)", 2, 0b101, 18), ab.LevelMusic("Other (6)", 2, 0xFFFF, 24)]
-    window = ab.AudioBrowser(rom, lambda: levels)
+    window = ab.AudioBrowser(EditSession(rom), lambda: levels)
     try:
         wait_until(lambda: not window.tasks)
-        assert [tree.topLevelItemCount() for tree in window.trees] == [66, 128, 640, 784]
+        assert [tree.topLevelItemCount() for tree in window.trees] == [66, 128, 640, 784, 30]
         window.show_level("Test (5)")
         assert window.current() == (ab.SONGS, 2) and window.mix.currentText() == "Test (5)"
         request = window.request()

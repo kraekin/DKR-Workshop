@@ -73,6 +73,8 @@ class EditedRom(RomImage):
 
     def section(self, asset_type: AssetType) -> bytes:
         """Current bytes of a whole-section record (other sections read the original)."""
+        if asset_type in (AssetType.AUDIO_TABLE, AssetType.AUDIO):
+            return self.session.audio_sections()[asset_type == AssetType.AUDIO]
         spec = SECTION_SPECS.get(asset_type)
         if spec is not None and spec.kind == "record" and asset_type not in WRITABLE_ASSETS or asset_type == TRANSLATION:
             return self.session.current_asset(asset_type, 0)

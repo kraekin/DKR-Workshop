@@ -1,4 +1,4 @@
-"""Sound banks, sound tables and names in the AUDIO section, read-only. No Qt/OpenGL.
+"""Sound banks, sound tables and names in the AUDIO section. No Qt/OpenGL. audio_build.py writes them.
 
 Section 38 holds 13 offsets into section 39 (audio.c:audio_init, audio_vehicle.c, audiomgr.c):
 0 end of the music bank (it starts at 0) and start of its samples, 1 sound bank, 2 its samples,
@@ -17,6 +17,7 @@ from src.core.rom import AssetError, AssetType, RomImage
 BANK_MAGIC = 0x4231  # 'B1'
 SONGS_MAGIC = 0x5331  # 'S1'
 SLOTS = 13
+ENGINE_BYTES = 0x4C
 ADPCM, RAW16 = 0, 1
 FOREVER = 0xFFFFFFFF
 
@@ -27,12 +28,14 @@ class AudioError(AssetError):
 
 @dataclass(frozen=True)
 class Wave:
-    """One stored sample. Identical offsets share one Wave."""
-    offset: int  # Into the bank's sample data.
+    """One stored sample. Waves are equal when they sound the same, wherever they are stored."""
+    offset: int = field(compare=False)  # Into the bank's sample data.
     data: bytes = field(repr=False)
     kind: int = ADPCM
     book: tuple[tuple[int, ...], ...] = field(default=(), repr=False)  # Per predictor: order x 8 coefficients.
     loop: tuple[int, int, int] | None = None  # Start, end (exclusive), count.
+    state: tuple[int, ...] = field(default=(), repr=False)  # ADPCM loops: the 16 decoded samples they resume from.
+    bank: int = field(default=-1, compare=False)  # The ROM's own samples: 0 music, 1 effects.
 
     @property
     def length(self) -> int:
@@ -105,6 +108,7 @@ class Instrument:
     priority: int
     bend_range: int  # Cents.
     sounds: tuple[Sound, ...]
+    oscillators: tuple[int, ...] = (0,) * 8  # Tremolo and vibrato settings, which the game ignores.
 
     def sound_for(self, key: int, velocity: int) -> Sound | None:
         """The game's own binary search (seqplayer.c), which can miss a key in an unsorted list."""
@@ -144,6 +148,8 @@ class EffectEntry:
     pitch: int  # Percent.
     range: int
     priority: int
+    unknown5: int = 0
+    unknown9: int = 0
 
 
 @dataclass(frozen=True)
@@ -161,11 +167,16 @@ class AudioData:
     songs: tuple[bytes, ...] = field(repr=False)
     song_settings: tuple[SongSettings, ...] = field(repr=False)
     effects: tuple[EffectEntry, ...] = field(repr=False)
-    engines: tuple[EngineSound, ...] = field(repr=False)
+    engine_rows: tuple[bytes, ...] = field(repr=False)
     music_reverb: tuple[int, ...] = field(repr=False)
     song_names: tuple[str, ...] = field(repr=False)
     sound_names: tuple[str, ...] = field(repr=False)
     effect_names: tuple[str, ...] = field(repr=False)
+    renamed: frozenset[int] = field(default=frozenset(), compare=False)  # Songs that are no longer the ROM's.
+
+    @property
+    def engines(self) -> tuple[EngineSound, ...]:
+        return tuple(EngineSound(i // 10, i % 10, struct.unpack_from(">2H", raw)) for i, raw in enumerate(self.engine_rows))
 
     @property
     def sounds(self) -> tuple[Sound, ...]:
@@ -182,8 +193,8 @@ def _unpack(layout: str, data: bytes, offset: int) -> tuple[int, ...]:
 
 
 class _BankReader:
-    def __init__(self, bank: bytes, samples: bytes) -> None:
-        self.bank, self.samples = bank, samples
+    def __init__(self, bank: bytes, samples: bytes, number: int = -1) -> None:
+        self.bank, self.samples, self.number = bank, samples, number
         self.waves: dict[int, Wave] = {}
         self.sounds: dict[int, Sound] = {}
 
@@ -204,7 +215,8 @@ class _BankReader:
         if not 0 < count <= 4096:
             raise AudioError("Invalid instrument sound count")
         starts = _unpack(f">{count}I", self.bank, offset + 16)
-        return Instrument(values[0], values[1], values[2], values[12], tuple(self.sound(start) for start in starts))
+        return Instrument(values[0], values[1], values[2], values[12], tuple(self.sound(start) for start in starts),
+                          tuple(values[4:12]))
 
     def sound(self, offset: int) -> Sound:
         if offset not in self.sounds:
@@ -229,7 +241,8 @@ class _BankReader:
                 raise AudioError("Unsupported sample codebook")
             values = _unpack(f">{16 * predictors}h", self.bank, book_offset + 8)
             book = tuple(values[i * 16:i * 16 + 16] for i in range(predictors))
-        wave = Wave(base, self.samples[base:base + length], kind, book, loop if loop and loop[2] else None)
+        state = _unpack(">16h", self.bank, loop_offset + 12) if kind == ADPCM and loop and loop[2] else ()
+        wave = Wave(base, self.samples[base:base + length], kind, book, loop if loop and loop[2] else None, state, self.number)
         if wave.loop and not wave.loop[0] < wave.loop[1] <= wave.length:
             raise AudioError(f"Invalid sample loop at 0x{offset:X}")
         self.waves[offset] = wave
@@ -242,8 +255,11 @@ def _names(data: bytes, count: int) -> tuple[str, ...]:
 
 
 def load_audio(rom: RomImage) -> AudioData:
-    table = _unpack(f">{SLOTS}I", rom.section(AssetType.AUDIO_TABLE), 0)
-    data = rom.section(AssetType.AUDIO)
+    return load_audio_sections(rom.section(AssetType.AUDIO_TABLE), rom.section(AssetType.AUDIO))
+
+
+def load_audio_sections(table_raw: bytes, data: bytes) -> AudioData:
+    table = _unpack(f">{SLOTS}I", table_raw, 0)
     ends = table[1:] + (len(data),)
     if any(start > end for start, end in zip(table, ends)) or ends[-1] > len(data):
         raise AudioError("The audio table is out of order")
@@ -251,8 +267,8 @@ def load_audio(rom: RomImage) -> AudioData:
     def slot(index: int) -> bytes:
         return data[table[index]:ends[index]]
 
-    music = _BankReader(data[:table[0]], slot(0)).read()
-    effects = _BankReader(slot(1), slot(2)).read()
+    music = _BankReader(data[:table[0]], slot(0), 0).read()
+    effects = _BankReader(slot(1), slot(2), 1).read()
     if len(effects.instruments) != 1 or effects.instruments[0] is None:
         raise AudioError("The sound-effect bank needs exactly one instrument")
     songs = slot(4)
@@ -268,16 +284,14 @@ def load_audio(rom: RomImage) -> AudioData:
     if len(settings) < count:
         raise AudioError("The song settings table is too short")
     raw_effects = slot(6)
-    if len(raw_effects) % 10:
-        raise AudioError("Invalid sound effect table size")
-    table_rows = tuple(EffectEntry(s, v, m, p, r, q)
-                       for s, v, m, p, _, r, q, _ in struct.iter_unpack(">H4BH2B", raw_effects))
+    raw_effects = raw_effects[:len(raw_effects) // 10 * 10]  # The game divides too; the rest is padding.
+    table_rows = tuple(EffectEntry(s, v, m, p, r, q, u5, u9)
+                       for s, v, m, p, u5, r, q, u9 in struct.iter_unpack(">H4BH2B", raw_effects))
     sound_count = len(effects.instruments[0].sounds)
     if any(row.sound > sound_count for row in table_rows):
         raise AudioError("The sound effect table refers to a missing sound")
-    engines = tuple(EngineSound(i // 10, i % 10, struct.unpack_from(">2H", slot(7), i * 0x4C))
-                    for i in range(len(slot(7)) // 0x4C))
-    reverb = slot(8)
+    engines = tuple(slot(7)[i:i + ENGINE_BYTES] for i in range(0, len(slot(7)) // ENGINE_BYTES * ENGINE_BYTES, ENGINE_BYTES))
+    reverb = slot(8)[:8 + 32 * min(max(_unpack(">i", slot(8), 0)[0], 0), 16)]
     return AudioData(music, effects, tuple(sequences), settings[:count], table_rows, engines,
                      struct.unpack(f">{len(reverb) // 4}i", reverb[:len(reverb) // 4 * 4]),
                      _names(slot(10), count), tuple(n.removesuffix("_snd") for n in _names(slot(3)[4:], sound_count)),

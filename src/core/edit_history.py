@@ -8,8 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupChange, ClipLayoutChange, CompoundChange,
-    EditChange, GroupChange, ModelAppendChange, ResearchChange, SectionAppendChange, TrackImportChange)
+from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupChange, AudioChange, ClipLayoutChange,
+    CompoundChange, EditChange, GroupChange, ModelAppendChange, ResearchChange, SectionAppendChange, TrackImportChange)
 from src.core.edit_common import AssetKey, EditError, ObjectKey
 from src.core.object_structure import StructureChange
 from src.core.rom import AssetType
@@ -99,6 +99,9 @@ CHANGE_TYPES: dict[type, ChangeType] = {
     ClipLayoutChange: ChangeType(
         lambda s, c, undone: s._install_clip_layout(c.model, _side(c, undone)),
         lambda s, c, undone: Focus(asset=(AssetType.OBJECT_MODELS, c.model))),
+    AudioChange: ChangeType(
+        lambda s, c, undone: s._install_audio(_side(c, undone)),
+        lambda s, c, undone: Focus(asset=(AssetType.AUDIO, 0))),
     AnimatedModelChange: ChangeType(
         lambda s, c, undone: s._install_animated_model(c, undone=undone),
         lambda s, c, undone: Focus(asset=(AssetType.OBJECT_MODELS, c.model))),

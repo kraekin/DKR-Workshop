@@ -58,7 +58,10 @@ included: all artwork is read from your ROM.
 **Audio** (Edit → Audio Browser…)
 
 - Listen to every song, instrument and sound effect, mute channels, and hear a level's music with its own settings. *(new)*
-- Export songs as WAV or MIDI, and sounds and samples as WAV. Importing audio isn't possible yet. *(new)*
+- Import your own songs from MIDI, choose a game instrument for each part, and use them in any level. *(new)*
+- Replace or add instruments and sound effects from WAV files, and change their volume, tuning, key ranges and fades. *(new)*
+- Change song volume and tempo, engine sounds and reverb. *(new)*
+- Export songs as WAV or MIDI, and sounds and samples as WAV. *(new)*
 
 **Game data** (Edit → Game Data…)
 

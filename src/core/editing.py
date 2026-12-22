@@ -17,8 +17,8 @@ from pathlib import Path
 import struct
 from typing import Any
 
-from src.core.edit_changes import (AssetChange, AssetGroupChange, ClipRef, CompoundChange, EditChange, GroupChange,
-    GroupPreview, MovePreview, ResearchChange, SectionAppendChange, TrackImportChange, change_size as _change_size)
+from src.core.edit_changes import (AssetChange, AssetGroupChange, AudioChange, ClipRef, CompoundChange, EditChange,
+    GroupChange, GroupPreview, MovePreview, ResearchChange, SectionAppendChange, TrackImportChange, change_size as _change_size)
 from src.core.edit_common import (IMAGE_APPEND_SECTIONS, TRANSLATION, WRITABLE_ASSETS, AssetKey, EditError, ObjectKey,
     checked_integer as _integer, raw_map as _raw_map)
 from src.core.edit_history import focus_change, install_change
@@ -59,6 +59,7 @@ from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, unpack_text
     validate_sprite_edit)
 from src.core.image_usage import ImageUses
 from src.core import texture_editing
+from src.core.audio_bank import AudioData
 from src.core import object_types
 from src.core.object_structure import ObjectTemplate, EntryIdentity, StructureChange
 from src.core.track_import import validate_import_runtime
@@ -67,6 +68,7 @@ from src.core.course_names import (NameFont, NamePlan, NameRecord, EDITABLE_LANG
     validate_name_edit, plan_names)
 from src.core.global_objects import ObjectResources, validate_definition
 from src.core.model_editing import MODEL_ASSETS, validate_asset as validate_object_art
+from src.core.session_audio import AudioEdits
 from src.core.session_models import ModelEdits
 from src.core.session_types import ObjectTypeEdits
 from src.core.session_images import ImageEdits
@@ -77,7 +79,7 @@ from src.core.session_objects import ObjectEdits
 HISTORY_BUDGET = 256 * 1024 * 1024
 
 
-class EditSession(ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdits):
+class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdits):
     """Verified base ROM, reversible existing-asset overlays and shared history."""
 
     def __init__(self, rom: RomImage, database: ObjectDatabase | None = None) -> None:
@@ -104,6 +106,11 @@ class EditSession(ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdi
         self._current_models: dict[int, tuple[bytes, ObjectModel]] = {}
         # Bumped whenever a texture or sprite changes, so picture caches know to refresh.
         self.image_revision = 0
+        self._stock_audio: AudioData | None = None
+        self._audio: AudioData | None = None  # None: the ROM's own (session_audio).
+        self._audio_digest = b""
+        self._audio_sections: tuple[bytes, bytes] | None = None
+        self.audio_revision = 0  # Bumped whenever the audio changes.
         # Size of the exported ROM; growing it is opt-in (section_writer.ROM_SIZES).
         self.rom_size = len(rom.data)
         self._custom_refs: tuple[TextureReference, ...] = ()
@@ -126,7 +133,7 @@ class EditSession(ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdi
         self._object_resources: ObjectResources | None = None
         self.structure_warnings: tuple[str, ...] = ()
         self.experiment_name = ""
-        self._history: list[EditChange | AssetChange | AssetGroupChange | TrackImportChange | CompoundChange | GroupChange | ResearchChange | StructureChange] = []
+        self._history: list[EditChange | AssetChange | AssetGroupChange | TrackImportChange | CompoundChange | GroupChange | ResearchChange | StructureChange | AudioChange] = []
         self._cursor = 0
         self.history_budget = HISTORY_BUDGET
         self._move: MovePreview | None = None
@@ -180,6 +187,8 @@ class EditSession(ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdi
             for raw in entries:
                 digest.update(struct.pack('>III', 0xFFFFFFFC, int(section), len(raw)))
                 digest.update(raw)
+        if self._audio_digest:
+            digest.update(struct.pack('>I', 0xFFFFFFF7) + self._audio_digest)
         if self.rom_size != len(self.rom.data):
             digest.update(struct.pack('>II', 0xFFFFFFFB, self.rom_size))
         if self._new_models:
@@ -519,7 +528,8 @@ class EditSession(ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdi
                 if obj.definition.behavior_id == 13 and not obj.value("isAltCheckpoint", 0)}
         headers = tuple(self.current_asset(AssetType.LEVEL_HEADERS, i) for i in range(self.rom.count(AssetType.LEVEL_HEADERS)))
         bosses = self.current_asset(AssetType.MISC, 67)
-        return replace(self._level_references, checkpoint_sets=tuple(sorted(sets)), index=index, headers=headers,
+        music = self.music_choices() if self.audio_edited else self._level_references.music
+        return replace(self._level_references, music=music, checkpoint_sets=tuple(sorted(sets)), index=index, headers=headers,
                        boss_levels=frozenset(bosses[0:len(bosses) - 1:2]))
 
     def set_level_field(self, index: int, key: str, value: SettingValue) -> bool:
@@ -720,7 +730,7 @@ class EditSession(ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdi
     def build_rom(self) -> bytes:
         self._require_idle()
         if (not self._modified and not self._assets and not self._custom_textures
-                and not self._section_appends and not self._new_models and not self._clip_layouts
+                and not self._section_appends and not self._new_models and not self._clip_layouts and not self.audio_edited
                 and self.rom_size == len(self.rom.data)):
             return self.rom.data
         sections, report = self._prepare_export()

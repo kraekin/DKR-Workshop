@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.core.audio_bank import AudioData
 from src.core.edit_common import AssetKey, ObjectKey
 from src.core.research import FieldNote
 from src.core.rom import AssetType
@@ -65,6 +66,15 @@ class ModelAppendChange:
     before: tuple[int, ...]
     after: tuple[int, ...]
     label: str
+
+
+@dataclass(frozen=True)
+class AudioChange:
+    """The game's audio before and after. Both share every part that did not change."""
+    before: AudioData
+    after: AudioData
+    label: str
+    size: int  # Bytes this step adds.
 
 
 ClipRef = int | bytes  # A stock clip (animation asset ID) or new clip data.
@@ -134,6 +144,8 @@ def change_size(change: object) -> int:
         seen.add(id(item))
         if isinstance(item, (bytes, bytearray)):
             total += len(item)
+        elif isinstance(item, AudioChange):
+            total += item.size
         elif isinstance(item, (tuple, list)):
             stack.extend(item)
         elif isinstance(item, dict):

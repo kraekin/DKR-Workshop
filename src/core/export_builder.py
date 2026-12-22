@@ -53,6 +53,7 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
     _block_sections(session, sections, diffs)
     _indexed_sections(session, sections, diffs)
     _course_names(session, sections, diffs)
+    session.export_audio(sections, diffs)
     _track_models(session, sections, diffs)
     _images(session, sections, diffs)
     prepared, all_diffs = prepare_object_art(session,
@@ -64,6 +65,8 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
         track_errors, track_warnings = session.track_budget(session.current_asset(AssetType.LEVEL_MODELS, index))
         level_errors += tuple(f'Track model {index}: {e}' for e in track_errors)
         level_warnings += tuple(f'Track model {index}: {w}' for w in track_warnings)
+    audio_errors, audio_warnings = session.audio_problems()
+    level_errors, level_warnings = level_errors + audio_errors, level_warnings + audio_warnings
     if level_errors or level_warnings:
         report = replace(report, errors=report.errors+level_errors, warnings=report.warnings+level_warnings)
     session._report_cache = signature, prepared, report
