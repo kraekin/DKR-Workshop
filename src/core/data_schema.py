@@ -438,7 +438,7 @@ SECTION_DESCRIPTIONS: dict[AssetType, str] = {
     AssetType.FONTS: "Font metrics.",
     AssetType.JAPANESE_FONTS: "Japanese font glyphs (not used by the USA game).",
     AssetType.DUMMY_PARTICLE_IDS: "Sprites kept loaded for particles.",
-    AssetType.TTGHOSTS: "Staff time-trial ghosts.",
+    AssetType.TTGHOSTS: "T.T.'s Time Trial runs. Edit them in Edit → T.T. Ghosts.",
 }
 
 _WORDS = {"AI": "AI", "HUD": "HUD", "IDS": "IDs", "2D": "2D", "3D": "3D", "TTGHOSTS": "T.T. ghosts"}

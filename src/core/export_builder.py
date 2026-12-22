@@ -22,7 +22,7 @@ from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, pack_textur
 from src.core import texture_editing
 from src.core.textures import SpriteAsset
 from src.core.object_structure import validate_capacity
-from src.core import entry_limits
+from src.core import entry_limits, tt_ghosts
 from src.core.track_rebuild import runtime_track
 from src.core.track_segments import compress_segmented_track, track_budget_issues
 from src.core.track_artwork import validate_custom_texture
@@ -77,7 +77,7 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
                             'can get stuck on them. Make it larger, or use scenery merged into the track.'
                             for name in session.thin_solid_types())
     audio_errors, audio_warnings = session.audio_problems()
-    level_errors, level_warnings = level_errors + audio_errors, level_warnings + audio_warnings
+    level_errors, level_warnings = level_errors + audio_errors, level_warnings + audio_warnings + tt_ghosts.export_warnings(session)
     if level_errors or level_warnings:
         report = replace(report, errors=report.errors+level_errors, warnings=report.warnings+level_warnings)
     session._report_cache = signature, prepared, report

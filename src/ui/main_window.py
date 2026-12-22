@@ -25,7 +25,7 @@ from src.core.exporter import ExportResult, export_obj
 from src.core.editing import EditSession, EditError, ObjectKey
 from src.core.textures import Texture, SpriteAsset, SpriteInstance, load_model_textures, load_level_sprites
 from src.core.objects import ObjectDatabase, ObjectMap, LevelObject, load_object_database, load_object_map, build_race_paths
-from src.core.object_models import ObjectLibrary, model_instances, animation_sprites
+from src.core.object_models import ModelInstance, ObjectLibrary, model_instances, animation_sprites
 from src.core.special_art import SpecialLibrary
 
 from src.renderer.viewport import Viewport
@@ -48,6 +48,7 @@ from src.core.minimap import copy_minimap, sprite_references
 from src.core.image_assets import IMAGE_SECTIONS, png_flip_default
 from src.ui.image_browser import ImageBrowser
 from src.ui.data_editor import GameDataWindow
+from src.ui.ghost_window import GhostWindow
 from src.ui.object_palette import ObjectPalette
 from src.ui.track_rebuild_dialog import TrackRebuildDialog
 from src.ui.track_import_dialog import TrackImportDialog
@@ -88,6 +89,7 @@ class MainWindow(QMainWindow):
         self.image_browser: ImageBrowser | None = None
         self.audio_browser: AudioBrowser | None = None
         self.game_data: GameDataWindow | None = None
+        self.ghost_window: GhostWindow | None = None
         self.current_sprites: tuple[SpriteInstance, ...] = ()
         self._sprite_cache: dict[int, SpriteAsset] = {}
         self._sprite_texture_cache: dict[int, Texture] = {}
@@ -310,6 +312,10 @@ class MainWindow(QMainWindow):
         self.audio_browser_action.setObjectName('openAudioBrowser')
         self.audio_browser_action.setStatusTip('Play, change, import and export songs, instruments and sound effects')
         self.audio_browser_action.triggered.connect(lambda: self._open_audio_browser())
+        self.ghosts_action = QAction('T.T. G&hosts…', self)
+        self.ghosts_action.setObjectName('openGhosts')
+        self.ghosts_action.setStatusTip("Watch, change, import and export T.T.'s Time Trial runs")
+        self.ghosts_action.triggered.connect(self._show_ghosts)
         self.course_builder_action = QAction('Course Builder…', self)
         self.course_builder_action.setObjectName('openCourseBuilderMenu')
         self.course_builder_action.triggered.connect(self._show_course_builder)
@@ -364,7 +370,7 @@ class MainWindow(QMainWindow):
         self.delete_objects_action.triggered.connect(self._delete_objects)
         edit_menu.addActions([self.add_object_action, self.duplicate_objects_action, self.delete_objects_action])
         edit_menu.addSeparator()
-        edit_menu.addActions([self.course_builder_action,self.course_names_action,self.image_browser_action,self.audio_browser_action,self.global_objects_action,self.model_editor_action,self.game_data_action])
+        edit_menu.addActions([self.course_builder_action,self.course_names_action,self.image_browser_action,self.audio_browser_action,self.ghosts_action,self.global_objects_action,self.model_editor_action,self.game_data_action])
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addActions([self.level_dock.toggleViewAction(), self.inspector_dock.toggleViewAction()])
         view_menu.addAction(self.camera_toolbar.toggleViewAction())
@@ -515,6 +521,8 @@ class MainWindow(QMainWindow):
         self.object_inspector.show_model(self.current_model)
         self.viewport.set_catalog_caption(self.selected_level.name, self.selected_level.header.geometry_id)
         self._load_level_objects()
+        if self.ghost_window is not None:
+            self.ghost_window.set_level(index)
         self._update_material_panel()
         if self.object_inspector.level_settings.preview_fov.isChecked():
             self._set_level_fov_preview(True)
@@ -1529,6 +1537,13 @@ class MainWindow(QMainWindow):
         self.rom_size_action.setEnabled(session is not None)
         self.game_data_action.setEnabled(session is not None)
         self.audio_browser_action.setEnabled(session is not None)
+        self.ghosts_action.setEnabled(session is not None and self.selected_level is not None)
+        if self.ghost_window is not None and self.ghost_window.session is not session:
+            self.ghost_window.close()
+            self.ghost_window.deleteLater()
+            self.ghost_window = None
+        elif self.ghost_window is not None and self.ghost_window.isVisible():
+            self.ghost_window.refresh()
         if self.audio_browser is not None and (session is None or self.audio_browser.session is not session):
             self.audio_browser.shutdown()
             self.audio_browser.close()
@@ -2011,6 +2026,37 @@ class MainWindow(QMainWindow):
         self.game_data.show()
         self.game_data.raise_()
         self.game_data.activateWindow()
+
+    def _show_ghosts(self) -> None:
+        self._commit_editor()
+        if self.edit_session is None or self.selected_level is None:
+            return
+        if self.ghost_window is None:
+            self.ghost_window = GhostWindow(self.edit_session, self.viewport, self.selected_level.index, self._ghost_racer, self)
+            self.ghost_window.data_changed.connect(self._update_edit_actions)
+            self.ghost_window.history_requested.connect(lambda redo: self._redo() if redo else self._undo())
+            self.ghost_window.level_requested.connect(self.level_panel.select_level)
+        else:
+            self.ghost_window.set_level(self.selected_level.index)
+            self.ghost_window.refresh()
+        self.ghost_window.show()
+        self.ghost_window.raise_()
+        self.ghost_window.activateWindow()
+
+    def _ghost_racer(self, vehicle: int) -> tuple[ObjectLibrary, ModelInstance] | None:
+        """T.T. in a vehicle, for the ghost preview."""
+        from src.core.tt_ghosts import TT_OBJECTS
+        library = self.object_library
+        if library is None or self.object_database is None:
+            return None
+        definition = next((d for d in self.object_database.definitions if d.name == TT_OBJECTS[vehicle]), None)
+        if definition is None or not definition.model_ids:
+            return None
+        try:
+            library.model(definition.model_ids[0])
+        except (ValueError, OSError):
+            return None
+        return library, ModelInstance(-1, definition, definition.model_ids[0], (0., 0., 0.), definition.scale, (0., 0., 0.))
 
     def _open_audio_browser(self) -> bool:
         self._commit_editor()

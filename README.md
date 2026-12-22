@@ -64,6 +64,12 @@ included: all artwork is read from your ROM.
 - Change song volume and tempo, engine sounds and reverb.
 - Export songs as WAV or MIDI, and sounds and samples as WAV.
 
+**T.T. ghosts** (Edit → T.T. Ghosts…)
+
+- Watch T.T.'s Time Trial runs on the track, and drag his path into a new shape.
+- Change his time, and the time that unlocks him.
+- Import and export runs as JSON or CSV, or import your own ghost from a Controller Pak file.
+
 **Game data** (Edit → Game Data…)
 
 - **MISC tables:** racer stats, acceleration curves (on a draggable graph), collision spheres, balloon weapons, T.T. times, fog and rumble presets, track lists and colour cycles.

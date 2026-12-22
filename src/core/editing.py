@@ -43,9 +43,11 @@ register_particles()  # Phase 7: particle descriptors and emitters (sections 41/
 from src.core.fonts import register_fonts
 from src.core.game_text import register_game_text
 from src.core.menu_text import register_menu_text
+from src.core.tt_ghosts import register_tt_ghosts
 register_fonts()  # Phase 8: font metrics (section 44).
 register_menu_text()  # Phase 8: menu strings (sections 8/9).
 register_game_text()  # Phase 8: textboxes and subtitles (sections 6/7).
+register_tt_ghosts()  # Phase 9: T.T.'s staff ghosts (sections 48/49).
 from src.core.misc_tables import set_level_names
 from src.core.export_report import ExportReport
 from src.core.level_header import LevelHeader, LevelNames, load_level_catalog

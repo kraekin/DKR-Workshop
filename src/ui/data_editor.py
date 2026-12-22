@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from src.core import ai_behaviour, game_text, id_lists, magic_codes, menu_text, misc_tables, particles, references
+from src.core import ai_behaviour, game_text, id_lists, magic_codes, menu_text, misc_tables, particles, references, tt_ghosts
 from src.core.data_schema import SECTION_DESCRIPTIONS, Field, Schema, schema_for, section_title
 from src.core.editing import EditSession
 from src.core.rom import INDEX_TABLES, AssetError, AssetType, RomImage
@@ -602,8 +602,8 @@ class GameDataWindow(QDialog):
             self.tree.addTopLevelItem(item)
 
     def _editor_label(self, section: AssetType, index: int | None = None) -> str:
-        if section not in SECTION_SPECS:
-            return ""
+        if section not in SECTION_SPECS or section == tt_ghosts.GHOSTS:
+            return ""  # Ghosts have their own window.
         if index is None:
             return "Editable"
         if self._is_codes(section, index):
@@ -623,6 +623,8 @@ class GameDataWindow(QDialog):
             title = ai_behaviour.preset_name(entry)
         if section == AssetType.MENU_TEXT and section in SECTION_SPECS:
             return menu_text.LANGUAGES[entry] if entry < len(menu_text.LANGUAGES) else str(entry)
+        if section == tt_ghosts.GHOSTS and section in SECTION_SPECS:
+            return f"{entry}  {tt_ghosts.ghost_label(tt_ghosts.parse(self._current(section, entry)))}"
         if section == AssetType.GAME_TEXT and section in SECTION_SPECS:
             raw = self.session.current_asset(section, entry)
             first = game_text.first_line(raw, game_text.is_subtitle(self.session.rom.section(AssetType.GAME_TEXT_TABLE), entry)) \

@@ -1,6 +1,6 @@
-# Review fixes and data editors, Phase 16 (2026-12-21) — after v0.31.0
+# Review fixes and data editors, Phase 9 (2026-12-22) — after v0.31.0
 
-Branch `fixes-and-data-editors` (pushed to `main` up to Phase 15). Phase 0 (test hygiene)
+Branch `fixes-and-data-editors` (pushed to `main` up to Phase 16). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
@@ -8,6 +8,13 @@ Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
 presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
+
+Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), waiting for the user's in-game test:
+- Edit → T.T. Ghosts: watch, drag, retime, import and export the 20 staff runs, and
+  set their unlock times. Runs saved on a Controller Pak can be imported (tested
+  with made-up pak files only).
+- Also fixed: the Audio Browser did not close with Esc or its close box.
+- Test ROM: `artifacts/phase9-test/DKR_phase9_ghosts.z64` (CHECKLIST.md).
 
 Phase 16 (`docs/FIXES_2026_12_PHASE16.md`), confirmed by the user in game:
 - Merge into track (Objects tab): 3D props become solid track triangles on export
@@ -136,9 +143,8 @@ The preview and curve graph are resizable (414f9eb). Released as v0.30.0
 and pushed to GitHub `main` at the user's request.
 
 Deferred at the user's request, each to be done as its own later phase:
-Phase 9 (T.T. ghosts), automatic UV rescaling so model textures can change
-size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
-with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
+automatic UV rescaling so model textures can change size (research and plan in
+`docs/UV_RESCALE_NOTES.md`). Phases 9 and 16 were deferred too and are done above.
 The `editing.py` split is done (`docs/EDITING_SPLIT_PLAN.md`): 3,110 to about
 750 lines, and no behaviour changed. GitHub runs the ROM-free tests on every push.
 Phases 10-15 are released as v0.31.0. All planned phases are done. Next: the deferred phases, when the user starts them.

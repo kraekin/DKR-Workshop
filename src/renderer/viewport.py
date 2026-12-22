@@ -24,6 +24,7 @@ from src.core.objects import LevelObject, RacePath
 from src.core.routes import lane_point
 from src.core.placement import TerrainSurface
 from src.core.materials import pick_track_face
+from src.renderer.ghost_overlay import GhostOverlay
 from src.renderer.gizmos import GizmoMesh, TranslationGizmo
 from src.core.level_model import LevelModel
 from src.core.textures import Texture, SpriteInstance
@@ -70,6 +71,9 @@ class Viewport(QOpenGLWidget):
     geometry_drag_started = Signal()
     geometry_drag_preview = Signal(object)
     geometry_drag_finished = Signal(bool)
+    ghost_node_picked = Signal(int)
+    ghost_drag_preview = Signal(object)
+    ghost_drag_finished = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -169,6 +173,8 @@ class Viewport(QOpenGLWidget):
         self.geometry_center: FloatArray | None = None
         self.geometry_step = 16
         self._drag_is_geometry = False
+        self.ghost = GhostOverlay()
+        self._drag_is_ghost = False
         self.route_pick_slot: int | None = None
         self.object_move_mode = False
         self.object_move_step = 16
@@ -378,6 +384,8 @@ class Viewport(QOpenGLWidget):
                 self._object_mesh.draw(self.display_models, matrix, self.camera.position, self.preview_time,
                     self.selected_object, self.preview_clip, textured=self.textured, wireframe=self.wireframe,
                     culling=self.cull_backfaces, transparent=False)
+            if not isolated_material:
+                self.ghost.draw_racer(matrix, self.camera.position, textured=self.textured, wireframe=self.wireframe)
             if self._special_mesh is not None and self.show_special_art and not isolated_material:
                 self._special_mesh.draw(matrix, self.camera.position, self.preview_time,
                     transparent=False, textured=self.textured, wireframe=self.wireframe)
@@ -397,16 +405,19 @@ class Viewport(QOpenGLWidget):
                                   paths=self.show_racelines, selected=self.selected_objects)
             if self._cinematic_gizmos is not None and self.show_cinematic_paths and not isolated_material:
                 self._cinematic_gizmos.draw(matrix, self._uniform, objects=True, paths=True, selected=self.selected_objects)
+            if not isolated_material:
+                self.ghost.draw_path(matrix, self._uniform)
+            ghost_center = self._ghost_center()
             geometry_handle = self.geometry_active and self.geometry_picking and self.geometry_center is not None
-            if geometry_handle or (not self.material_active and (self.mouse_move_enabled or self.route_lane >= 0) and 0 <= self.selected_object < len(self.objects)):
-                center = self.geometry_center if geometry_handle else self.handle_center()
+            if geometry_handle or ghost_center is not None or (not self.material_active and (self.mouse_move_enabled or self.route_lane >= 0) and 0 <= self.selected_object < len(self.objects)):
+                center = self.geometry_center if geometry_handle else ghost_center if ghost_center is not None else self.handle_center()
                 length = translation_length(self.camera, center, self.height())
                 if length is not None:
                     if self._translation_gizmo is None:
                         self._translation_gizmo = TranslationGizmo()
                     active = (-1 if self._drag.axis is None else self._drag.axis) if self._drag else self._hover_handle
                     self._translation_gizmo.draw(matrix, self._uniform, center, length, view, active,
-                                                  mode="Move" if geometry_handle or self.route_lane >= 0 else self.transform_mode, axes=self.rotation_axes)
+                                                  mode="Move" if geometry_handle or ghost_center is not None or self.route_lane >= 0 else self.transform_mode, axes=self.rotation_axes)
             self._position_lane_labels(matrix)
             if self.material_active and self._mesh is not None:
                 if self.geometry_active and not self.geometry_faces:
@@ -563,6 +574,7 @@ class Viewport(QOpenGLWidget):
             if self._gizmos is not None:
                 self._gizmos.delete()
                 self._gizmos = None
+            self.ghost.delete()
             if self._cinematic_gizmos is not None:
                 self._cinematic_gizmos.delete()
                 self._cinematic_gizmos = None
@@ -750,6 +762,11 @@ class Viewport(QOpenGLWidget):
             length = translation_length(self.camera, center, self.height())
             matrix = self.camera.projection_matrix(self.width()/max(self.height(), 1)) @ self.camera.view_matrix()
             return pick_translation_handle(x, y, center, length, matrix, self.width(), self.height()) if length is not None else None
+        ghost_center = self._ghost_center()
+        if ghost_center is not None:
+            length = translation_length(self.camera, ghost_center, self.height())
+            matrix = self.camera.projection_matrix(self.width()/max(self.height(), 1)) @ self.camera.view_matrix()
+            return pick_translation_handle(x, y, ghost_center, length, matrix, self.width(), self.height()) if length is not None else None
         if self.material_active or not (self.mouse_move_enabled or self.route_lane >= 0) or not 0 <= self.selected_object < len(self.objects):
             return None
         center = self.handle_center()
@@ -769,6 +786,33 @@ class Viewport(QOpenGLWidget):
                     return -1
             return None
         return pick_translation_handle(x, y, center, length, matrix, self.width(), self.height())
+
+    def _ghost_center(self) -> FloatArray | None:
+        """The selected ghost node, when the pointer edits the ghost."""
+        return None if self.material_active or self.geometry_active or self.route_lane >= 0 else self.ghost.center
+
+    def _press_ghost(self, event: QMouseEvent) -> bool:
+        """Select or drag a ghost node. False leaves the click to the objects."""
+        if self.ghost.ghost is None or self.route_lane >= 0:
+            return False
+        x, y = event.position().x(), event.position().y()
+        matrix = self.camera.projection_matrix(self.width()/max(self.height(), 1)) @ self.camera.view_matrix()
+        handle = self.translation_handle_at(x, y) if self.ghost.center is not None else None
+        if handle is None:
+            picked = self.ghost.node_at(x, y, matrix, self.width(), self.height())
+            if picked != self.ghost.selected:
+                self.ghost_node_picked.emit(picked)
+            return picked >= 0
+        self._drag = TranslationDrag.begin(self.ghost.center, handle if handle >= 0 else None, x, y,
+                                           self.camera.forward, matrix, self.width(), self.height())
+        if self._drag is not None:
+            self._drag_is_ghost = True
+            self._drag_press = event.position().toPoint()
+            self._drag_moved = False
+            self._keys.clear()
+            self.grabMouse()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        return True
 
     def handle_center(self) -> FloatArray:
         obj = self.objects[self.selected_object]
@@ -809,6 +853,9 @@ class Viewport(QOpenGLWidget):
         if self._drag_is_geometry:
             self._drag_is_geometry = False
             self.geometry_drag_finished.emit(cancel)
+        elif self._drag_is_ghost:
+            self._drag_is_ghost = False
+            self.ghost_drag_finished.emit(cancel)
         else:
             self.object_drag_finished.emit(cancel)
         self.update()
@@ -844,6 +891,13 @@ class Viewport(QOpenGLWidget):
         self.update()
 
     @Slot(int)
+    def focus_point(self, position: tuple[float, float, float], radius: float = 250.) -> None:
+        if self.cinematic_camera >= 0:
+            self.release_cinematic_camera()
+        center = np.asarray(position, np.float32)
+        self.camera.fit_bounds(center - radius, center + radius, self.width() / max(self.height(), 1))
+        self.update()
+
     def focus_object(self, index: int) -> None:
         if not 0 <= index < len(self.objects):
             return
@@ -1247,6 +1301,9 @@ class Viewport(QOpenGLWidget):
                 self.route_target_picked.emit(self.pick_object(x, y))
                 event.accept()
                 return
+            if self._press_ghost(event):
+                event.accept()
+                return
             lane = self.lane_at(x, y)
             if lane is not None:
                 self.route_lane = lane
@@ -1367,6 +1424,11 @@ class Viewport(QOpenGLWidget):
             position = self._drag.position_at(event.position().x(), event.position().y(), self.geometry_step if snap else 1)
             if position is not None:
                 self.geometry_drag_preview.emit(position)
+            return
+        if self._drag_is_ghost:
+            position = self._drag.position_at(event.position().x(), event.position().y(), step)
+            if position is not None:
+                self.ghost_drag_preview.emit(position)
             return
         position = (self._drag.world_at(event.position().x(), event.position().y(), step if snap else 0)
                     if self.route_lane >= 0 else self._drag.position_at(event.position().x(), event.position().y(), step))
