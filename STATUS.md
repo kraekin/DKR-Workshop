@@ -1,6 +1,6 @@
 # Review fixes and data editors, Phase 15 of 15 (2026-12-21) — v0.30.0
 
-Branch `fixes-and-data-editors` (pushed to `main` up to Phase 13). Phase 0 (test hygiene)
+Branch `fixes-and-data-editors` (pushed to `main` up to Phase 15). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
@@ -9,7 +9,7 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
-Phase 15 (`docs/FIXES_2026_12_PHASE15.md`), local, awaiting the user's test in game:
+Phase 15 (`docs/FIXES_2026_12_PHASE15.md`, 6e1539a + 11f378b + 8b7e0d9), confirmed by the user in game:
 - The Audio Browser edits: MIDI import, WAV import for instruments and sound
   effects, their settings, song volume/tempo/reverb, engine sounds, music reverb.
 - `core/audio_edit.py` (changes, limits, project data), `audio_build.py`
@@ -20,7 +20,7 @@ Phase 15 (`docs/FIXES_2026_12_PHASE15.md`), local, awaiting the user's test in g
 - Fix: a ROM is now built when only audio changed.
 - Test ROM: `artifacts/phase15-test/DKR_phase15_audio.z64` (CHECKLIST.md).
 
-Phase 14 (`docs/FIXES_2026_12_PHASE14.md`, 8c21331 + 5ec4655), confirmed by the user, not pushed yet:
+Phase 14 (`docs/FIXES_2026_12_PHASE14.md`, 8c21331 + 5ec4655), confirmed by the user:
 - Audio Browser (Edit menu): play songs, instruments, sound effects and stored
   sounds; mute channels or use a level's channel mask; export WAV, MIDI, raw
   samples or everything.
@@ -130,7 +130,7 @@ size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
 with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
 The `editing.py` split is done (`docs/EDITING_SPLIT_PLAN.md`): 3,110 to about
 750 lines, and no behaviour changed. GitHub runs the ROM-free tests on every push.
-Next: the user's Phase 15 test, then the deferred phases when the user starts them.
+All planned phases are done. Next: the deferred phases, when the user starts them.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 
