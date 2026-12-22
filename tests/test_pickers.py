@@ -26,6 +26,15 @@ def app():
 
 # Named lists ------------------------------------------------------------------------------------
 
+def test_hud_portrait_names_match_the_pictures(rom: RomImage) -> None:
+    """The game draws slot HUD_SPRITE_PORTRAIT + characterId (game_ui.c:1218); names checked against the pictures."""
+    pictures = {122: "Krunch", 123: "Bumper", 124: "Tiptup", 126: "Conker", 125: "Timber", 127: "Banjo",
+                128: "Drumstick", 129: "Pipsy", 130: "T.T.", 131: "Diddy"}
+    ids = struct.unpack_from(">66H", rom.section(AssetType.HUD_ELEMENT_IDS))
+    names = {slot: name for slot, name in enumerate(id_lists.HUD_SLOTS) if name.startswith("Portrait: ")}
+    assert names == {slot: f"Portrait: {pictures[ids[slot] & 0x3FFF]}" for slot in range(56, 66)}
+
+
 def test_reference_lists_name_every_choice(rom: RomImage) -> None:
     session = EditSession(rom)
     texts = references.game_text_choices(session)

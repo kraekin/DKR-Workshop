@@ -38,6 +38,8 @@ Its 19 medium bugs were also each reproduced and fixed
   close; saving includes an audio value typed a moment ago; undo waits for a WAV import
   and closing drops it; the texture, sprite, visibility, model and object windows keep
   the right choice or entry.
+Later fix: nine of the ten racer portrait names in Game Data's HUD list were wrong
+(found with the big combined test ROM); they now match the pictures.
 The minor findings (27-38) are not fixed yet; reproduce each one before fixing it.
 
 Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), waiting for the user's in-game test:

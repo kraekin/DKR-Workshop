@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from src.core.data_schema import Field, Schema, register_schema, schema_for
 from src.core.rom import AssetType
 from src.core.section_writer import SectionSpec, register
+from src.core.special_art import PORTRAIT_NAMES
 
 if TYPE_CHECKING:
     from src.core.editing import EditSession
@@ -41,9 +42,9 @@ HUD_SLOTS = (
     "Stopwatch hand (object)", "WRONG", "WAY", "GO (small)", "LAP (small)", "GET READY (small)", "PRO-AM logo (unused)",
     "FINAL (small)", "FINISH (small)", "2 (small)", "WAY (small)", "WRONG (small)", "Speedometer needle",
     "Speedometer 0", "Speedometer 30", "Speedometer 60", "Speedometer 90", "Speedometer 120", "Speedometer 150",
-    "Speedometer background", "Silver coin tally", "Weapon count", "Portrait: Krunch", "Portrait: Diddy",
-    "Portrait: Drumstick", "Portrait: Bumper", "Portrait: Banjo", "Portrait: Conker", "Portrait: Tiptup",
-    "Portrait: T.T.", "Portrait: Pipsy", "Portrait: Timber", "Egg challenge icon", "Finish place 1",
+    "Speedometer background", "Silver coin tally", "Weapon count",
+    # By characterId (game_ui.c:1218). The decomp's TEXTURE_ICON_PORTRAIT_* names (menu.h:793) are in another order.
+    *(f"Portrait: {name}" for name in PORTRAIT_NAMES), "Egg challenge icon", "Finish place 1",
     "Finish place suffix", "Diamond balloon icon",
 )
 # HUD slots the game always loads as sprites, or spawns as objects, whatever their bits say (game_ui.c:342-348, 1486).
