@@ -7,6 +7,7 @@ data is visible before an editor for it exists.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import struct
 
 import numpy as np
@@ -38,6 +39,17 @@ def hex_dump(raw: bytes, limit: int = MAX_HEX_BYTES) -> str:
     if len(raw) > limit:
         lines.append(f"… {len(raw) - limit:,} more bytes not shown")
     return "\n".join(lines) if lines else "(empty)"
+
+
+@dataclass(frozen=True)
+class _Cell:
+    """The value one table cell edits, whichever entry is shown later."""
+    section: AssetType
+    index: int
+    schema: Schema
+    field: Field
+    record: int
+    header: bool
 
 
 class _FieldDelegate(QStyledItemDelegate):
@@ -76,10 +88,12 @@ class _FieldDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):  # noqa: N802 - Qt override
         text = editor.currentText() if isinstance(editor, QComboBox) else editor.text()
-        row, column, header = index.row(), index.column(), self.header
         # Rebuilding the table inside the delegate's own commit would delete the
-        # item being edited; apply the value once the editor has closed.
-        QTimer.singleShot(0, lambda: self.window.commit_cell(row, column, text, header=header))
+        # item being edited; apply the value once the editor has closed. By then a
+        # click may have shown another entry, so note what the cell belongs to now.
+        cell = self.window.cell_at(index.row(), index.column(), header=self.header)
+        if cell is not None:
+            QTimer.singleShot(0, lambda: self.window.write_cell(cell, text))
 
 
 class _CodeDelegate(QStyledItemDelegate):
@@ -407,6 +421,7 @@ class GameDataWindow(QDialog):
         self._loading = False
         self._signature = ""
         self.transposed = False
+        self._table_shape: tuple | None = None  # The entry and layout the table shows.
         self._thumbs: dict[tuple[str, int], QIcon | None] = {}
         self.art = AssetArt(session)
         layout = QVBoxLayout(self)
@@ -917,7 +932,7 @@ class GameDataWindow(QDialog):
             if original is not None and len(original) == len(raw) and field.read_stored(raw, base) != field.read_stored(original, base):
                 cell.setFont(bold)
                 cell.setToolTip(f"Original: {self._cell_text(field, original, base)}")
-            table.setItem(row, column, cell)
+            self._place(table, row, column, cell)
         for offset, triple in enumerate(swatches):
             schema = self.schema
             assert schema is not None
@@ -926,7 +941,7 @@ class GameDataWindow(QDialog):
             swatch.setFlags(Qt.ItemFlag.ItemIsEnabled)
             swatch.setBackground(QColor(*rgb))
             swatch.setToolTip(f"RGB {rgb[0]}, {rgb[1]}, {rgb[2]}")
-            table.setItem(row, len(fields) + offset, swatch)
+            self._place(table, row, len(fields) + offset, swatch)
 
     def _set_headers(self, table: QTableWidget, fields: tuple[Field, ...], extra: int = 0) -> None:
         table.setColumnCount(len(fields) + extra)
@@ -950,10 +965,33 @@ class GameDataWindow(QDialog):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch if column == last
                                         else QHeaderView.ResizeMode.Interactive)
 
-    def _original(self) -> bytes | None:
-        assert self.section is not None and self.index is not None
-        appended = self.index >= self.session.stored_count(self.section)
-        return None if appended else self.session.original_asset(self.section, self.index)
+    def _original(self, section: AssetType | None = None, index: int | None = None) -> bytes | None:
+        """An entry's original bytes (default: the shown entry); None for a new entry."""
+        section = self.section if section is None else section
+        index = self.index if index is None else index
+        assert section is not None and index is not None
+        return None if index >= self.session.stored_count(section) else self.session.original_asset(section, index)
+
+    @staticmethod
+    def _place(table: QTableWidget, row: int, column: int, cell: QTableWidgetItem) -> None:
+        """Show `cell`. An item that is already there only changes where it differs, which
+        keeps the current cell and an editor that Tab has opened in another one."""
+        shown = table.item(row, column)
+        if shown is None:
+            table.setItem(row, column, cell)
+            return
+        if shown.text() != cell.text():
+            shown.setText(cell.text())
+        if shown.toolTip() != cell.toolTip():
+            shown.setToolTip(cell.toolTip())
+        if shown.font() != cell.font():
+            shown.setFont(cell.font())
+        if shown.flags() != cell.flags():
+            shown.setFlags(cell.flags())
+        if shown.background() != cell.background():
+            shown.setBackground(cell.background())
+        if shown.icon().cacheKey() != cell.icon().cacheKey():
+            shown.setIcon(cell.icon())
 
     def _fill_table(self, raw: bytes) -> None:
         schema = self.schema
@@ -967,9 +1005,13 @@ class GameDataWindow(QDialog):
         except ValueError as error:
             self.status.setText(str(error))
             count = 0
+        # The same entry with the same layout is updated in place (see _place).
+        shape = (self.section, self.index, count, tuple(f.key for f in (*schema.header, *schema.fields)))
+        rebuild, self._table_shape = shape != self._table_shape, shape
         self.header_table.setVisible(bool(schema.header))
         if schema.header:
-            self.header_table.clear()
+            if rebuild:
+                self.header_table.clear()
             self._set_headers(self.header_table, schema.header)
             self._fill_row(self.header_table, 0, schema.header, raw, original, 0)
             self._fit_columns(self.header_table)
@@ -978,7 +1020,8 @@ class GameDataWindow(QDialog):
             self.header_table.setFixedHeight(self.header_table.horizontalHeader().height()
                                              + self.header_table.rowHeight(0) + 2 * self.header_table.frameWidth()
                                              + (self.header_table.horizontalScrollBar().sizeHint().height() if wide else 0))
-        self.table.clear()
+        if rebuild:
+            self.table.clear()
         self.transposed = count == 1 and len(schema.fields) > 8
         if self.transposed:
             self._fill_transposed(schema, raw, original)
@@ -1045,14 +1088,14 @@ class GameDataWindow(QDialog):
                 icon = self._thumbnail(*picture)
                 if icon is not None:
                     cell.setIcon(icon)
-            self.table.setItem(row, 0, cell)
+            self._place(self.table, row, 0, cell)
         for n, triple in enumerate(schema.colours):
             rgb = [int(schema.field(key).read_stored(raw, base)) for key in triple]
             self.table.setVerticalHeaderItem(len(schema.fields) + n, QTableWidgetItem("Colour"))
             swatch = QTableWidgetItem("")
             swatch.setFlags(Qt.ItemFlag.ItemIsEnabled)
             swatch.setBackground(QColor(*rgb))
-            self.table.setItem(len(schema.fields) + n, 0, swatch)
+            self._place(self.table, len(schema.fields) + n, 0, swatch)
         self.table.setIconSize(QSize(48, 24))
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 12)
 
@@ -1090,7 +1133,7 @@ class GameDataWindow(QDialog):
                 cell.setText({"model": "Model", "object": "Object"}.get(picture[0], "Missing"))
             cell.setToolTip(f"{picture[0]} {picture[1] & 0x7FFF if picture[0] == 'texture' else picture[1]}"
                             + (" (3D table)" if picture[0] == "texture" and picture[1] & 0x8000 else ""))
-        self.table.setItem(row, column, cell)
+        self._place(self.table, row, column, cell)
 
     def _add_copy(self) -> None:
         if self.section is None or self.index is None:
@@ -1132,7 +1175,7 @@ class GameDataWindow(QDialog):
                     cell.setToolTip(f"Original: {before.decode('ascii', 'replace')}")
                 if column == 2 and not item.code.isalpha():
                     cell.setToolTip("The in-game keyboard only types A-Z, so this original code cannot be entered.")
-                self.codes.setItem(row, column, cell)
+                self._place(self.codes, row, column, cell)
         self.codes.resizeColumnsToContents()
         used = magic_codes.used_bytes(codes)
         self.codes_space.setText(f"Space: {used:,} of {len(raw):,} B used. Codes are 1-{magic_codes.MAX_CODE} letters "
@@ -1140,9 +1183,14 @@ class GameDataWindow(QDialog):
                                  "is fixed in the game code, so only its code and name change.")
         self._loading = False
 
+    def _show_current(self) -> None:
+        """Show the selected entry again (nothing to do on a section's own page)."""
+        if self.section is not None and self.index is not None:
+            self._show_entry()
+
     def commit_code(self, row: int, column: int, text: str) -> bool:
         """Change one magic code (column 2) or its menu name (column 3)."""
-        if self._loading or not self._is_codes(self.section, self.index):
+        if self._loading:
             return False
         raw = self.session.current_asset(AssetType.MISC, magic_codes.ENTRY)
         try:
@@ -1153,7 +1201,7 @@ class GameDataWindow(QDialog):
             changed = self.session.set_section_entry(AssetType.MISC, magic_codes.ENTRY, updated,
                 f"Edit magic code {row} {'code' if column == 2 else 'name'}")
         except ValueError as error:
-            self._show_entry()
+            self._show_current()
             self.status.setText(f"Not changed: {error}")
             return False
         self._after_change()
@@ -1199,32 +1247,39 @@ class GameDataWindow(QDialog):
             column = [f.key for f in self.schema.fields].index(self.schema.plot[0])
             self.commit_cell(record, column, f"{value:g}")
 
-    def commit_cell(self, row: int, column: int, text: str, *, header: bool = False) -> bool:
-        """Write one typed or picked value; returns True when the entry changed."""
+    def cell_at(self, row: int, column: int, *, header: bool = False) -> _Cell | None:
+        """What a table cell edits, or None when it can't be changed."""
         if self._loading or self.schema is None or self.section is None or self.index is None:
-            return False
+            return None
         field = self.field_at(row, column, header=header)
         if field is None or field.read_only:
-            return False
-        if self.transposed and not header:
-            row = 0
-        raw = self.session.current_asset(self.section, self.index)
+            return None
+        return _Cell(self.section, self.index, self.schema, field, 0 if self.transposed or header else row, header)
+
+    def commit_cell(self, row: int, column: int, text: str, *, header: bool = False) -> bool:
+        """Write one typed or picked value; returns True when the entry changed."""
+        cell = self.cell_at(row, column, header=header)
+        return cell is not None and self.write_cell(cell, text)
+
+    def write_cell(self, cell: _Cell, text: str) -> bool:
+        schema, field = cell.schema, cell.field
+        raw = self.session.current_asset(cell.section, cell.index)
         if field.reference and ":" in text:
             text = references.choice_value(text)
         try:
-            if header:
-                updated = self.schema.with_header(raw, field.key, text)
+            if cell.header:
+                updated = schema.with_header(raw, field.key, text)
                 where = field.label
             else:
-                updated = self.schema.with_value(raw, row, field.key, text)
-                where = f"{self.schema.label(row, raw)} {field.label}"
-            problems = self.schema.problems(updated, self._original())
+                updated = schema.with_value(raw, cell.record, field.key, text)
+                where = f"{schema.label(cell.record, raw)} {field.label}"
+            problems = schema.problems(updated, self._original(cell.section, cell.index))
             if problems:
                 raise ValueError(problems[0])
-            changed = self.session.set_section_entry(self.section, self.index, updated,
-                f"Edit {self.schema.title}: {where}")
+            changed = self.session.set_section_entry(cell.section, cell.index, updated,
+                f"Edit {schema.title}: {where}")
         except ValueError as error:
-            self._show_entry()  # Puts the stored value back in the cell.
+            self._show_current()  # Puts the stored value back in the cell.
             self.status.setText(f"Not changed: {error}")
             return False
         self._after_change()
@@ -1242,7 +1297,7 @@ class GameDataWindow(QDialog):
 
     def _after_change(self) -> None:
         self._signature = self.session._signature()
-        self._show_entry()
+        self._show_current()
         self._refresh_sizes()
         self.data_changed.emit()
 

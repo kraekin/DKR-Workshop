@@ -310,6 +310,12 @@ def validate(audio: AudioData, stock: AudioData) -> None:
                             (row.priority, "priority"), (row.unknown9, "byte 9")):
             _within(value, 0, 255, f"{where} {what}")
         _within(row.range, 0, 65535, f"{where} range")
+        if row.sound:
+            # sndp_handle_event stores decay time / speed in 32 bits; a larger result stops the game (audiosfx.c:408).
+            sound = audio.sounds[row.sound - 1]
+            speed = 2 ** (sound.effect_cents / 1200) * row.pitch / 100
+            if not row.pitch or sound.envelope.decay / speed >= 2 ** 31:
+                raise AudioError(f"{where} would crash the game: its pitch of {row.pitch}% is too low")
     if len(audio.engine_rows) != len(stock.engine_rows) or any(len(raw) != ENGINE_BYTES for raw in audio.engine_rows):
         raise AudioError("The engine sound table must keep its size")
     if any(sound > len(audio.sounds) for engine in audio.engines for sound in engine.sounds):

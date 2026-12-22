@@ -456,14 +456,20 @@ def validate(session: EditSession, index: int, original: bytes, raw: bytes) -> N
                 problems.append(f"{len(raw)} B; textboxes hold at most {MAX_TEXTBOX} B")
             if not any(i.kind == "text" for i in items) and any(i.kind == "text" for i in decode_textbox(original)):
                 problems.append("A textbox needs at least one line of text")
-            timer = any(i.kind == "timer" and i.args[0] > 0 for i in items)
+            # The game reads the commands of the pages up to the shown one, so a [timer] further on can't close it.
+            timer, takes_input = False, True
+            for item in (*items, Item("page")):
+                if item.kind == "timer":
+                    timer = timer or item.args[0] > 0
+                elif item.kind == "input":
+                    takes_input = item.args[0] != 0
+                elif item.kind == "page" and not takes_input and not timer:
+                    problems.append("[input off] needs a [timer] on the same page or an earlier one, or the box never closes")
             for item in items:
                 if item.kind == "font" and item.args[0] not in GAMEPLAY_FONTS:
                     problems.append(f"Font {item.args[0]} is not loaded during play; use 0 or 1")
                 elif item.kind == "timer" and item.args[0] > 127:
                     problems.append("Timers are 0-127 seconds")
-                elif item.kind == "input" and item.args[0] == 0 and not timer:
-                    problems.append("[input off] needs a [timer], or the box never closes")
                 elif item.kind == "box" and (item.args[0] >= item.args[2] + BOX_RIGHT or item.args[1] >= item.args[3]):
                     problems.append("The box's right/bottom edges must be past its left/top edges")
                 elif item.kind == "text":

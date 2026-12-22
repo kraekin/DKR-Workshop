@@ -565,6 +565,10 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
 
     def _install_asset(self, key: AssetKey, raw: bytes) -> None:
         self._validate_asset(key, raw)
+        self._store_asset(key, raw)
+
+    def _store_asset(self, key: AssetKey, raw: bytes) -> None:
+        """Install without checking. Only for project loading, which checks the entry afterwards."""
         if key[0] == AssetType.OBJECTS and key[1] >= self.rom.count(AssetType.OBJECTS):
             # New object types live with the appended headers, not in _assets.
             appends = list(self._section_appends[AssetType.OBJECTS])

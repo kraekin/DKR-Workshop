@@ -234,6 +234,32 @@ def _load_merges(session: EditSession, rows: object) -> None:
     session._install_merges(merges)
 
 
+class _Installer:
+    """Installs a project's edits, which may depend on edits that come later in the file.
+
+    Examples: a level that takes a race slot another level gives up, or a course name in a new glyph.
+    An entry that is refused goes in anyway and is checked again once the whole project is loaded.
+    """
+
+    def __init__(self, session: EditSession) -> None:
+        self.session = session
+        self.refused: dict[AssetKey, ValueError] = {}
+
+    def install(self, key: AssetKey, raw: bytes) -> None:
+        try:
+            self.session._install_asset(key, raw)
+        except ValueError as error:
+            self.refused[key] = error
+            self.session._store_asset(key, raw)
+
+    def finish(self) -> None:
+        for key in self.refused:
+            raw = self.session.current_asset(*key)
+            # Some limits only count what an entry adds, so check it against its original, not itself.
+            self.session._store_asset(key, self.session.original_asset(*key))
+            self.session._install_asset(key, raw)
+
+
 def _load_object_types(session: EditSession, rows: object) -> None:
     """New object types (v19), each installed as its own copy so sources and IDs are checked in order."""
     stock = session.rom.count(AssetType.OBJECTS)
@@ -289,6 +315,27 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
     if not source_path.is_absolute():
         source_path = path.resolve().parent / source_path
     session = session_type(base_rom if base_rom is not None else RomImage.from_file(source_path))
+    installer = _Installer(session)
+    try:
+        _load_edits(session, document, installer)
+        installer.finish()
+    except ValueError:
+        raise
+    except Exception as error:
+        # A damaged entry that was refused can break the code that reads it later; report the refusal.
+        if installer.refused:
+            raise next(iter(installer.refused.values())) from error
+        raise
+    session._history.clear()
+    session._cursor = 0
+    session.last_key, session.last_asset_key, session.last_keys = None, None, ()
+    session.selected_level = _integer(document.get("selected_level", 0), 0, 64)
+    session.project_path = path.resolve()
+    session._saved_signature = session._signature()
+    return session
+
+
+def _load_edits(session: EditSession, document: dict[str, Any], installer: _Installer) -> None:
     pool = document.get('custom_textures',[])
     if not isinstance(pool,list) or len(pool)>MAX_CUSTOM_TEXTURES:
         raise EditError('Invalid custom texture pool')
@@ -378,7 +425,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         if row.get('base_asset_sha1') != hashlib.sha1(session.original_asset(*key), usedforsecurity=False).hexdigest():
             raise EditError(f'Rebuilt {section.name} {key[1]} was made from a different original')
         rebuilt_keys.add(key)
-        session._install_asset(key, _hex_entry(row.get('data'), 'rebuilt image'))
+        installer.install(key, _hex_entry(row.get('data'), 'rebuilt image'))
     if 'audio' in document:  # Before level headers, which can use added songs.
         try:
             session._install_audio(audio_edit.from_document(session.stock_audio, document['audio']))
@@ -434,7 +481,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             # These references can point to checkpoint sets created in structural_maps.
             headers.append((key, bytes(raw)))
         else:
-            session._install_asset(key, bytes(raw))
+            installer.install(key, bytes(raw))
     object_rebuilds = document.get('object_rebuilds', [])
     if not isinstance(object_rebuilds, list) or len(object_rebuilds) > session.object_model_count:
         raise EditError('Invalid static object rebuild list')
@@ -512,7 +559,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
     session._next_identity.update(counters)
     # Every referenced map is now available; validate against the complete project.
     for key, raw in headers:
-        session._install_asset(key, raw)
+        installer.install(key, raw)
     names=document.get('course_names',[])
     if not isinstance(names,list) or len(names)>session.rom.count(AssetType.LEVEL_NAMES):
         raise EditError('Invalid course-name edit list')
@@ -528,7 +575,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
             raise EditError('Invalid course-name binary size')
         try:raw=bytes.fromhex(value)
         except ValueError as error:raise EditError('Invalid course-name hex') from error
-        session._install_asset((AssetType.LEVEL_NAMES,index),raw)
+        installer.install((AssetType.LEVEL_NAMES,index),raw)
         name_ids.add(index)
     rom_size = document.get('rom_size', len(session.rom.data))
     if type(rom_size) is not int or rom_size not in ROM_SIZES or rom_size < len(session.rom.data):
@@ -556,7 +603,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         section_keys.add(key)
         if row.get('base_sha1') != hashlib.sha1(session.original_asset(*key), usedforsecurity=False).hexdigest():
             raise EditError('Section edit does not match its base entry')
-        session._install_asset(key, _hex_entry(row.get('data'), 'section entry'))
+        installer.install(key, _hex_entry(row.get('data'), 'section entry'))
     _load_merges(session, document.get('track_merges', []))
     research = document.get("research", {})
     if not isinstance(research, dict) or (document["version"] < 3 and research):
@@ -578,10 +625,3 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         if note.get("base_entry_sha1") != hashlib.sha1(session._note_base(key), usedforsecurity=False).hexdigest():
             raise EditError("Project note does not match its original entry")
         session.set_note(key, field, note.get("text"), note.get("result"))
-    session._history.clear()
-    session._cursor = 0
-    session.last_key, session.last_asset_key, session.last_keys = None, None, ()
-    session.selected_level = _integer(document.get("selected_level", 0), 0, 64)
-    session.project_path = path.resolve()
-    session._saved_signature = session._signature()
-    return session

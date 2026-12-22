@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupChange, AudioChange, ClipLayoutChange,
-    CompoundChange, EditChange, GroupChange, MergeChange, ModelAppendChange, ResearchChange, SectionAppendChange, TrackImportChange)
+    CompoundChange, EditChange, GroupChange, MergeChange, ModelAppendChange, ObjectTypeSourceChange, ResearchChange, SectionAppendChange,
+    TrackImportChange)
 from src.core.edit_common import AssetKey, EditError, ObjectKey
 from src.core.object_structure import StructureChange
 from src.core.rom import AssetType
@@ -96,6 +97,9 @@ CHANGE_TYPES: dict[type, ChangeType] = {
     SectionAppendChange: ChangeType(
         lambda s, c, undone: s._install_section_appends(c.section, _side(c, undone)),
         lambda s, c, undone: _last_entry(s, c.section, _side(c, undone))),
+    ObjectTypeSourceChange: ChangeType(
+        lambda s, c, undone: s._install_object_type_sources(_side(c, undone)),
+        lambda s, c, undone: Focus()),
     ModelAppendChange: ChangeType(
         lambda s, c, undone: s._install_new_models(_side(c, undone)),
         lambda s, c, undone: _last_entry(s, AssetType.OBJECT_MODELS, _side(c, undone))),

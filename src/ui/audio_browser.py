@@ -965,7 +965,12 @@ class AudioBrowser(QDialog):
         self.apply(make, "Change sample settings")
 
     def _effect_edited(self, index: int, changes: dict[str, int]) -> None:
-        self.apply(lambda audio: edit.set_effect(audio, index, replace(audio.effects[index], **changes)), "Change sound effect")
+        def make(audio: AudioData) -> AudioData:
+            row = replace(audio.effects[index], **changes)
+            if changes.get("sound") and not row.pitch and "pitch" not in changes:
+                row = replace(row, pitch=100)  # An empty effect has no pitch, which a playing one needs.
+            return edit.set_effect(audio, index, row)
+        self.apply(make, "Change sound effect")
 
     def _sound_edited(self, number: int, changes: dict[str, int]) -> None:
         self.apply(lambda audio: edit.set_sound(audio, number, edit.change_sound(audio.sounds[number - 1], changes)), "Change sound")

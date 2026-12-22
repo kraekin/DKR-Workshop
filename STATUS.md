@@ -9,6 +9,20 @@ presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
 
+Second code review (2026-12-22): its seven serious bugs were each reproduced and
+fixed, with a test that failed before the fix (`tests/test_review2_serious.py`):
+- Audio Browser values were not stored after a pause (`Fields.flush`).
+- Undo stuck after removing an object type and adding one from another object; the
+  source of each new type is now part of the undo step.
+- Projects whose edits depend on each other could not be saved. The loader installs
+  a refused entry anyway and checks it again once everything is loaded.
+- Refused now: a sound effect pitch that makes the game divide by zero or overflow,
+  and a textbox page that never closes. Both were confirmed by running the game's own
+  machine code from the ROM in a small interpreter.
+- Game Data: a typed value goes to the entry it was typed in, and Tab moves on to the
+  next cell (tables are updated in place).
+Medium and minor findings are not fixed yet; reproduce each one before fixing it.
+
 Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), waiting for the user's in-game test:
 - Edit → T.T. Ghosts: watch, drag, retime, import and export the 20 staff runs, and
   set their unlock times. Runs saved on a Controller Pak can be imported (tested

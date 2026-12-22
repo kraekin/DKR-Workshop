@@ -100,6 +100,7 @@ class Fields(QWidget):
         self.shown: dict[str, int] = {}
         self.widgets: dict[str, QSpinBox | QCheckBox] = {}
         self._loading = False
+        self._waiting = False  # The timer is already inactive while its own timeout runs, so it can't tell.
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(450)
@@ -155,12 +156,14 @@ class Fields(QWidget):
 
     def _changed(self, *_: object) -> None:
         if not self._loading:
+            self._waiting = True
             self.timer.start()
 
     def flush(self) -> None:
         """Reports waiting changes now."""
-        if not self.timer.isActive():
+        if not self._waiting:
             return
+        self._waiting = False
         self.timer.stop()
         now = self._read()
         changes = {key: value for key, value in now.items() if value != self.shown.get(key)}

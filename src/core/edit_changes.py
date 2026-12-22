@@ -61,6 +61,14 @@ class SectionAppendChange:
 
 
 @dataclass(frozen=True)
+class ObjectTypeSourceChange:
+    """Which stock header each new object type was copied from: (header, source) pairs."""
+    before: tuple[tuple[int, int], ...]
+    after: tuple[tuple[int, int], ...]
+    label: str
+
+
+@dataclass(frozen=True)
 class ModelAppendChange:
     """New object models: each a copy of the stock static model at that position (object_types)."""
     before: tuple[int, ...]

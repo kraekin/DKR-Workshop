@@ -15,7 +15,7 @@ from src.core.rom import AssetType
 
 def test_every_change_record_has_a_history_entry() -> None:
     records = {value for name, value in vars(edit_changes).items() if name.endswith('Change') and is_dataclass(value)}
-    assert len(records) == 13
+    assert len(records) == 14
     assert set(CHANGE_TYPES) == records | {StructureChange}
 
 

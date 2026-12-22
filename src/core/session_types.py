@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from src.core.edit_changes import AssetChange, CompoundChange, SectionAppendChange
+from src.core.edit_changes import AssetChange, CompoundChange, ObjectTypeSourceChange, SectionAppendChange
 from src.core.edit_common import TRANSLATION, EditError, checked_integer as _integer
 from src.core.object_dependencies import DefinitionUse, definition_dependencies
 from src.core.materials import collidable_batch
@@ -141,11 +141,10 @@ class ObjectTypeEdits:
         except ValueError as error:
             raise EditError(str(error)) from error
         header = self.object_header_count
-        self._object_type_sources[header] = root
         appends = self._section_appends.get(AssetType.OBJECTS, ()) + (raw,)
         table = list(self.object_translation)
         table[object_id] = header
-        self._record_object_types(appends, object_types.write_translation(table), f'New object type {name}')
+        self._record_object_types(appends, object_types.write_translation(table), f'New object type {name}', source=root)
         return object_id
 
     def set_object_type(self, header: int, raw: bytes, label: str = '') -> bool:
@@ -188,13 +187,24 @@ class ObjectTypeEdits:
         return self._record_object_types(appends[:-1], object_types.write_translation(table),
                                          f'Remove object type {header}')
 
-    def _record_object_types(self, appends: tuple[bytes, ...], translation: bytes, label: str) -> bool:
+    def _install_object_type_sources(self, sources: tuple[tuple[int, int], ...]) -> None:
+        self._object_type_sources = dict(sources)
+
+    def _record_object_types(self, appends: tuple[bytes, ...], translation: bytes, label: str, *,
+                             source: int | None = None) -> bool:
+        """`source` is the stock header that the newest type in `appends` was copied from."""
         self._require_idle()
         before_appends = self._section_appends.get(AssetType.OBJECTS, ())
         before_table = self.current_asset(TRANSLATION, 0)
         if appends == before_appends and translation == before_table:
             return False
+        before_sources = tuple(self._object_type_sources.items())
+        stock = self.rom.count(AssetType.OBJECTS)
+        sources = tuple((h, s) for h, s in before_sources if h < stock + len(appends) - (source is not None))
+        if source is not None:
+            sources += (stock + len(appends) - 1, source),
         try:
+            self._install_object_type_sources(sources)
             self._install_section_appends(AssetType.OBJECTS, appends)
             for i, raw in enumerate(appends):
                 self._validate_object_type(self.rom.count(AssetType.OBJECTS) + i, raw)
@@ -204,9 +214,11 @@ class ObjectTypeEdits:
             self._assets[(TRANSLATION, 0)] = before_table
             if before_table == self.rom.section(TRANSLATION):
                 self._assets.pop((TRANSLATION, 0), None)
+            self._install_object_type_sources(before_sources)
             self._install_section_appends(AssetType.OBJECTS, before_appends)
             raise EditError(str(error)) from error
         changes = (SectionAppendChange(AssetType.OBJECTS, before_appends, appends, label),
+                   ObjectTypeSourceChange(before_sources, sources, label),
                    AssetChange((TRANSLATION, 0), before_table, translation, label))
         self._history[self._cursor:] = [CompoundChange(changes, label)]
         self._push_done()
