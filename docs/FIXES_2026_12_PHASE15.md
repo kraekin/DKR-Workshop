@@ -70,6 +70,7 @@ reverb must keep its length.
 - Lists were rebuilt while Qt was still changing the selected row, which could
   crash. Rows are now updated in place.
 - Imported notes held across the loop point were cut off there.
+- Cancelling Export everything (Phase 14) could leave the button stuck on Cancel.
 - MIDI export (Phase 14) wrote the wrong loop points for five songs whose
   channels loop at different lengths.
 

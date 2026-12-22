@@ -591,6 +591,18 @@ def test_browser_imports_midi(browser, session: EditSession, tmp_path: Path, mon
     assert len(session.build_rom()) == len(session.rom.data)
 
 
+def test_cancelled_exports_always_end(browser, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """The end of a cancelled export was lost when its task was deleted first."""
+    from tests.test_phase14_audio import wait_until
+    audio = browser.audio
+    browser.audio = replace(audio, songs=audio.songs[:4], song_settings=audio.song_settings[:4])
+    for _ in range(200):
+        browser.export_everything(tmp_path / "all")
+        browser._export_all_clicked()
+        wait_until(lambda: browser.export_task is None and not browser.tasks, 10)
+        assert browser.export_button.isEnabled()
+
+
 def test_midi_dialog(stock: AudioData) -> None:
     from PySide6.QtWidgets import QApplication, QDialogButtonBox
     from src.ui.audio_editor import MidiDialog, ReverbDialog

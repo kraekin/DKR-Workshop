@@ -1321,15 +1321,18 @@ class AudioBrowser(QDialog):
 
     # Background work
 
-    def _start(self, work: Callable[[AudioTask], object], done: Callable[[AudioTask], None]) -> AudioTask:
+    def _start(self, work: Callable[[AudioTask], object], done: Callable[[AudioTask], None], *,
+               when_cancelled: bool = False) -> AudioTask:
+        """`done` runs in the GUI thread; after a cancelled task only with `when_cancelled`."""
         task = AudioTask(work, self)
         self.tasks.add(task)
 
         def finished() -> None:
             self.tasks.discard(task)
-            if not task.was_cancelled:
+            if when_cancelled or not task.was_cancelled:
                 done(task)
             task.deleteLater()
+        # Only one slot may listen: deleting the task here would drop a second one that is still queued.
         task.finished.connect(finished)
         task.start()
         return task
@@ -1465,9 +1468,8 @@ class AudioBrowser(QDialog):
         self.progress.show()
         self.export_button.setText("Cancel export")
         self.status.setText(f"Exporting to {folder}")
-        task = self.export_task = self._start(work, lambda _: None)
+        task = self.export_task = self._start(work, lambda task: self._export_finished(task, folder), when_cancelled=True)
         task.progress.connect(self._export_progress)
-        task.finished.connect(lambda: self._export_finished(task, folder))
 
     def _export_progress(self, done: int, total: int) -> None:
         self.progress.setMaximum(total)
