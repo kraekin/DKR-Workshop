@@ -107,10 +107,9 @@ Deferred at the user's request, each to be done as its own later phase:
 Phase 9 (T.T. ghosts), automatic UV rescaling so model textures can change
 size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
 with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
-The `editing.py` split, steps 1-4, is done (`docs/EDITING_SPLIT_PLAN.md`): no
-behaviour changed. GitHub runs the ROM-free tests on every push.
-Next: Phase 14 (audio browse, preview, export), when the user starts it. Split
-steps 5-8 come before Phase 15.
+The `editing.py` split is done (`docs/EDITING_SPLIT_PLAN.md`): 3,110 to about
+750 lines, and no behaviour changed. GitHub runs the ROM-free tests on every push.
+Next: Phase 14 (audio browse, preview, export), when the user starts it.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

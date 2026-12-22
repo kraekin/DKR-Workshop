@@ -1,7 +1,10 @@
 """Lossless object/header/material edits, projects and ROM rebuilding, without Qt/GL.
 
 Layouts: include/level_object_entries.h, buildObjectMap.cpp, asset_loading.c.
-Undo records are in edit_changes.py; ROM assembly and file writes in rom_writer.py.
+
+EditSession holds all edits and the undo history. Its methods for one kind of data are in
+session_objects/tracks/images/models/types.py; undo, export and file writing are in
+edit_history.py, export_builder.py and rom_writer.py.
 """
 from __future__ import annotations
 
@@ -13,7 +16,6 @@ import json
 from pathlib import Path
 import struct
 from typing import Any
-
 
 from src.core.edit_changes import (AssetChange, AssetGroupChange, ClipRef, CompoundChange, EditChange, GroupChange,
     GroupPreview, MovePreview, ResearchChange, SectionAppendChange, TrackImportChange, change_size as _change_size)

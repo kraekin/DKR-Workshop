@@ -1,6 +1,6 @@
-# Plan: splitting `src/core/editing.py`
+# Splitting `src/core/editing.py`
 
-**Steps 1-4 are done (2026-12-21); steps 5-8 are not started.** The file went from 3,110 to 2,359 lines.
+**All eight steps are done (2026-12-21).** The file went from 3,110 to about 750 lines.
 Names used by several of the new modules went into a small extra one, `edit_common.py`.
 
 The reasons below describe the file before the split.
@@ -14,8 +14,8 @@ The reasons below describe the file before the split.
 
 ## What stays the same
 
-- `EditSession` stays the one public class, with the same methods. About 100 files import from
-  `src.core.editing`, so every moved name is still importable from there.
+- `EditSession` stays the one public class, with the same methods. Every name the app and
+  tests import from `src.core.editing` is still importable from there.
 - No behaviour, project format or ROM output changes. Bugs found on the way get their own commits.
 
 ## Steps
@@ -45,11 +45,9 @@ later for one area at a time, if it proves worthwhile.
 `edited_rom.py` and `export_builder.py` need the session only for type hints, so they import it under
 `TYPE_CHECKING` to avoid circular imports.
 
-## Order
+## From here
 
-- **Steps 1-4 before Phase 14.** They are the simplest and remove the easiest places to make mistakes.
-- **Steps 5-8 before Phase 15.** Phase 14 only reads audio. Phase 15 adds audio editing, which should start as its
-  own module rather than grow this file again.
+Phase 15 adds audio editing. It should start as its own module rather than grow `editing.py` again.
 
 ## Checks after each step
 
@@ -58,5 +56,5 @@ later for one area at a time, if it proves worthwhile.
 3. Undo everything in a session that uses each change type: the ROM equals the original.
 4. The moved code is the same code: review with `git diff --color-moved`.
 
-For steps 1-4, checks 2 and 3 matched the original after every step: 11 projects, and an undo/redo run over all
-12 kinds of change.
+Checks 2 and 3 matched the original after every step: 11 projects, and an undo/redo run over all
+12 kinds of change. For steps 5-8 a script also confirmed that all 191 methods moved with identical source.

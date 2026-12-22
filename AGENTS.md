@@ -44,8 +44,12 @@ per-version records that used to be here are in
 
 All application code goes in `src/`; no second package or module aliases.
 
-- `core/editing.py`: `EditSession` owns the edits and the undo history. The rest
-  of its split is in [docs/EDITING_SPLIT_PLAN.md](docs/EDITING_SPLIT_PLAN.md).
+- `core/editing.py`: `EditSession` owns the edits and the undo history. Its
+  methods for one kind of data are in `core/session_objects.py`,
+  `session_tracks.py`, `session_images.py`, `session_models.py` and
+  `session_types.py`, which it inherits. Put new edits in the matching file, or
+  a new module; don't grow `editing.py`
+  ([why and how it was split](docs/EDITING_SPLIT_PLAN.md)).
 - `core/edit_changes.py` and `core/edit_history.py`: undo records, and how each
   is undone, redone and selected. A new kind of change needs an entry in both,
   and its data in `EditSession._signature`.
