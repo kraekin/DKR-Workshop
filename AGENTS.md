@@ -44,8 +44,14 @@ per-version records that used to be here are in
 
 All application code goes in `src/`; no second package or module aliases.
 
-- `core/editing.py`: `EditSession` owns the edits, undo history and export. Its
-  planned split is in [docs/EDITING_SPLIT_PLAN.md](docs/EDITING_SPLIT_PLAN.md).
+- `core/editing.py`: `EditSession` owns the edits and the undo history. The rest
+  of its split is in [docs/EDITING_SPLIT_PLAN.md](docs/EDITING_SPLIT_PLAN.md).
+- `core/edit_changes.py` and `core/edit_history.py`: undo records, and how each
+  is undone, redone and selected. A new kind of change needs an entry in both,
+  and its data in `EditSession._signature`.
+- `core/export_builder.py`: builds each ROM section and the report.
+  `core/rom_writer.py`: ROM assembly, checksums and safe file writes.
+- `core/edited_rom.py`: the original ROM with the edits on top, for loaders.
 - `core/project_io.py`: the project file. Older versions must keep loading; new
   data gets a new version, written only when a project uses it.
 - `core/section_writer.py`: shared table rebuilds. Use it for new sections.
@@ -83,5 +89,8 @@ python -m pytest -q
   skipped without one. Set `QT_QPA_PLATFORM=offscreen` to run without windows.
 - The full suite takes about nine minutes in one process. Running test files in
   parallel processes is much faster; give each its own `--basetemp`.
+- GitHub runs the tests that need no ROM on every push
+  (`.github/workflows/tests.yml`). The ROM must never go there, so run the full
+  suite locally.
 - Set `PYTHONUTF8=1` for scripts that read or rewrite source files on Windows.
 - Before finishing a phase: full suite and smoke test pass, STATUS.md updated.

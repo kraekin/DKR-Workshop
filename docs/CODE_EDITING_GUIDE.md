@@ -225,7 +225,7 @@ you want to change only how the editor starts or navigates.
 | Custom track import and textures | `src/core/track_import.py`, `track_segments.py`, `track_artwork.py`; `src/ui/track_import_dialog.py` |
 | PNG/texture/sprite exchange | `src/core/textures.py`, `image_assets.py`; `src/ui/image_browser.py` |
 | Shared object properties and models | `src/core/global_objects.py`, `model_editing.py`, `object_rebuild.py`; the matching UI files |
-| Undo/redo, project saving and edited ROM export | `src/core/editing.py`; `src/core/export_report.py` supplies reports |
+| Undo/redo, project saving and edited ROM export | `src/core/edit_history.py`; `project_io.py`; `export_builder.py`, `rom_writer.py` and `export_report.py`. `editing.py` ties them together |
 | Original ROM loading and compressed data | `src/core/rom.py`, `compression.py` |
 | OBJ export | `src/core/exporter.py` |
 | Version shown in the app | `src/__init__.py`; keep `pyproject.toml` consistent when making a release |

@@ -1,6 +1,6 @@
 # Review fixes and data editors, Phase 13 of 15 (2026-12-21) — v0.30.0
 
-Branch `fixes-and-data-editors` (local, not pushed). Phase 0 (test hygiene)
+Branch `fixes-and-data-editors` (pushed to `main` up to Phase 13). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
@@ -107,8 +107,10 @@ Deferred at the user's request, each to be done as its own later phase:
 Phase 9 (T.T. ghosts), automatic UV rescaling so model textures can change
 size (research and plan in `docs/UV_RESCALE_NOTES.md`), and solid new objects
 with "Merge props into track" for decorations (`docs/PROP_COLLISION_NOTES.md`).
-Next: the `editing.py` split, steps 1-4 (`docs/EDITING_SPLIT_PLAN.md`, planned, not
-started), then Phase 14 (audio browse, preview, export), when the user starts them.
+The `editing.py` split, steps 1-4, is done (`docs/EDITING_SPLIT_PLAN.md`): no
+behaviour changed. GitHub runs the ROM-free tests on every push.
+Next: Phase 14 (audio browse, preview, export), when the user starts it. Split
+steps 5-8 come before Phase 15.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 

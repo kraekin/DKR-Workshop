@@ -238,7 +238,7 @@ python -m src.main --project "my-course.dkrproj"
 python -m pytest -q
 ```
 
-- **ROM tests:** most tests use an original ROM placed in the project folder, and skip without one. About 550 run without it.
+- **ROM tests:** most tests use an original ROM placed in the project folder, and skip without one. About 550 run without it, and GitHub runs those on every push.
 - **Decomp cross-checks:** these read `research/Diddy-Kong-Racing`, or the folder in `DKR_DECOMP`.
 - **Optional checks:** these use `DKR_SAMPLES` and `DKR_BIZHAWK_LUA`.
 - **Dependencies:** runtime versions are pinned in `requirements.txt`. The full hashed Windows toolchain is locked in `pylock.toml`; see [dependency locks](docs/WINDOWS_BUILDS.md#dependency-locks).

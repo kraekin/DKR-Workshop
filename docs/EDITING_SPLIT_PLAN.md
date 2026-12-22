@@ -1,6 +1,9 @@
 # Plan: splitting `src/core/editing.py`
 
-Not started. Written 2026-12-21, when the file had 3,110 lines and `EditSession` about 2,650 of them.
+**Steps 1-4 are done (2026-12-21); steps 5-8 are not started.** The file went from 3,110 to 2,359 lines.
+Names used by several of the new modules went into a small extra one, `edit_common.py`.
+
+The reasons below describe the file before the split.
 
 ## Why
 
@@ -54,3 +57,6 @@ later for one area at a time, if it proves worthwhile.
 2. For every project in `artifacts/`: the exported ROM's SHA-1 and the export report match those from before the split.
 3. Undo everything in a session that uses each change type: the ROM equals the original.
 4. The moved code is the same code: review with `git diff --color-moved`.
+
+For steps 1-4, checks 2 and 3 matched the original after every step: 11 projects, and an undo/redo run over all
+12 kinds of change.
