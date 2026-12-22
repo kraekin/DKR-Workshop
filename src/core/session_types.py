@@ -4,9 +4,13 @@ Part of EditSession (editing.py), which holds the data these methods use.
 """
 from __future__ import annotations
 
+import numpy as np
+
 from src.core.edit_changes import AssetChange, CompoundChange, SectionAppendChange
 from src.core.edit_common import TRANSLATION, EditError, checked_integer as _integer
 from src.core.object_dependencies import DefinitionUse, definition_dependencies
+from src.core.materials import collidable_batch
+from src.core.prop_merge import thin_posts
 from src.core.rom import AssetType
 from src.core.section_writer import rebuild_indexed
 from src.core.export_report import AssetDiff
@@ -68,7 +72,23 @@ class ObjectTypeEdits:
             return 'This type has no 3D model.'
         if self.object_resources.signature(0, definition.model_ids[0])[0]:
             return 'Its model is animated.'
+        if self._thin_model(definition):
+            return ('Parts of its model are too thin at this size: racers would get stuck on them. '
+                    'Place it as scenery and use Merge into track instead.')
         return ''
+
+    def _thin_model(self, definition: ObjectDefinition) -> bool:
+        """Whether racers can get stuck on a model that collides with its real shape."""
+        segment = self.object_resources.library.model(definition.model_ids[0]).mesh.segments[0]
+        faces = [segment.vertices[segment.indices[batch.faces_offset:end.faces_offset]]
+                 for batch, end in zip(segment.batches, (*segment.batches[1:], segment.terminal_batch))
+                 if collidable_batch(batch.flags)]
+        return bool(faces) and bool(thin_posts(np.concatenate(faces) * definition.scale))
+
+    def thin_solid_types(self) -> tuple[str, ...]:
+        """Names of new solid types racers can get stuck on, at their current size."""
+        return tuple(d.name for d in self.database.definitions[self.rom.count(AssetType.OBJECTS):]
+                     if self.object_type_source(d.header_id) == object_types.SOLID_HEADER and self._thin_model(d))
 
     def _solid_header(self, source: int) -> bytes:
         """The solid stand-in header with the look of `source`."""

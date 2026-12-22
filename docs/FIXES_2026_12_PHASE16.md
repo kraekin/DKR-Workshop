@@ -26,6 +26,15 @@ stores one colour per vertex, so the merge stores the average over level cameras
 all around the prop. The editor's object preview uses a neutral light and can
 look darker than both.
 
+Thin parts: the game collides only a racer's four wheels (a car's are 20 units
+apart), so a narrow post slips between them and traps the racer. The user got
+stuck in the first test ROM's large sign this way. Parts narrower than 40 units
+and shorter than 72 at wheel height (`thin_posts`) now get a hidden post 40 units
+wide, like the one on the game's trees (hitbox radius 20). The visible faces stay
+solid too, because weapons ignore hidden ones. In a simulation of
+`resolve_collisions`, 73 of 800 random approaches to that sign trapped a car
+before, and 3 after. Not detected: a thin pole joined to a wide base.
+
 Limits, refused with a message when ticking the box and again on export:
 - at most 10 surfaces above one another in a segment that gains triangles, or as
   many as it already had (the smallest arrays given to `collision_get_y` hold 8-10);
@@ -39,7 +48,8 @@ Tracks shared by several levels show the prop in all of them (warning in the rep
 New type from this… → Collision → **Solid, with the shape of its model**. The new
 type is a copy of header 143 (`pigheadcolours`) with the source's model in all
 five slots, its scale and its light. Size and direction are the same for every
-copy placed. Only for 3D models without clips. Unlit models are allowed: the game
+copy placed. Only for 3D models without clips, and without thin parts at their
+size (see above; a type made too small later gives an export warning). Unlit models are allowed: the game
 skips shading when a model has no normals (`object_models.c:233`).
 
 ## Projects

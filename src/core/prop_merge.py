@@ -46,6 +46,12 @@ ENVMAP = 0x8000
 MAX_STACKED = 10
 # get_level_segment_waves gives up at eight segment boxes around a point (tracks.c:2520).
 MAX_OVERLAPPING_BOXES = 7
+# The game only collides four wheels, 20 units apart on a car. A narrower part slips between them
+# and holds the racer, so it gets an invisible post, as wide as the ones on the game's own trees
+# (hitbox radius 20, object_functions.c:128). Longer thin walls push racers off correctly.
+POST_WIDTH = 40
+WALL_LENGTH = 72
+WHEEL_BAND = 60  # Height above a part's base that racers can touch from the ground.
 CAMERA_PITCH = 12  # Degrees the race camera looks down, for baking the light of shaded props.
 
 Key = tuple[int, int]
@@ -237,6 +243,69 @@ def _leaves(model: LevelModel, polygon: list[Corner]) -> Iterable[tuple[int, lis
                 yield high, above
 
 
+def _parts(triangles: np.ndarray) -> list[np.ndarray]:
+    """The triangles in groups that are joined at their corners."""
+    parent: dict[tuple[float, ...], tuple[float, ...]] = {}
+
+    def root(point: tuple[float, ...]) -> tuple[float, ...]:
+        parent.setdefault(point, point)
+        while parent[point] != point:
+            parent[point] = parent[parent[point]]
+            point = parent[point]
+        return point
+
+    keys = [[tuple(corner) for corner in triangle] for triangle in triangles.tolist()]
+    for a, b, c in keys:
+        parent[root(b)] = root(a)
+        parent[root(c)] = root(a)
+    groups: dict[tuple[float, ...], list[int]] = {}
+    for index, (a, _, _) in enumerate(keys):
+        groups.setdefault(root(a), []).append(index)
+    return [triangles[rows] for rows in groups.values()]
+
+
+def _footprint(part: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Narrowest-fitting rectangle of a part's lowest WHEEL_BAND units: XZ axes, low and high along them."""
+    top = float(part[..., 1].min()) + WHEEL_BAND
+    low = [corner[0] for triangle in part for corner in _split([(tuple(p), ()) for p in triangle], 1, top)[0]]
+    flat = np.array(low)[:, [0, 2]]
+    best: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    for angle in np.arange(0, 90, 3) * math.pi / 180:
+        axes = np.array(((math.cos(angle), math.sin(angle)), (-math.sin(angle), math.cos(angle))))
+        along = flat @ axes.T
+        fit = axes, along.min(0), along.max(0)
+        if best is None or min(fit[2] - fit[1]) < min(best[2] - best[1]) - .5:
+            best = fit
+    assert best is not None
+    return best
+
+
+def thin_posts(triangles: np.ndarray) -> list[np.ndarray]:
+    """Boxes (triangles, facing out) around the parts narrow enough to get stuck on (see POST_WIDTH)."""
+    posts, solid = [], []
+    for part in _parts(np.asarray(triangles, np.float64).reshape(-1, 3, 3)):
+        axes, low, high = _footprint(part)
+        size = high - low
+        if min(size) < POST_WIDTH and max(size) < WALL_LENGTH:
+            posts.append((part, axes, low, high))
+        else:
+            solid.append((part.min((0, 1)) - 10, part.max((0, 1)) + 10))
+    result = []
+    floor = float(np.min(triangles[..., 1])) if len(triangles) else 0.
+    for part, axes, low, high in posts:
+        if any(np.all(part >= a) and np.all(part <= b) for a, b in solid):
+            continue  # Trim on something larger, which already keeps racers out.
+        middle, half = (low + high) / 2, np.maximum(high - low, POST_WIDTH) / 2
+        square = np.array([(-1, -1), (1, -1), (1, 1), (-1, 1)]) * half + middle
+        bottom, top = float(part[..., 1].min()), float(part[..., 1].max())
+        points = np.array([(x, y, z) for y in (bottom, top) for x, z in square @ axes])
+        faces = [(0, 4, 5), (0, 5, 1), (1, 5, 6), (1, 6, 2), (2, 6, 7), (2, 7, 3), (3, 7, 4), (3, 4, 0), (4, 7, 6), (4, 6, 5)]
+        if bottom > floor + 1:
+            faces += [(0, 1, 2), (0, 2, 3)]  # Off the ground: planes can come from below.
+        result.append(points[np.array(faces)])
+    return result
+
+
 def _pieces(prop: Prop, model: LevelModel, slots: _Slots, refs: Sequence[TextureReference],
             two_sided: bool) -> dict[int, list[_Piece]]:
     segment = prop.model.mesh.segments[0]
@@ -246,21 +315,30 @@ def _pieces(prop: Prop, model: LevelModel, slots: _Slots, refs: Sequence[Texture
         raise MergeError('reaches outside the area a track can cover')
     colors = _shade(prop)
     result: dict[int, list[_Piece]] = {}
+    touched: list[np.ndarray] = []
+
+    def add(material: _Material, polygon: list[Corner], both_sides: bool) -> None:
+        for owner, part in _leaves(model, polygon):
+            rounded = [tuple(int(round(c)) for c in corner[0]) for corner in part]
+            for k in range(1, len(part) - 1):
+                corners = rounded[0], rounded[k], rounded[k + 1]
+                if np.linalg.norm(collision_base_planes(np.array([corners], np.float32))[0, :3]) < .5:
+                    continue  # Smaller than a game unit after rounding.
+                result.setdefault(owner, []).append(_Piece(material, both_sides, corners, (part[0][1], part[k][1], part[k + 1][1])))
+
     for materials, batch, end in zip(_materials(prop, slots, refs), segment.batches,
                                      (*segment.batches[1:], segment.terminal_batch)):
         for face in range(batch.faces_offset, end.faces_offset) if materials else ():
             polygon = [(tuple(map(float, points[v])), (*map(float, segment.uvs[face, k]), *colors[v]))
                        for k, v in enumerate(segment.indices[face])]
-            for owner, part in _leaves(model, polygon):
-                rounded = [tuple(int(round(c)) for c in corner[0]) for corner in part]
-                for k in range(1, len(part) - 1):
-                    corners = rounded[0], rounded[k], rounded[k + 1]
-                    if np.linalg.norm(collision_base_planes(np.array([corners], np.float32))[0, :3]) < .5:
-                        continue  # Smaller than a game unit after rounding.
-                    for material in materials:
-                        result.setdefault(owner, []).append(_Piece(material,
-                            two_sided or bool(segment.triangle_flags[face] & BACKFACE_DRAW), corners,
-                            (part[0][1], part[k][1], part[k + 1][1])))
+            for material in materials:
+                add(material, polygon, two_sided or bool(segment.triangle_flags[face] & BACKFACE_DRAW))
+            if any(collidable_batch(m.flags) for m in materials):
+                touched.append(points[segment.indices[face]])
+    # Weapons ignore hidden faces (collision.c:133), so the visible ones stay solid for them.
+    for post in thin_posts(np.array(touched)) if touched else ():
+        for triangle in np.rint(post):
+            add(_Material(slots.plain(), HIDDEN, 0, True), [(tuple(map(float, p)), (0.,) * 6) for p in triangle], False)
     if not result:
         raise MergeError('is smaller than one game unit, so nothing would be left of it')
     return result

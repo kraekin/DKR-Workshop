@@ -73,6 +73,9 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
             track_errors, track_warnings = session.track_budget(session.current_asset(AssetType.LEVEL_MODELS, index))
         level_errors += tuple(f'Track model {index}: {e}' for e in track_errors)
         level_warnings += tuple(f'Track model {index}: {w}' for w in track_warnings)
+    level_warnings += tuple(f'Solid object type {name}: parts of its model are too thin at its current size, so racers '
+                            'can get stuck on them. Make it larger, or use scenery merged into the track.'
+                            for name in session.thin_solid_types())
     audio_errors, audio_warnings = session.audio_problems()
     level_errors, level_warnings = level_errors + audio_errors, level_warnings + audio_warnings
     if level_errors or level_warnings:

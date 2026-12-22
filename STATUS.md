@@ -13,6 +13,8 @@ Phase 16 (`docs/FIXES_2026_12_PHASE16.md`), local, waiting for the user's in-gam
 - Merge into track (Objects tab): 3D props become solid track triangles on export
   and stay editable objects in the project (version 22).
 - New object types can be solid, with the shape of their model.
+- First in-game test: the user got stuck in the large sign (its post fits between
+  the wheels). Fixed with hidden posts around thin parts; waiting for a retest.
 - Test ROM: `artifacts/phase16-test/DKR_phase16_solid_props.z64` (CHECKLIST.md).
 - Known, not changed: ordinary edits to an original track are packed with
   `compress_asset`, which in rare cases makes the export stop with an "inflater

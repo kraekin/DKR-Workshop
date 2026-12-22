@@ -10,6 +10,7 @@ import pytest
 
 from src.core import object_types, prop_merge
 from src.core.editing import EditError, EditSession
+from src.core.global_objects import edit_definition
 from src.core.level_model import LevelModel
 from src.core.object_structure import ObjectTemplate
 from src.core.objects import ObjectMap
@@ -229,7 +230,7 @@ def test_untextured_faces_get_a_hidden_solid_copy(session: EditSession) -> None:
 
 
 def test_solid_type_takes_the_look_and_collides(rom: RomImage, session: EditSession, tmp_path: Path) -> None:
-    for source, name in ((BOULDER, 'SolidRock'), (SIGNS, 'SolidSign')):
+    for source, name in ((BOULDER, 'SolidRock'), (BOULDER, 'SolidRock2')):
         object_id = session.add_object_type(source, name, solid=True)
         definition = session.database.resolve(object_id)
         assert definition.behavior == 'BHV_DYNAMIC_LIGHT_OBJECT_2' and definition.name == name
@@ -242,6 +243,49 @@ def test_solid_type_takes_the_look_and_collides(rom: RomImage, session: EditSess
     path = tmp_path / 'p.dkrproj'
     path.write_text(json.dumps(session.project_document()))
     assert load_project(EditSession, path, base_rom=rom).build_rom() == session.build_rom()
+
+
+def box(width: float, depth: float, height: float = 100) -> np.ndarray:
+    x, z = width / 2, depth / 2
+    points = np.array([(a, y, b) for y in (0, height) for a, b in ((-x, -z), (x, -z), (x, z), (-x, z))], float)
+    return points[np.array([(0, 4, 5), (0, 5, 1), (1, 5, 6), (1, 6, 2), (2, 6, 7), (2, 7, 3), (3, 7, 4), (3, 4, 0), (4, 7, 6), (4, 6, 5)])]
+
+
+def test_thin_parts_get_a_post_racers_cannot_straddle() -> None:
+    post, = prop_merge.thin_posts(box(16, 12))
+    assert np.allclose(post.max((0, 1)) - post.min((0, 1)), (40, 100, 40))
+    normals = np.cross(post[:, 1] - post[:, 0], post[:, 2] - post[:, 0])
+    assert (np.einsum('ij,ij->i', normals, post.mean(1) - np.array((0, 50, 0))) > 0).all()
+    assert not prop_merge.thin_posts(box(8, 112)) and not prop_merge.thin_posts(box(60, 60))
+    # Trim on a large body is left alone; a second pole beside it is not.
+    knob, pole = box(10, 10) + np.array((52, 0, 0)), box(10, 10) + np.array((300, 0, 0))
+    found, = prop_merge.thin_posts(np.concatenate((box(100, 100), knob, pole)))
+    assert found[..., 0].min() == 280
+    # Off the ground it is closed below, for planes.
+    assert len(prop_merge.thin_posts(np.concatenate((box(100, 100), box(10, 10) + np.array((300, 90, 0)))))[0]) == 12
+
+
+def test_merged_sign_gets_a_hidden_post(session: EditSession) -> None:
+    map_id, track, position = course(session)
+    key = session.add_object(map_id, ObjectTemplate(33), position)
+    session.set_parameter(key, 'radius', 255)
+    session.set_merged((key,), True)
+    result = session.merge_plan().tracks[track]
+    assert result.faces[key] >= 19 + 10  # The sign's own faces, and the post's.
+    model = LevelModel.from_bytes(result.raw)
+    added = [b for i, kept in result.batch_map.items() for n, b in enumerate(model.segments[i].batches) if n not in kept]
+    assert {bool(b.flags & 0x100) for b in added} == {True, False} and not any(b.flags & 0x200 for b in added)
+
+
+def test_thin_solid_types_are_refused_or_warned(session: EditSession) -> None:
+    with pytest.raises(EditError, match='too thin'):
+        session.add_object_type(SIGNS, 'SolidSign', solid=True)
+    session.add_object_type(BOULDER, 'SolidRock', solid=True)
+    assert not session.thin_solid_types()
+    header = session.object_header_count - 1
+    session.set_object_type(header, edit_definition(session.current_asset(AssetType.OBJECTS, header), 'scale', .05))
+    assert session.thin_solid_types() == ('SolidRock',)
+    assert any('too thin' in w for w in session.export_report().warnings)
 
 
 def test_solid_type_needs_a_still_3d_model(session: EditSession) -> None:
