@@ -41,8 +41,16 @@ class NewObjectTypeDialog(QDialog):
             self.object_id.addItem(str(value), value)
         self.object_id.setMaximumWidth(120)
         form.addRow('Object ID', self.object_id)
+        self.collision = QComboBox(self)
+        self.collision.setAccessibleName('Collision')
+        self.collision.addItem(f'Same as {definition.name}', False)
+        self.solid_problem = session.solid_type_problem(source)
+        if not self.solid_problem:
+            self.collision.addItem('Solid, with the shape of its model', True)
+        self.collision.currentIndexChanged.connect(self._describe)
+        form.addRow('Collision', self.collision)
         layout.addLayout(form)
-        lines = [f'The new type behaves exactly like {root.name}: behaviour code is part of the game program, '
+        self._lines = lines = [f'The new type behaves exactly like {root.name}: behaviour code is part of the game program, '
                  'so a new type reuses it. After creating it, change its artwork and properties here, '
                  'then place it from Add Objects.']
         if root_header in object_types.SPECIAL_HEADERS:
@@ -52,7 +60,8 @@ class NewObjectTypeDialog(QDialog):
                          'A copy is only used where you place it.')
         lines.append(f'Object definitions: {session.object_header_count} of {object_types.MAX_HEADERS}. '
                      f'Unused object IDs: {self.object_id.count()}.')
-        note = QLabel('\n\n'.join(lines), self)
+        self._scenery = root.behavior_id == 2
+        self.note = note = QLabel(self)
         note.setWordWrap(True)
         note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(note)
@@ -65,6 +74,22 @@ class NewObjectTypeDialog(QDialog):
         layout.addWidget(buttons)
         self.name.textChanged.connect(self._check)
         self._check()
+        self._describe()
+
+    def _describe(self, *_: object) -> None:
+        """Explain the chosen collision."""
+        if self.collision.currentData():
+            text = ('Racers collide with the model itself. Every placed copy has the same size (the shared scale) and '
+                    'faces the same way. It only shows its model: anything else the copied type does is left out. '
+                    'All five artwork slots hold the same model; change all five if you change it.')
+            self.note.setText('\n\n'.join((text, *self._lines[-1:])))
+            return
+        lines = list(self._lines)
+        if self._scenery:
+            lines.insert(1, 'Each placed copy can have a simple solid post (Solid post height). '
+                            + ('' if self.solid_problem else 'To give one its real shape at any size and angle, place it and '
+                               'tick Merge into track. That is the best choice for large scenery.'))
+        self.note.setText('\n\n'.join(lines))
 
     def _check(self, *_: object) -> None:
         self.create_button.setEnabled(bool(self.name.text().strip()) and self.object_id.count() > 0)
@@ -72,6 +97,10 @@ class NewObjectTypeDialog(QDialog):
     @property
     def chosen(self) -> tuple[str, int]:
         return self.name.text().strip(), int(self.object_id.currentData())
+
+    @property
+    def solid(self) -> bool:
+        return bool(self.collision.currentData())
 
 
 def _suggest(session: EditSession, name: str) -> str:

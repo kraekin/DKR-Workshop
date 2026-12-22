@@ -58,6 +58,8 @@ All application code goes in `src/`; no second package or module aliases.
 - `core/edited_rom.py`: the original ROM with the edits on top, for loaders.
 - `core/project_io.py`: the project file. Older versions must keep loading; new
   data gets a new version, written only when a project uses it.
+- `core/prop_merge.py`, `session_merges.py`: props merged into tracks on export
+  ([rules](docs/FIXES_2026_12_PHASE16.md)). Always starts from the unmerged track.
 - `core/section_writer.py`: shared table rebuilds. Use it for new sections.
 - `core/export_report.py`: ROM budget and change report.
 - `core/audio_bank.py`, `audio_sequence.py`, `audio_synth.py`: audio data, songs

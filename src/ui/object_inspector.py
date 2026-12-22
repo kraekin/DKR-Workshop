@@ -265,6 +265,7 @@ class ObjectInspector(QWidget):
     add_requested = Signal()
     duplicate_requested = Signal()
     delete_requested = Signal()
+    merge_requested = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -387,6 +388,8 @@ class ObjectInspector(QWidget):
         self.raw_edit = QCheckBox("Edit raw parameter bytes / bits", self)
         self.raw_edit.setToolTip("Advanced: edit raw parameter bytes and bits, including unknown and reserved fields. Object ID and entry size are protected.")
         self.raw_edit.toggled.connect(self._raw_mode_changed)
+        self.merge = QCheckBox("Merge into track", self)
+        self.merge.clicked.connect(self.merge_requested)
         self.revert_button = QPushButton("Revert selected object", self)
         self.revert_button.clicked.connect(self.revert_requested)
         self.edit_message = QLabel(self)
@@ -395,7 +398,7 @@ class ObjectInspector(QWidget):
         page_layout.addWidget(self.object_search);page_layout.addWidget(self.category)
         page_layout.addWidget(splitter,1);page_layout.addWidget(self.object_count)
         page_layout.addLayout(structure_row)
-        page_layout.addWidget(self.edit_group);page_layout.addWidget(self.raw_edit)
+        page_layout.addWidget(self.edit_group);page_layout.addWidget(self.merge);page_layout.addWidget(self.raw_edit)
         page_layout.addWidget(self.revert_button);page_layout.addWidget(self.edit_message);page_layout.addWidget(instructions)
         self.tabs.addTab(page,"Objects")
         self.level_settings = LevelSettingsPanel(self)
@@ -684,6 +687,19 @@ class ObjectInspector(QWidget):
         self.revert_button.setEnabled(self.editing_enabled and selected)
         self.duplicate_button.setEnabled(self.editing_enabled and selected)
         self.delete_button.setEnabled(self.editing_enabled and selected)
+        self._update_merge(selected)
+
+    def _update_merge(self, selected: bool) -> None:
+        """Whether the selected object is part of the track, and why it can't be."""
+        session = self.level_settings.session
+        obj = next((o for o in self.objects if o.key == self._property_key), None) if selected and self.editing_enabled else None
+        merged = session is not None and obj is not None and session.is_merged(obj.key)
+        problem = session.merge_problem(obj) if session is not None and obj is not None else "Select an object first."
+        self.merge.setChecked(merged)
+        self.merge.setEnabled(merged or not problem)
+        self.merge.setToolTip(f"Can't be merged. {problem}" if problem else
+            "On export, this object becomes part of the track: solid, with its real shape, and drawn like the rest of the course. "
+            "You can still move and change it here. Its export details are in the ROM changes report.")
 
     @Slot(bool)
     def _raw_mode_changed(self, enabled: bool) -> None:

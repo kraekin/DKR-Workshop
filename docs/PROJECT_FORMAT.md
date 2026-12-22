@@ -223,3 +223,7 @@ references before committing. To delete/reassign the last main checkpoint in an
 assigned custom set, select another existing set in Level settings first. Grouped
 changes validate both loaded maps together. This closes the edit-time path to an
 unreopenable project without changing versions or weakening loader validation.
+
+Version 22 adds `track_merges`: a list of `{"map_id", "entry_index"}` for objects
+merged into their track on export. It is written only when a project has merged
+props. See [FIXES_2026_12_PHASE16.md](FIXES_2026_12_PHASE16.md).

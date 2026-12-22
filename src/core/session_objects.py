@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import struct
-from src.core.edit_changes import EditChange, GroupChange, GroupPreview, MovePreview
+from src.core.edit_changes import CompoundChange, EditChange, GroupChange, GroupPreview, MergeChange, MovePreview
 from src.core.edit_common import EditError, ObjectKey, checked_integer as _integer, raw_map as _raw_map
 from src.core.objects import LevelObject, ObjectMap, load_object_map
 from src.core.rom import AssetType
@@ -148,6 +148,13 @@ class ObjectEdits:
             after.append(MapState(state.map_id, rebuild(self, state.map_id, tuple(entries)), tuple(identities)))
         self._commit_structure(before, tuple(after), keys, tuple(created), f'Duplicate {len(keys)} object(s)')
         self._next_identity = counters
+        copies = [new for new, obj in zip(created, (o for state in before for o in originals if o.map_id == state.map_id))
+                  if obj.key in self._merges]
+        if copies:  # Copies of merged props are merged too, in the same undo step.
+            change = self._history[self._cursor - 1]
+            merges = MergeChange(tuple(copies), self._merges, self._merges | set(copies), change.label)
+            self._install_merges(merges.after)
+            self._history[self._cursor - 1] = CompoundChange((change, merges), change.label)
         self.structure_warnings = structural_diagnostics(self, originals)
         return tuple(created)
 

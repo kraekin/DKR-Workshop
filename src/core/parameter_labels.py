@@ -102,6 +102,11 @@ SHARED_ID = ('-1 picks a free slot automatically; 0-15 fixed. Doors, triggers an
              '16-slot table and one saved course flag per ID, so keep IDs unique within a level. New copies get a free ID.')
 
 PARAMETER_LABELS: dict[int, dict[str, ParameterInfo]] = {
+    2: {
+        'modelIndex': ParameterInfo('Artwork slot', 'Which of the object type\'s models or sprites to show. Past the last one shows the first.'),
+        'radius': ParameterInfo('Size', 'Raw value / 64, multiplied by the shared scale. Values below 10 count as 10.'),
+        'solid': ParameterInfo('Solid post height', 'Racers bump into an upright post around the object\'s centre: 20 units wide to each side, up to raw value × 10 units above it. 0 is not solid. The size does not change the post. For the real shape, use Merge into track.'),
+    },
     3: {
         'unk8': ParameterInfo('Swim radius', 'Horizontal figure-eight path radius in game units.'),
         'unkA': ParameterInfo('Depth variation', 'Maximum random vertical excursion around the stored home height.'),

@@ -1,4 +1,4 @@
-# Review fixes and data editors, Phase 15 of 15 (2026-12-21) — v0.31.0
+# Review fixes and data editors, Phase 16 (2026-12-21) — after v0.31.0
 
 Branch `fixes-and-data-editors` (pushed to `main` up to Phase 15). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
@@ -8,6 +8,15 @@ Phase 5 (MISC section, magic codes) is 134a9e6, Phase 6 (level headers, AI
 presets, object headers) is 68f037d, and Phase 7 (particles, emitters, ID
 lists) is 3ad7031. The user confirmed the Phase 4-8 test ROMs work. Details:
 `docs/FIXES_2026_12_PHASE1.md` to `docs/FIXES_2026_12_PHASE12.md`.
+
+Phase 16 (`docs/FIXES_2026_12_PHASE16.md`), local, waiting for the user's in-game test:
+- Merge into track (Objects tab): 3D props become solid track triangles on export
+  and stay editable objects in the project (version 22).
+- New object types can be solid, with the shape of their model.
+- Test ROM: `artifacts/phase16-test/DKR_phase16_solid_props.z64` (CHECKLIST.md).
+- Known, not changed: ordinary edits to an original track are packed with
+  `compress_asset`, which in rare cases makes the export stop with an "inflater
+  lookahead" message. `compress_segmented_track` avoids it.
 
 Phase 15 (`docs/FIXES_2026_12_PHASE15.md`, 6e1539a + 11f378b + 8b7e0d9), confirmed by the user in game:
 - The Audio Browser edits: MIDI import, WAV import for instruments and sound

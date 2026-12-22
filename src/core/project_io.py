@@ -24,7 +24,7 @@ from src.core.rom import REV1_SHA1, AssetType, RomImage, read_json
 from src.core.section_writer import ROM_SIZES, SECTION_SPECS
 from src.core.texture_editing import MAX_NEW_SPRITES, MAX_NEW_TEXTURES
 
-PROJECT_VERSION = 21
+PROJECT_VERSION = 22
 # Largest hex-encoded entry a generic section edit may carry (16 MiB decoded).
 MAX_SECTION_ENTRY = 16 * 1024 * 1024
 
@@ -135,7 +135,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
     effects |= any(uses_track_effects(baseline, session.current_asset(AssetType.LEVEL_MODELS, index))
                    for index, baseline in session._track_imports.items())
     animated_rebuilds = any(row['encoding'] == 'animated-model' for row in rebuilds)
-    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if session.audio_edited else 20 if clip_layouts or animated_rebuilds else 19 if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
+    merges = [{'map_id': key[0], 'entry_index': key[1]} for key in session.merged_objects]
+    document = {"format": "dkr-object-project", "version": PROJECT_VERSION if merges else 21 if session.audio_edited else 20 if clip_layouts or animated_rebuilds else 19 if new_types or new_models else 18 if effects else 17 if rebuilt_images else 16 if section_edits or section_appends or grown else 15 if rebuilds else 14 if model_edits else 13 if global_edits else 12 if name_edits else 11 if session._custom_textures else max((session.track_import_version(i) for i in session._track_imports),default=0) if session._track_imports else 8 if geometry else 7 if session._structures else 6,
             "base_rom": {"sha1": REV1_SHA1, "path": str(session.rom.source_path or "")},
             "selected_level": selected_level, "edits": edits, "asset_edits": asset_edits,
             "research": {"experiment": session.experiment_name, "notes": notes}}
@@ -148,6 +149,8 @@ def project_document(session: EditSession, selected_level: int = 0) -> dict[str,
         document['clip_layouts'] = clip_layouts
     if session.audio_edited:  # Version 21 (Phase 15).
         document['audio'] = audio_edit.document(session.stock_audio, session.audio)
+    if merges:  # Version 22 (Phase 16).
+        document['track_merges'] = merges
     if section_edits:
         document['section_edits'] = section_edits
     if section_appends:
@@ -215,6 +218,22 @@ def _load_clip_layouts(session: EditSession, rows: object) -> None:
             raise EditError(f'Model {model} clips: {error}') from error
 
 
+def _load_merges(session: EditSession, rows: object) -> None:
+    """Props merged into their track (v22), once every object, model and track edit is in place."""
+    if not isinstance(rows, list) or len(rows) > 100000:
+        raise EditError('Invalid merged prop list')
+    merges: set[ObjectKey] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise EditError('Invalid merged prop record')
+        key = _integer(row.get('map_id'), 0, session.rom.count(AssetType.LEVEL_OBJECT_MAPS) - 1), _integer(row.get('entry_index'), 0, MAX_IDENTITY - 1)
+        if key in merges:
+            raise EditError('Duplicate merged prop')
+        session.object(key)
+        merges.add(key)
+    session._install_merges(merges)
+
+
 def _load_object_types(session: EditSession, rows: object) -> None:
     """New object types (v19), each installed as its own copy so sources and IDs are checked in order."""
     stock = session.rom.count(AssetType.OBJECTS)
@@ -259,6 +278,8 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         raise EditError('Clip lists need a version 20 project')
     if 'audio' in document and document['version'] < 21:
         raise EditError('Audio edits need a version 21 project')
+    if 'track_merges' in document and document['version'] < 22:
+        raise EditError('Merged props need a version 22 project')
     if any(key in document for key in ('object_types', 'object_models')) and document['version'] < 19:
         raise EditError("New object types and models need a version 19 project")
     base = document.get("base_rom")
@@ -536,6 +557,7 @@ def load_project(session_type: type[EditSession], path: Path, *, base_path: Path
         if row.get('base_sha1') != hashlib.sha1(session.original_asset(*key), usedforsecurity=False).hexdigest():
             raise EditError('Section edit does not match its base entry')
         session._install_asset(key, _hex_entry(row.get('data'), 'section entry'))
+    _load_merges(session, document.get('track_merges', []))
     research = document.get("research", {})
     if not isinstance(research, dict) or (document["version"] < 3 and research):
         raise EditError("Invalid project note metadata")

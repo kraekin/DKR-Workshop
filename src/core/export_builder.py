@@ -23,7 +23,8 @@ from src.core import texture_editing
 from src.core.textures import SpriteAsset
 from src.core.object_structure import validate_capacity
 from src.core import entry_limits
-from src.core.track_segments import compress_segmented_track
+from src.core.track_rebuild import runtime_track
+from src.core.track_segments import compress_segmented_track, track_budget_issues
 from src.core.track_artwork import validate_custom_texture
 from src.core.course_names import prepare_name_sections
 from src.core.global_objects import definition_uses, global_diff
@@ -31,6 +32,7 @@ from src.core.model_editing import MODEL_ASSETS, prepare_sections as prepare_obj
 
 if TYPE_CHECKING:
     from src.core.editing import EditSession
+    from src.core.session_merges import MergePlan
 
 
 def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportReport]:
@@ -46,7 +48,8 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
                 raise EditError(problems[0])
     sections = [session.rom.data[span.start:span.end] for span in session.rom.sections]
     diffs: list[AssetDiff] = []
-    _object_maps(session, sections, diffs)
+    merges = session.merge_plan()
+    maps = _object_maps(session, sections, diffs, merges)
     header_uses = definition_uses(session) if any(section == AssetType.OBJECTS for section, _ in session._assets) else {}
     _fixed_entries(session, sections, diffs, header_uses)
     session._export_object_types(sections, diffs, header_uses)
@@ -54,15 +57,20 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
     _indexed_sections(session, sections, diffs)
     _course_names(session, sections, diffs)
     session.export_audio(sections, diffs)
-    _track_models(session, sections, diffs)
+    _track_models(session, sections, diffs, merges)
     _images(session, sections, diffs)
     prepared, all_diffs = prepare_object_art(session,
         {key: raw for key, raw in session._assets.items() if key[0] in MODEL_ASSETS}, tuple(sections), tuple(diffs))
     report = make_export_report(session.rom, prepared, all_diffs, rom_size=session.rom_size)
-    report = _check_object_maps(session, report)
+    report = _check_object_maps(session, report, maps)
     level_errors, level_warnings = level_checks(session)
-    for index in sorted(session._track_imports):
-        track_errors, track_warnings = session.track_budget(session.current_asset(AssetType.LEVEL_MODELS, index))
+    level_errors, level_warnings = level_errors + merges.errors, level_warnings + merges.warnings
+    for index in sorted(session._track_imports.keys() | merges.tracks.keys()):
+        if index in merges.tracks:
+            model = LevelModel.from_bytes(merges.tracks[index].raw)
+            track_errors, track_warnings = track_budget_issues(model, runtime_track(model).byte_size)
+        else:
+            track_errors, track_warnings = session.track_budget(session.current_asset(AssetType.LEVEL_MODELS, index))
         level_errors += tuple(f'Track model {index}: {e}' for e in track_errors)
         level_warnings += tuple(f'Track model {index}: {w}' for w in track_warnings)
     audio_errors, audio_warnings = session.audio_problems()
@@ -73,18 +81,22 @@ def prepare_export(session: EditSession) -> tuple[tuple[bytes, ...], ExportRepor
     return prepared, report
 
 
-def _object_maps(session: EditSession, sections: list[bytes], diffs: list[AssetDiff]) -> None:
-    """Placed objects (sections 20/21)."""
+def _object_maps(session: EditSession, sections: list[bytes], diffs: list[AssetDiff],
+                 merges: MergePlan) -> dict[int, tuple[bytes, bytes]]:
+    """Placed objects (sections 20/21), without the props merged into a track. Returns each map written, raw and packed."""
     table = session.rom.index_table(AssetType.LEVEL_OBJECT_MAPS)
     map_updates: dict[int, bytes] = {}
-    for map_id in sorted(session._modified):
+    written: dict[int, tuple[bytes, bytes]] = {}
+    for map_id in sorted(session._modified.keys() | merges.maps.keys()):
         span = table.span(map_id)
         chunk = sections[21][span.start:span.end]
-        raw = session._modified[map_id]
-        session._validate_existing_map(map_id, ObjectMap.from_bytes(raw, session.database, map_id=map_id), raw)
+        if map_id in session._modified:
+            raw = session._modified[map_id]
+            session._validate_existing_map(map_id, ObjectMap.from_bytes(raw, session.database, map_id=map_id), raw)
+        raw = merges.maps[map_id] if map_id in merges.maps else session._modified[map_id]
         cached = session._packed_cache.get(map_id)
         packed = cached[1] if cached is not None and cached[0] == raw else compress_object_map(raw)
-        session._packed_cache[map_id] = (raw, packed)
+        session._packed_cache[map_id] = written[map_id] = (raw, packed)
         uses = tuple(f"{level.index}: {level.name}" for level in session._catalog.levels
                      if map_id in (level.header.object_map_id, level.header.secondary_object_map_id))
         changes: list[str] = []
@@ -107,11 +119,13 @@ def _object_maps(session: EditSession, sections: list[bytes], diffs: list[AssetD
                     changes.append(f"  0x{after.offset:02X} {after.name}: {before.value} → {after.value}")
             changes.extend(f"  byte 0x{i:02X}: 0x{a:02X} → 0x{b:02X}"
                            for i, (a, b) in enumerate(zip(old.raw_data, new.raw_data)) if a != b)
+        changes.extend(merges.map_notes.get(map_id, ()))
         diffs.append(AssetDiff(21, map_id, f"Object map {map_id}", len(raw_map(session.original_map(map_id))),
                                len(raw), len(chunk), len(packed), uses, tuple(changes)))
         map_updates[map_id] = packed
     # Preserves section-tail and table-terminator/alignment bytes verbatim.
     sections[20], sections[21] = rebuild_indexed(sections[20], sections[21], map_updates)
+    return written
 
 
 def _fixed_entries(session: EditSession, sections: list[bytes], diffs: list[AssetDiff],
@@ -199,9 +213,9 @@ def _course_names(session: EditSession, sections: list[bytes], diffs: list[Asset
         diffs.extend(replace(d,changes=d.changes+(f'Whole name block loaded in RAM: {before:,} → {after:,} B ({after-before:+,}); ROM alignment is separate.',)) for d in name_diffs)
 
 
-def _track_models(session: EditSession, sections: list[bytes], diffs: list[AssetDiff]) -> None:
+def _track_models(session: EditSession, sections: list[bytes], diffs: list[AssetDiff], merges: MergePlan) -> None:
     """Track models (sections 26/27)."""
-    model_ids = {index for section, index in session._assets if section == AssetType.LEVEL_MODELS}
+    model_ids = {index for section, index in session._assets if section == AssetType.LEVEL_MODELS} | merges.tracks.keys()
     if model_ids:
         model_table = session.rom.index_table(AssetType.LEVEL_MODELS)
         model_updates: dict[int, bytes] = {}
@@ -209,16 +223,22 @@ def _track_models(session: EditSession, sections: list[bytes], diffs: list[Asset
             span = model_table.span(index)
             chunk = session.rom.section(AssetType.LEVEL_MODELS)[span.start:span.end]
             key = AssetType.LEVEL_MODELS, index
-            raw = session._assets[key]
-            session._validate_asset(key, raw)
+            raw = session.current_asset(*key)
+            if key in session._assets:
+                session._validate_asset(key, raw)
             imported = index in session._track_imports
             version = session.track_import_version(index)
             overlay = raw
             if imported:
                 from src.core.render_batches import rebatch_track
                 raw = rebatch_track(raw, segmented=version == 10)
+            split = raw != overlay
+            unmerged = raw
+            merged = merges.tracks.get(index)
+            if merged is not None:
+                raw = merged.raw
             cached = session._asset_packed_cache.get(key)
-            packed = cached[1] if cached is not None and cached[0] == raw else compress_segmented_track(raw) if version==10 else compress_asset(raw)
+            packed = cached[1] if cached is not None and cached[0] == raw else compress_segmented_track(raw) if version==10 or merged is not None else compress_asset(raw)
             session._asset_packed_cache[key] = raw, packed
             uses = tuple(f"{level.index}: {level.name}" for level in session._catalog.levels if level.header.geometry_id == index)
             base = session.original_asset(*key)
@@ -230,9 +250,10 @@ def _track_models(session: EditSession, sections: list[bytes], diffs: list[Asset
                     runtime_track_bytes(LevelModel.from_bytes(raw))
             comparison = session.track_base(index)
             changes = ((f'Imported track: {LevelModel.from_bytes(base).triangle_count} → {session.track_model(index).triangle_count} faces / {len(session.track_model(index).segments)} segment(s); generated collision and visibility.',) if imported else ())
-            changes += material_changes(LevelModel.from_bytes(comparison), session.track_model(index)) + minimap_changes(comparison, raw) + geometry_changes(LevelModel.from_bytes(comparison), session.track_model(index))
-            if raw != overlay:
+            changes += material_changes(LevelModel.from_bytes(comparison), session.track_model(index)) + minimap_changes(comparison, unmerged) + geometry_changes(LevelModel.from_bytes(comparison), session.track_model(index))
+            if split:
                 changes += ('Legacy draw batches split to at most 24 vertices; geometry, face order and collision retained.',)
+            changes += merges.notes.get(index, ())
             diffs.append(AssetDiff(27, index, f"Track model {index}", len(base), len(raw), len(chunk), len(packed), uses, changes))
             model_updates[index] = packed
         sections[26], sections[27] = rebuild_indexed(sections[26], sections[27], model_updates)
@@ -305,18 +326,18 @@ def _images(session: EditSession, sections: list[bytes], diffs: list[AssetDiff])
             sections[table_section], sections[int(section)], image_updates, appended)
 
 
-def _check_object_maps(session: EditSession, report: ExportReport) -> ExportReport:
+def _check_object_maps(session: EditSession, report: ExportReport, maps: dict[int, tuple[bytes, bytes]]) -> ExportReport:
     """Adds the load-buffer, in-place inflate and object-count errors of changed maps."""
     from src.core.structure import workspace_usage
-    workspace_errors = tuple(f'Object map {map_id}: {error}' for map_id, raw in sorted(session._modified.items())
-        for error in workspace_usage(len(raw), len(session._packed_cache[map_id][1])).errors)
+    workspace_errors = tuple(f'Object map {map_id}: {error}' for map_id, (raw, packed) in sorted(maps.items())
+        for error in workspace_usage(len(raw), len(packed)).errors)
     if workspace_errors:
         report = replace(report, errors=report.errors+workspace_errors)
     from src.core.compression import CompressionError, audit_inplace_rare
     inflate_errors: list[str] = []
-    for map_id in sorted(session._modified):
+    for map_id, (_, packed) in sorted(maps.items()):
         try:
-            audit_inplace_rare(session._packed_cache[map_id][1])
+            audit_inplace_rare(packed)
         except CompressionError as error:
             inflate_errors.append(f'Object map {map_id}: in-place inflater: {error}')
     if inflate_errors:

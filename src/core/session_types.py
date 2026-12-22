@@ -11,7 +11,8 @@ from src.core.rom import AssetType
 from src.core.section_writer import rebuild_indexed
 from src.core.export_report import AssetDiff
 from src.core import object_types
-from src.core.global_objects import ObjectResources, GlobalObjectPlan, validate_definition
+from src.core.global_objects import ObjectResources, GlobalObjectPlan, edit_definition, field_for, validate_definition
+from src.core.objects import ObjectDatabase, ObjectDefinition
 
 
 class ObjectTypeEdits:
@@ -44,15 +45,46 @@ class ObjectTypeEdits:
             object_types.with_name(raw, object_types.header_name(raw))
             original = self.rom.read_asset(AssetType.OBJECTS, source)
             base = object_types.compare_base(original, raw)
+            if source == object_types.SOLID_HEADER:
+                base = self._solid_base(base, raw)
             if original in self.object_resources.attachment_headers:
                 self.object_resources.attachment_headers.add(base)  # Same rules as the header it copies.
             validate_definition(base, raw, self.object_resources)
         except ValueError as error:
             raise EditError(f'New object type {header}: {error}') from error
 
+    def _solid_base(self, base: bytes, raw: bytes) -> bytes:
+        """A solid type shows any model that isn't animated, not only ones like the original's."""
+        for slot, model in enumerate(ObjectDefinition.from_bytes(raw, 0).model_ids):
+            if self.object_resources.signature(0, model)[0]:
+                raise EditError(f'model {model} is animated; a solid type needs a model without clips')
+            base = edit_definition(base, f'model_{slot}', model)
+        return base
+
+    def solid_type_problem(self, source: int) -> str:
+        """Why a type copied from this one can't collide with its real shape, or ''."""
+        definition = self.database.definitions[source]
+        if definition.model_type != 0 or not definition.model_ids:
+            return 'This type has no 3D model.'
+        if self.object_resources.signature(0, definition.model_ids[0])[0]:
+            return 'Its model is animated.'
+        return ''
+
+    def _solid_header(self, source: int) -> bytes:
+        """The solid stand-in header with the look of `source`."""
+        problem = self.solid_type_problem(source)
+        if problem:
+            raise EditError(f'{self.database.definitions[source].name} can\'t be a solid type. {problem}')
+        look = self.current_asset(AssetType.OBJECTS, source)
+        raw = self.rom.read_asset(AssetType.OBJECTS, object_types.SOLID_HEADER)
+        for key in object_types.SOLID_FIELDS:
+            raw = edit_definition(raw, key, field_for(look, key).read(look))
+        for slot in range(len(ObjectDefinition.from_bytes(raw, 0).model_ids)):
+            raw = edit_definition(raw, f'model_{slot}', self.database.definitions[source].model_ids[0])
+        return raw
+
     def _refresh_object_types(self) -> None:
         """Rebuild the object database from the current translation table and headers."""
-        from src.core.objects import ObjectDatabase, ObjectDefinition
         stock = self.rom.count(AssetType.OBJECTS)
         added = self._section_appends.get(AssetType.OBJECTS, ())
         definitions = self.database.definitions[:stock] + tuple(
@@ -65,8 +97,12 @@ class ObjectTypeEdits:
         self._image_uses = None
         self._definition_uses = None
 
-    def add_object_type(self, source: int, name: str, object_id: int | None = None) -> int:
-        """Copy a definition into a new object type with an unused object ID; returns the ID. One undo step."""
+    def add_object_type(self, source: int, name: str, object_id: int | None = None, *, solid: bool = False) -> int:
+        """Copy a definition into a new object type with an unused object ID; returns the ID. One undo step.
+
+        A solid type keeps only the look of `source`: it becomes a copy of SOLID_HEADER, which the
+        game collides with using the model's own triangles.
+        """
         self._require_idle()
         _integer(source, 0, self.object_header_count - 1)
         if self.object_header_count >= object_types.MAX_HEADERS:
@@ -78,9 +114,10 @@ class ObjectTypeEdits:
             object_id = free[0]
         if object_id not in free:
             raise EditError(f'Object ID {object_id} is in use')
-        root = self.object_type_source(source)
+        root = object_types.SOLID_HEADER if solid else self.object_type_source(source)
+        header_raw = self._solid_header(source) if solid else self.current_asset(AssetType.OBJECTS, source)
         try:
-            raw = object_types.padded(object_types.with_name(self.current_asset(AssetType.OBJECTS, source), name))
+            raw = object_types.padded(object_types.with_name(header_raw, name))
         except ValueError as error:
             raise EditError(str(error)) from error
         header = self.object_header_count

@@ -47,7 +47,8 @@ included: all artwork is read from your ROM.
 - Add water, animated textures and pulsing lights to tracks, and set which parts of a track are drawn from where.
 - Add, replace, reorder and remove animation clips, and move them to and from Blender (glTF or OBJ sequences).
 - Give many animated models a new mesh with its own clips, through glTF.
-- Add new object models, and new object types based on existing ones.
+- Add new object models, and new object types based on existing ones, including solid ones.
+- Merge 3D props into a track, so they are solid with their real shape.
 
 **Artwork**
 
@@ -180,6 +181,9 @@ menu.
 - **Adding objects:**
   - **Add…** opens the visual catalog. You can search by name, ID or category, and preview each object in 3D.
   - New objects land on the ground at the centre of the view.
+- **Solid props:**
+  - Tick **Merge into track** on a 3D prop. In the exported ROM it becomes part of the track, and you can keep moving it in the editor.
+  - Flat picture scenery, like most trees, can't be merged. Give it a **Solid post height** instead.
 - **Selecting and moving:**
   - Click artwork, a marker or a list row to select it. Ctrl-click selects a group.
   - Drag the arrows to move a selection, or type exact coordinates.

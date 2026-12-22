@@ -33,6 +33,15 @@ SPECIAL_HEADERS = {
 }
 
 
+# pigheadcolours: BHV_DYNAMIC_LIGHT_OBJECT_2 only shows its model, and the game collides with that
+# model's triangles (objects.c:10544). Nothing on the placement is read, so its size is the shared
+# scale and it can't be turned. It shows one of its five models, by Wizpig amulet pieces owned
+# (objects.c:2015), so all five are the same in a solid type.
+SOLID_HEADER = 143
+SOLID_FIELDS = ('scale', 'ambient', 'diffuse', 'light_red', 'light_green', 'light_blue', 'light_intensity',
+                'light_angle_y', 'light_angle_z')
+
+
 MAX_MODELS = 1024          # Editor bound on the object-model table (stock: 390).
 
 

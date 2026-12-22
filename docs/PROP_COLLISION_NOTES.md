@@ -1,7 +1,7 @@
-# Solid new objects and merging props into tracks (deferred phase)
+# Solid new objects and merging props into tracks (research)
 
-Status: researched 2026-12-21, deferred by the user to a later phase.
-Nothing here is implemented yet.
+Status: researched 2026-12-21, built in Phase 16. What was built, and its
+limits: `docs/FIXES_2026_12_PHASE16.md`.
 
 ## Why copies of scenery are not solid
 
@@ -42,11 +42,10 @@ T.T. door, log, bridge/whale ramp, hit testers, snowballs, trophy cabinet,
   `OBJECT_COLLISION_COUNT`). The model's collision radius (0x3C) is the broad
   check (objects.c:4994).
 
-Possible editor support: a Collision choice in the New object type dialog
-(none/post, solid shape) and clear inspector labels for scenery `solid` and
-`radius` (no `parameter_labels.py` entries yet).
+The New object type window offers this as a Collision choice, and the inspector
+names scenery's `solid` and `radius`.
 
-## Merge props into the track (planned phase)
+## Merge props into the track (original design)
 
 Design agreed with the user as the method for decorations:
 

@@ -3,7 +3,7 @@
 Layouts: include/level_object_entries.h, buildObjectMap.cpp, asset_loading.c.
 
 EditSession holds all edits and the undo history. Its methods for one kind of data are in
-session_objects/tracks/images/models/types.py; undo, export and file writing are in
+session_objects/merges/tracks/images/models/types.py; undo, export and file writing are in
 edit_history.py, export_builder.py and rom_writer.py.
 """
 from __future__ import annotations
@@ -69,6 +69,7 @@ from src.core.course_names import (NameFont, NamePlan, NameRecord, EDITABLE_LANG
 from src.core.global_objects import ObjectResources, validate_definition
 from src.core.model_editing import MODEL_ASSETS, validate_asset as validate_object_art
 from src.core.session_audio import AudioEdits
+from src.core.session_merges import MergeEdits, MergePlan
 from src.core.session_models import ModelEdits
 from src.core.session_types import ObjectTypeEdits
 from src.core.session_images import ImageEdits
@@ -79,7 +80,7 @@ from src.core.session_objects import ObjectEdits
 HISTORY_BUDGET = 256 * 1024 * 1024
 
 
-class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, ObjectEdits):
+class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdits, MergeEdits, ObjectEdits):
     """Verified base ROM, reversible existing-asset overlays and shared history."""
 
     def __init__(self, rom: RomImage, database: ObjectDatabase | None = None) -> None:
@@ -127,6 +128,8 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
         self._notes: dict[tuple[int, int, str], FieldNote] = {}
         self._structures: dict[int, tuple[EntryIdentity, ...]] = {}
         self._next_identity: dict[int, int] = {}
+        self._merges: frozenset[ObjectKey] = frozenset()  # Props that become track triangles (session_merges).
+        self._merge_cache: tuple[str, MergePlan] | None = None
         self._object_catalog: tuple[ObjectTemplate, ...] | None = None
         self._name_fonts: tuple[bytes, tuple[NameFont,...]] | None = None
         self._block_cache: dict[AssetType, tuple[bytes, ...]] = {}
@@ -189,6 +192,8 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
                 digest.update(raw)
         if self._audio_digest:
             digest.update(struct.pack('>I', 0xFFFFFFF7) + self._audio_digest)
+        if merged := (self.merged_objects if self._merges else ()):
+            digest.update(struct.pack('>II', 0xFFFFFFF6, len(merged)) + b''.join(struct.pack('>2I', *key) for key in merged))
         if self.rom_size != len(self.rom.data):
             digest.update(struct.pack('>II', 0xFFFFFFFB, self.rom_size))
         if self._new_models:
@@ -730,7 +735,7 @@ class EditSession(AudioEdits, ModelEdits, ObjectTypeEdits, ImageEdits, TrackEdit
     def build_rom(self) -> bytes:
         self._require_idle()
         if (not self._modified and not self._assets and not self._custom_textures
-                and not self._section_appends and not self._new_models and not self._clip_layouts and not self.audio_edited
+                and not self._section_appends and not self._new_models and not self._clip_layouts and not self.audio_edited and not self._merges
                 and self.rom_size == len(self.rom.data)):
             return self.rom.data
         sections, report = self._prepare_export()

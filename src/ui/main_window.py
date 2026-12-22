@@ -248,6 +248,7 @@ class MainWindow(QMainWindow):
         self.object_inspector.add_requested.connect(self._add_object)
         self.object_inspector.duplicate_requested.connect(self._duplicate_objects)
         self.object_inspector.delete_requested.connect(self._delete_objects)
+        self.object_inspector.merge_requested.connect(self._merge_objects)
         self.viewport.object_nudged.connect(self._nudge_object)
         self._create_menus()
         status = QStatusBar(self)
@@ -1668,6 +1669,22 @@ class MainWindow(QMainWindow):
             self._structure_result(())
         except (ValueError, OSError) as error:
             self.object_inspector.edit_message.setText(str(error))
+
+    @Slot(bool)
+    def _merge_objects(self, merged: bool) -> None:
+        self._commit_editor()
+        self.viewport.finish_object_drag()
+        objects = self._selected_entries()
+        if self.edit_session is None or not objects:
+            return
+        try:
+            self.edit_session.set_merged(tuple(obj.key for obj in objects), merged)
+            message = 'Merged into the track on export. Ctrl+Z undoes it.' if merged else 'An ordinary object again. Ctrl+Z undoes it.'
+        except (ValueError, OSError) as error:
+            message = str(error)
+            self.statusBar().showMessage(message, 10000)
+        self._refresh_edits(objects[0].key)
+        self.object_inspector.edit_message.setText(message)
 
     @Slot(object, str, object, object)
     def _apply_edit(self, key: ObjectKey, kind: str, field: object, value: object) -> None:

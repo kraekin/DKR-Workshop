@@ -102,6 +102,15 @@ class AnimatedModelChange:
 
 
 @dataclass(frozen=True)
+class MergeChange:
+    """Which placed props are part of their track (session_merges)."""
+    keys: tuple[ObjectKey, ...]
+    before: frozenset[ObjectKey]
+    after: frozenset[ObjectKey]
+    label: str
+
+
+@dataclass(frozen=True)
 class CompoundChange:
     """Several recorded changes undone and redone as one step (first change leads)."""
     changes: tuple[object, ...]

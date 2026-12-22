@@ -374,7 +374,7 @@ class GlobalObjectsDialog(DraftDialog):
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             name, object_id = dialog.chosen
-            self.session.add_object_type(self.current, name, object_id)
+            self.session.add_object_type(self.current, name, object_id, solid=dialog.solid)
             self.current = self.session.object_header_count - 1
             self.reload()
             self.definitions_changed.emit()

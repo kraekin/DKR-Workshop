@@ -307,12 +307,13 @@ def ray_model_distance(origin: NDArray[np.float32], direction: NDArray[np.float3
     return float(distance[valid].min()) if valid.any() else None
 
 
-def preview_colors(model: ObjectModel, pose: NDArray[np.float32]) -> NDArray[np.float32]:
-    """Neutral preview light, using the source's smoothing groups (not game lighting)."""
+def smooth_normals(model: ObjectModel, pose: NDArray[np.float32]) -> tuple[NDArray[np.int32], NDArray[np.float32]]:
+    """(normal number of each vertex, or -1; the unit normals), joined as the game joins them.
+
+    model_init_normals joins coincident vertices only within the same group;
+    0xFE is unsmoothed and 0xFF uses baked vertex colors.
+    """
     segment = model.mesh.segments[0]
-    colors = segment.render_colors.astype(np.float32)/255
-    # model_init_normals joins coincident vertices only within the same group;
-    # 0xFE is unsmoothed and 0xFF uses baked vertex colors.
     groups = np.full(len(pose),-1,np.int32)
     keys: dict[tuple[float,...],int] = {}
     cursor = 0
@@ -325,20 +326,28 @@ def preview_colors(model: ObjectModel, pose: NDArray[np.float32]) -> NDArray[np.
                 keys[key] = cursor
                 cursor += 1
             groups[index] = keys[key]
+    summed = np.zeros((cursor,3),np.float32)
     if cursor:
         faces = pose[segment.indices]
         normals = np.cross(faces[:,1]-faces[:,0],faces[:,2]-faces[:,0])
         lengths = np.linalg.norm(normals,axis=1,keepdims=True)
         normals = np.divide(normals,lengths,out=np.zeros_like(normals),where=lengths>0)
-        summed = np.zeros((cursor,3),np.float32)
         for corner in range(3):
             mapping = groups[segment.indices[:,corner]]
             valid = mapping >= 0
             np.add.at(summed,mapping[valid],normals[valid])
         lengths = np.linalg.norm(summed,axis=1,keepdims=True)
         summed = np.divide(summed,lengths,out=np.zeros_like(summed),where=lengths>0)
+    return groups, summed
+
+
+def preview_colors(model: ObjectModel, pose: NDArray[np.float32]) -> NDArray[np.float32]:
+    """Neutral preview light, using the source's smoothing groups (not game lighting)."""
+    colors = model.mesh.segments[0].render_colors.astype(np.float32)/255
+    groups, normals = smooth_normals(model, pose)
+    if len(normals):
         light = np.array([.4,.7,-.5],np.float32)
         light /= np.linalg.norm(light)
-        shade = .4+.6*np.maximum(0,summed@light)
+        shade = .4+.6*np.maximum(0,normals@light)
         colors[groups>=0,:3] *= shade[groups[groups>=0],None]
     return colors
