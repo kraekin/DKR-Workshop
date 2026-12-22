@@ -171,7 +171,7 @@ def test_failed_artwork_import_preserves_everything(rom):
 
 def test_budget_refusal_does_not_install_texture_pool(rom,monkeypatch):
     from src.core.export_report import make_export_report as original
-    from src.core import editing
+    from src.core import session_tracks as editing
     s=EditSession(rom);result,added=compile_art(s);signature=s._signature()
     def refuse(*args,**kwargs):
         report=original(*args,**kwargs)

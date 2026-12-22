@@ -341,7 +341,7 @@ def test_v9_rejects_tampering_without_mutating_session(rom: RomImage,tmp_path: P
 
 
 def test_failed_import_and_rom_budget_refusal_leave_all_project_state(rom: RomImage,monkeypatch) -> None:
-    import src.core.editing as editing
+    import src.core.session_tracks as editing
     s = EditSession(rom)
     raw = compiled(s).raw
     s.import_track(5,raw);s.undo()
