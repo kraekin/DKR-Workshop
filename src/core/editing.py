@@ -17,9 +17,12 @@ from collections.abc import Callable
 
 import numpy as np
 
-from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupChange, AssetKey, ClipLayoutChange, ClipRef,
-    CompoundChange, EditChange, EditError, GroupChange, GroupPreview, ModelAppendChange, MovePreview, ObjectKey,
+from src.core.edit_changes import (AnimatedModelChange, AssetChange, AssetGroupChange, ClipLayoutChange, ClipRef,
+    CompoundChange, EditChange, GroupChange, GroupPreview, ModelAppendChange, MovePreview,
     ResearchChange, SectionAppendChange, TrackImportChange, change_size as _change_size)
+from src.core.edit_common import (IMAGE_APPEND_SECTIONS, TRANSLATION, WRITABLE_ASSETS, WRITABLE_FIXED_ASSETS, AssetKey, EditError,
+    ObjectKey, checked_integer as _integer, raw_map as _raw_map)
+from src.core.edited_rom import EditedRom
 from src.core.rom_writer import (assemble_rom as _assemble_rom, atomic_write as _atomic_write, compress_asset,
     compress_object_map, n64_checksums)
 from src.core.objects import LevelObject, ObjectDatabase, ObjectMap, load_object_database, load_object_map
@@ -57,7 +60,7 @@ from src.core.materials import (MaterialEdit, TextureReference, texture_referenc
 from src.core.minimap import (SpriteReference, sprite_references, edit_minimap,
                               validate_model_edit, copy_minimap, minimap_changes)
 from src.core.image_assets import (TEXTURE_SECTIONS, IMAGE_SECTIONS, unpack_texture, pack_texture,
-    store_uncompressed, stored_uncompressed,
+    stored_uncompressed,
     texture_from_raw, replace_frame, validate_texture_edit, validate_sprite_edit, edit_anchor,
     edit_timing, sprite_canvas, split_sprite_png)
 from src.core.image_usage import ImageUses, build_image_uses
@@ -82,24 +85,6 @@ from src.core.global_objects import (ObjectResources, GlobalObjectPlan,
     validate_definition, definition_uses, global_diff)
 from src.core.model_editing import (MODEL_ASSETS, ModelPlan, validate_asset as validate_object_art,
     prepare_sections as prepare_object_art, plan_models)
-
-# Writable assets require format-specific validation before installation.
-WRITABLE_FIXED_ASSETS: frozenset[AssetType] = frozenset({AssetType.LEVEL_HEADERS, AssetType.OBJECTS})
-# Sections that take new entries through the image editor (not SECTION_SPECS).
-IMAGE_APPEND_SECTIONS = frozenset((AssetType.TEXTURES_2D, AssetType.SPRITES))
-TRANSLATION = AssetType.LEVEL_OBJECT_TRANSLATION_TABLE  # Object IDs of new object types (object_types).
-WRITABLE_ASSETS = WRITABLE_FIXED_ASSETS | {AssetType.LEVEL_MODELS, AssetType.LEVEL_NAMES} | IMAGE_SECTIONS | MODEL_ASSETS
-
-
-def _integer(value: object, minimum: int, maximum: int) -> int:
-    if type(value) is not int or not minimum <= value <= maximum:
-        raise EditError(f"Value must be an integer in {minimum}..{maximum}")
-    return value
-
-
-def _raw_map(model: ObjectMap) -> bytes:
-    return model.header + b"".join(obj.raw_data or b"" for obj in model.objects) + model.padding
-
 
 # Undo history keeps whole asset copies; drop the oldest steps beyond this many bytes.
 HISTORY_BUDGET = 256 * 1024 * 1024
@@ -2793,78 +2778,3 @@ def sprite_changes(base: bytes, raw: bytes) -> tuple[str, ...]:
         rows.append(f"Frames {before.frame_count} → {after.frame_count}; tiles {before.frame_offsets[-1]} from 2D texture "
                     f"{before.base_texture_id} → {after.frame_offsets[-1]} from {after.base_texture_id}")
     return tuple(rows) or ("Sprite entry rewritten",)
-
-
-class EditedRom(RomImage):
-    """Read-only overlay view used by existing ROM-backed artwork loaders.
-
-    The verified base image/section layout is retained. Entry reads resolve
-    current session overlays; asset readers do not construct or publish a ROM.
-    """
-    session: EditSession
-
-    def __init__(self, session: EditSession) -> None:
-        rom = session.rom
-        super().__init__(rom.data, rom.byte_order, rom.sections, rom.source_path)
-        object.__setattr__(self, "session", session)
-
-    def read_asset(self, asset_type: AssetType, index: int, *, decompress: bool = False) -> bytes:
-        key = asset_type, index
-        if asset_type==AssetType.TEXTURES_3D and index>=self.session.rom.count(asset_type):
-            return self.session.current_asset(asset_type,index)
-        if asset_type == AssetType.OBJECTS and index >= self.session.rom.count(asset_type):
-            return self.session.current_asset(asset_type, index)
-        if asset_type == AssetType.OBJECT_MODELS and index >= self.session.rom.count(asset_type):
-            raw = self.session.current_asset(asset_type, _integer(index, 0, self.session.object_model_count - 1))
-            return raw if decompress else compress_asset(raw)
-        if asset_type == AssetType.OBJECT_ANIMATIONS and self.session.clips_relaid:
-            # Animation IDs follow the current clip lists; stock clips keep their in-place edits.
-            ref = self.session.clip_ref_at(index)
-            if isinstance(ref, int):
-                key, index = (asset_type, ref), ref
-            else:
-                return ref if decompress else compress_asset(ref)
-        if asset_type in IMAGE_APPEND_SECTIONS and index >= self.session.rom.count(asset_type):
-            raw = self.session.current_asset(asset_type, index)
-            return store_uncompressed(raw) if asset_type == AssetType.TEXTURES_2D and raw[0x1D] else raw
-        spec = SECTION_SPECS.get(asset_type)
-        if spec is not None and asset_type not in WRITABLE_ASSETS and (
-                spec.kind in ("record", "blocks") or index >= self.session.rom.count(asset_type)):
-            return self.session.current_asset(asset_type, index)
-        if asset_type == AssetType.LEVEL_OBJECT_MAPS and index in self.session._modified:
-            raw = _raw_map(self.session.current_map(index))
-            return raw if decompress else compress_object_map(raw)
-        if key in self.session._assets:
-            raw = self.session._assets[key]
-            if asset_type in TEXTURE_SECTIONS:
-                # A valid stored form for previews; export recompresses when safe.
-                return store_uncompressed(raw) if raw[0x1D] else raw
-            if asset_type == AssetType.LEVEL_MODELS or asset_type in MODEL_ASSETS:
-                return raw if decompress else compress_asset(raw)
-            return raw
-        return self.session.rom.read_asset(asset_type, index, decompress=decompress)
-
-    def count(self, asset_type: AssetType) -> int:
-        return (self.session.rom.count(asset_type)+(len(self.session.custom_textures) if asset_type==AssetType.TEXTURES_3D else 0)
-                + len(self.session.section_appends(asset_type))
-                + (len(self.session._new_models) if asset_type == AssetType.OBJECT_MODELS else 0)
-                + (len(self.session.clip_table()[1]) - self.session.rom.count(asset_type)
-                   if asset_type == AssetType.OBJECT_ANIMATIONS and self.session.clips_relaid else 0))
-
-    def section(self, asset_type: AssetType) -> bytes:
-        """Current bytes of a whole-section record (other sections read the original)."""
-        spec = SECTION_SPECS.get(asset_type)
-        if spec is not None and spec.kind == "record" and asset_type not in WRITABLE_ASSETS or asset_type == TRANSLATION:
-            return self.session.current_asset(asset_type, 0)
-        if asset_type == AssetType.ANIMATION_IDS and self.session.clips_relaid:
-            return object_types.animation_id_table(super().section(asset_type), self.session.rom.count(AssetType.OBJECT_MODELS),
-                                                   [self.session.clip_count(m) for m in range(self.session.object_model_count)])
-        if asset_type == AssetType.ANIMATION_IDS and self.session._new_models:
-            return object_types.extend_animation_ids(super().section(asset_type), self.session.rom.count(AssetType.OBJECT_MODELS),
-                                                     len(self.session._new_models))
-        return super().section(asset_type)
-
-    @property
-    def dedicated_texture_ids(self) -> range:
-        start=self.session.rom.count(AssetType.TEXTURES_3D)
-        return range(start,start+len(self.session.custom_textures))

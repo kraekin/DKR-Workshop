@@ -1,18 +1,11 @@
-"""Undo records of an editing session, and the error every edit raises. No Qt/OpenGL."""
+"""Undo records of an editing session. No Qt/OpenGL."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.core.edit_common import AssetKey, ObjectKey
 from src.core.research import FieldNote
 from src.core.rom import AssetType
-
-ObjectKey = tuple[int, int]
-AssetKey = tuple[AssetType, int]
-
-
-class EditError(ValueError):
-    """Invalid edit, project or export destination."""
-
 
 @dataclass(frozen=True)
 class EditChange:

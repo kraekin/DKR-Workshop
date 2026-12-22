@@ -11,7 +11,7 @@ import struct
 import tempfile
 import zlib
 
-from src.core.edit_changes import EditError
+from src.core.edit_common import EditError
 from src.core.export_report import ExportReport
 from src.core.rom import LUT_END, LUT_START, RomImage, parse_asset_lut
 
