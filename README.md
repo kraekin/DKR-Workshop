@@ -9,7 +9,7 @@ patched ROM or a BPS/xdelta patch.
 ![Status: public beta](https://img.shields.io/badge/status-public%20beta-orange)
 
 **[Download for Windows](https://github.com/kraekin/DKR-Workshop/releases)** ·
-[What's new in v0.31.0](docs/RELEASE_NOTES_0.31.0.md) ·
+[What's new in v0.33.0](docs/RELEASE_NOTES_0.33.0.md) ·
 [Guides](#guides)
 
 You need your own **USA Rev 1 (USA 1.1, `us.v80`)** ROM. No game data is

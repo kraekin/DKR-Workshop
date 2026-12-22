@@ -1,6 +1,6 @@
-# Review fixes and data editors, Phase 9 (2026-12-22) — after v0.31.0
+# Review fixes and data editors, Phase 9 (2026-12-22) — v0.33.0
 
-Branch `fixes-and-data-editors` (pushed to `main` up to Phase 16). Phase 0 (test hygiene)
+Branch `fixes-and-data-editors` (pushed to `main` up to v0.33.0). Phase 0 (test hygiene)
 is commit e2dff74, Phase 1 (core and export safety) is e847ada, Phase 2 (UI
 and renderer) is b921466, Phase 3 is b9f29f4 plus follow-ups (full stock audit
 c5ebc0f), Phase 4 (shared writers, ROM growth, Game Data window) is 4a98057,
@@ -180,7 +180,7 @@ automatic UV rescaling so model textures can change size (research and plan in
 `docs/UV_RESCALE_NOTES.md`). Phases 9 and 16 were deferred too and are done above.
 The `editing.py` split is done (`docs/EDITING_SPLIT_PLAN.md`): 3,110 to about
 750 lines, and no behaviour changed. GitHub runs the ROM-free tests on every push.
-Phases 10-15 are released as v0.31.0. All planned phases are done. Next: the deferred phases, when the user starts them.
+Phases 10-15 are released as v0.31.0; Phases 9 and 16 and the second review's fixes as v0.33.0. All planned phases are done. Next: the deferred phases, when the user starts them.
 
 ## Phase 7: particles, emitters, ID lists (2026-12-20)
 
