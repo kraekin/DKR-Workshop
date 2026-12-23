@@ -1,4 +1,78 @@
-# DKR-R compatibility investigation
+# Exporting mods for DKR-R, the recompiled game
+
+Checked 2026-12-22 against DKR-R v1.0.22, commit `3be6b91`. The October study is
+further down.
+
+**Result: a custom course can be exported as a DKR-R track mod (`.dkrmap`).** It is
+added next to the original courses, up to the game's limit of 128 levels, instead of
+replacing one. The Workshop does not have this export yet. A throwaway script made the
+packages for the checks below, and nothing has been run in DKR-R itself.
+
+## The two ways in
+
+| | `.dkrmap` track package | `.xdelta` patch (already in the Workshop) |
+| --- | --- | --- |
+| Edited original course | Accepted | Accepted (9 of 9 in the Phase 11 test ROM) |
+| Imported track with its own textures | Accepted | **Refused** |
+| Course using new object types | No place for them in the format | **Refused** |
+| Custom music | MP3, WAV or a converted MIDI song | **Refused** when the instruments differ |
+| Edited racer data, text, particles, ghosts | Not part of the format | Not imported |
+
+## How it was checked
+
+DKR-R's own `custom_tracks.cpp` (`inspect_package`, `prepare_tracks`) was compiled
+outside the game. Its ZIP reader and Windows long-path prefix were stubbed out, and
+zlib stood in for miniz. Four courses were packaged from Workshop projects: the guide's
+example track, Whale Bay, Greenwood Village and Crescent Island.
+
+- All four were accepted, for offline and online use, as level 65.
+- For the example track, the model DKR-R would serve is byte-identical to the one in
+  the Workshop ROM, apart from the minimap sprite number. Its five textures got the same
+  numbers, 1416 to 1420. In the header only the three model and map numbers differ.
+- The patch route used `legacy_mod_format.cpp` (`analyze`) and
+  `legacy_track_materialize.cpp` (`prepare_track_bank`) on whole test ROMs. It looks
+  assets up by their original numbers, so anything the Workshop adds past the end of a
+  table is "absent".
+
+## What an exporter has to do
+
+Sources: DKR-R `docs/CUSTOM_TRACKS.md`, `tools/blender/track_lab/dkrmap.py` and
+`level_model_encoder.py`.
+
+1. Take the final level header, both object maps, the name and the track model from the
+   export, after props are merged.
+2. Header: set world (0x00) to 6, and zero 0x34, 0x36 and 0xBA, which DKR-R fills in.
+3. Model: renumber its own textures to `0x7000 + n` in the order they are listed. Store
+   the header and texture table in one uncompressed DEFLATE block, and check that the
+   result still unpacks in place (`geometry.verify_geometry_stream`).
+4. A changed minimap goes in as one 2D texture and one sprite, also from `0x7000`.
+   An unchanged one keeps its number.
+5. Original textures with edited pixels must be turned into textures of the package.
+6. Refuse, with a reason, courses that use new object types or models, and list the
+   project's other edits that a track package cannot carry.
+7. Songs: convert to DKR-R's `.cseq` or ship a recording. Not tried.
+
+## Open points
+
+- **Game version.** The Workshop uses USA 1.1, and DKR-R also accepts USA 1.0. Version
+  1.0 has fewer original textures (1,401 against 1,416), so original texture numbers may
+  not match there. A course's own textures are not affected. DKR-R's code does not read
+  the `builtFrom` note, so nothing would warn the player.
+- **Sharing.** DKR-R's `ASSET_POLICY.md` rules out extracted game data. An edited original
+  course carries that course's model and maps. The example track has its own model and
+  textures, but its header still starts from the original.
+- New textures and minimaps only appear after DKR-R is restarted.
+
+## Code mods
+
+DKR-R loads code mods (`.nrm`), written in C with the kit in its `modding/` folder. That
+is a possible home for new items or behaviours, without the Workshop patching the game
+program. Extra courses need no code: `.dkrmap` already does that. DKR-R's own custom HUD
+editor is switched off in current builds (`docs/HUD-WORKSHOP.md`). None of this was tried.
+
+# October study and the whole-ROM fork
+
+> **History.** Written for v1.0.12. The fork and its previews are not in this folder any more.
 
 Research date: 2026-10-30. User confirmed ThatGuyMcd/DKR-R.
 Upstream main inspected at commit d457741b57afff8d2ec96b2307f11c1340a4162f

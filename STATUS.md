@@ -190,6 +190,10 @@ track in `docs/samples/first-track` (original artwork). Every step was run in Bl
 played in game. Older notes that no longer matched the editor were corrected or
 marked as history.
 
+DKR-R (2026-12-22): exporting a course as a track mod is feasible. DKR-R's own checker
+accepted four test packages; not run in DKR-R, and no exporter written yet
+(`docs/RECOMP_COMPATIBILITY.md`).
+
 Deferred at the user's request, each to be done as its own later phase:
 automatic UV rescaling so model textures can change size (research and plan in
 `docs/UV_RESCALE_NOTES.md`). Phases 9 and 16 were deferred too and are done above.
