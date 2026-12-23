@@ -72,4 +72,5 @@ fonts, progression, level counts or save slots become writable.
 
 Automated/native evidence is in STATUS.md. The user checks the exported names
 in the game's relevant language and course displays. No review ROM or emulator
-run is generated automatically. Dialogue/menu text and autosave remain deferred.
+run is generated automatically. Menu text, textboxes and fonts have their own
+editors in **Edit → Game Data…**.

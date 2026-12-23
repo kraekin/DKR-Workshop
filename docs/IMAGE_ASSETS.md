@@ -110,15 +110,15 @@ are preserved. Only changed texels are patched.
 
 Sprite anchors are signed16 X/Y at 0x04/0x06 in the 12-byte SpriteAsset header.
 **Apply anchor** affects all users. Base texture, count, frame offsets at0x0C,
-unused word at0x08 and tails remain protected. Sprite definitions have no speed
+unused word at0x08 and tails keep their values here; **Edit frame table…** changes
+the base texture, count and offsets. Sprite definitions have no speed
 field; that comes from object/behavior data.
 
 Texture `frameAdvanceDelay` at0x14 is unsigned16 advance per 60 Hz update in a
 256-units-per-frame counter: larger values advance faster, zero pauses. Game
 flags decide whether it is used. **Apply timing** updates existing frame headers
 and the compressed outer header together; no-ops preserve legacy metadata.
-The browser selects frames manually. Animated track/environment simulation
-remains separately scoped.
+The browser selects frames manually. The main viewport plays animated textures.
 
 Local sources: `include/structs.h:102–170`,
 `src/textures_sprites.c:970–1048,1306–1384,1620–1684`,

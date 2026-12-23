@@ -143,8 +143,8 @@ compression/ROM budgets and stale-plan rejection. Untouched entries/assets stay
 unchanged. Fresh copies satisfy existing vehicle-to-set mappings in the same
 transaction instead of temporarily deleting referenced custom sets.
 
-Automated/native results are recorded in compact STATUS.md. Autosave, recovery
-and backups remain deferred; further milestones require user authorization.
+An open draft is not part of the project, so autosave does not keep it: apply
+the course to keep your work.
 
 ## Unified branch/lane workflow
 

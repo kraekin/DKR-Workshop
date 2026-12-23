@@ -84,6 +84,7 @@ Textures and sprites are chosen from a picture picker, and other references
 **Saving and sharing**
 
 - A project file keeps all your edits. Undo history lasts until you close the project.
+- Unsaved edits are kept every 30 seconds, and offered back after a crash.
 - Each save is checked by opening it again, so a bad save can't replace a good one.
 - Export an edited ROM, or a BPS or xdelta patch. Every export is checked against the game's limits, and a report lists what changed.
 - The ROM can optionally grow to 16 or 32 MiB when your edits need the room.
@@ -214,7 +215,7 @@ menu.
   - **Add clip…** and **Replace…** bring an animation back.
   - **Import animated model (glTF)…** replaces the mesh and all its clips. It works for 90 of the 183 animated models. The others, racers among them, are split between moving parts and keep their mesh.
 
-See the [Blender track guide](docs/BLENDER_TRACK_GUIDE.md) for the full workflow.
+New to this? The [Blender track guide](docs/BLENDER_TRACK_GUIDE.md) goes from an empty Blender file to a finished race, with an example track to compare with.
 
 ### Preview limits
 
@@ -234,7 +235,8 @@ an emulator or on hardware.
 
 **Tracks, models and artwork**
 
-- [Blender track guide](docs/BLENDER_TRACK_GUIDE.md) · [Track geometry](docs/GEOMETRY_EDITING.md) · [Segmented import](docs/SEGMENTED_TRACK_IMPORT.md) · [Custom track artwork](docs/CUSTOM_TRACK_ARTWORK.md)
+- **[Blender track guide](docs/BLENDER_TRACK_GUIDE.md): make your first track, step by step**
+- [Track import reference](docs/CUSTOM_TRACK_IMPORT.md) · [Track geometry](docs/GEOMETRY_EDITING.md) · [Segmented import](docs/SEGMENTED_TRACK_IMPORT.md) · [Custom track artwork](docs/CUSTOM_TRACK_ARTWORK.md)
 - [Materials and driving surfaces](docs/TRACK_MATERIALS.md) · [Texture and sprite PNGs](docs/IMAGE_ASSETS.md)
 - [Global object properties](docs/GLOBAL_OBJECT_PROPERTIES.md) · [Object models and animation](docs/OBJECT_MODEL_EDITING.md) · [Static model import](docs/STATIC_OBJECT_IMPORT.md) · [Object artwork export](docs/OBJECT_ARTWORK_EXPORT.md)
 

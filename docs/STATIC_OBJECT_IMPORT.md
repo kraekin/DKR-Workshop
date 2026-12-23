@@ -2,8 +2,9 @@
 
 Open **Edit → Object Models & Animation…** and select the model being replaced.
 Static models can now gain or lose vertices/faces, including Blender extrusions.
-Animated models still use the [fixed-topology workflow](OBJECT_MODEL_EDITING.md).
-This replaces an existing model ID; it does not add IDs or animation slots.
+Animated models use the [glTF or fixed-topology workflow](OBJECT_MODEL_EDITING.md).
+This replaces the selected model. To keep the original, use **New model from this**
+first and rebuild the copy.
 
 **Current exchange, v1.25.6:** export a fresh mesh OBJ at1/100 size. Leave
 Blender import/export **Scale1**; the model importer restores×100 automatically

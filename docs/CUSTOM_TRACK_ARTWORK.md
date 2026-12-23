@@ -2,8 +2,7 @@
 
 Current track OBJ exchange (v1.25.5): one OBJ unit is100 game units. Use Blender
 import/export Scale1 and suite import multiplier100. UVs, images and driving
-surfaces are unchanged. Historical sample files on this page retain their raw
-coordinates and use explicit suite import multiplier1.
+surfaces are unchanged.
 
 For the complete Blender authoring and export workflow, see the
 [Blender track guide](BLENDER_TRACK_GUIDE.md).
@@ -96,25 +95,8 @@ images and any later pixel edits. Files do not depend on external PNG/MTL paths
 after Apply/save. Versions1–10 retain their original writer permissions.
 See [PROJECT_FORMAT.md](PROJECT_FORMAT.md).
 
-## Ready-made sample and review
+## Ready-made example
 
-Use `artifacts/samples/ancient-lake-custom-artwork/ancient-lake-custom-artwork.obj`.
-It is the previously tested segmented sample with original procedural checker
-road/grass and purple brick artwork, plus its MTL and three PNGs. Select Ancient
-Lake, keep geometry/texture defaults, set Grass surface to Grass and Wall to Stone,
-then build and apply. It creates three32×32 RGBA16 assets:6,240 ROM data bytes
-and6,528 bytes of texture allocations if all three load, plus table growth.
-Test textures/UVs, the whole course and lap completion; compare a stock track.
-The user exports their ROM and performs gameplay review. Automated verification
-uses in-memory ROM assembly and owned native editor windows only.
-
-Automated/native gate:1,261 full tests pass in312.25s, followed by the affected
-final parser/refresh checks. Native RTX4060 OpenGL3.3 passes chooser/preview,
-format/alpha/clamp/TMEM refusal, surfaces, cancellation, atomic history, browser
-edits, v11 reopening, OBJ/PNG export and narrow inspector. Sprite refresh compares
-resource owners and transforms without ambiguous NumPy array equality. The
-original ROM hash remains unchanged.
-
-User gameplay review, 2026-10-20: all new textures appeared correctly, and the
-user completed the track without reported issues. The representative custom-artwork
-gameplay gate is complete.
+`docs/samples/first-track` has five 32×32 textures and the Blender file that uses
+them. The [Blender track guide](BLENDER_TRACK_GUIDE.md) shows how to import it.
+The user raced a custom-artwork track in game on 2026-10-20 without problems.

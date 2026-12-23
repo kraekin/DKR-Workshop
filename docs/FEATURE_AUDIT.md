@@ -1,5 +1,7 @@
 # Feature and editable-data audit — v1.4.0 / USA Rev 1
 
+> **History.** This describes v1.4.0. For what the editor does today, see the [README](../README.md); for current work, [STATUS.md](../STATUS.md).
+
 Historical snapshot before Phases 10–11. Current support is described in README.md
 and STATUS.md; level settings and budget/change reports have since been added.
 

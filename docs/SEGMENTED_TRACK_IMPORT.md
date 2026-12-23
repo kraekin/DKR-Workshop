@@ -6,8 +6,7 @@ source limits below continue to apply.
 
 Current track exchange (v1.25.5): export XYZ×0.01; Blender import/export Scale1;
 suite import multiplier100, game-space offsets0. Both compilers convert once
-before rounding/partitioning/collision. Earlier sample files below are unchanged
-raw-coordinate assets; use their explicitly stated Scale1.
+before rounding/partitioning/collision.
 
 For scene setup, modeling, UVs and verified Blender OBJ export settings, see
 [Making custom DKR tracks in Blender](BLENDER_TRACK_GUIDE.md).
@@ -26,7 +25,7 @@ can use an existing ROM texture slot and either **From slot** or a chosen drivin
 surface. Different surfaces sharing an image use separate TextureInfo slots,
 reusing existing compatible slots or appending duplicates. Original slots remain
 present for track controllers. Texture PNG replacement stays in the existing
-Texture & Sprite Browser. External MTL/PNG import is not added by this milestone.
+Texture & Sprite Browser. MTL/PNG materials import as new textures.
 
 The preview reports actual input, rendered and collision-guide counts, segments,
 cell size, compressed/runtime sizes, ROM budget and source query limits. Apply is
@@ -35,20 +34,10 @@ put segment boxes or collision grids beyond signed16. Existing material/minimap/
 ROM/OBJ export and stock restore remain available. Spatial projects use version10;
 original single-segment projects remain version9 compatible.
 
-## Ready-made driving test
+## Ready-made example
 
-Use `artifacts/samples/ancient-lake-segmented-test/ancient-lake-segmented-test.obj`.
-Select Ancient Lake, import it with scale1, offsets0, Automatic mode/cell size,
-default slot mappings and surfaces **From slot**. Apply, save a separate project
-and export your own ROM. The earlier single-segment sample remains untouched.
-
-The new sample has924 input triangles. Clipping produces1,682 rendered faces in
-27 segments with1280-unit cells, plus786 hidden collision-normal guides. Runtime
-track data needs192,624 of535,040 bytes; the padded compressed entry is34,272 bytes.
-Floor coverage is checked under all eight starts and18 stored car checkpoints.
-Follow the yellow stripe and test lap completion, AI paths, seams, the hill,
-pickups and forward/reverse camera views. Existing scenery may float/intersect
-the wider road; object placements and minimap artwork are retained.
+`docs/samples/first-track` holds a small finished track in Blender. The
+[Blender track guide](BLENDER_TRACK_GUIDE.md) builds, imports and races it.
 
 ## Source limits and the local guarantee
 

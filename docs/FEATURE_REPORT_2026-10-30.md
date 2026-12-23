@@ -1,5 +1,7 @@
 # DKR Workshop: current features and update opportunities
 
+> **History.** This describes v0.26.0. Most gaps it lists are closed: audio, text, particles, racer data, ghosts, new types and models, patches, ROM growth and autosave. For what the editor does today, see the [README](../README.md); for current work, [STATUS.md](../STATUS.md).
+
 Audit date: 2026-10-30. Source version: **0.26.0 public beta**.
 
 DKR Workshop already provides a substantial course and asset editor: custom

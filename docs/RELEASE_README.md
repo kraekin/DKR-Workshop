@@ -127,7 +127,11 @@ The corner **Axes** indicator shows world orientation: X is red, Y green and Z b
 | Course names | Edit → Course Names… | Edit the existing English, German and French course names. |
 | Textures and sprites | Edit → Texture & Sprite Browser / PNG… | Export PNGs, import replacements, adjust supported anchors and timing. |
 | Shared object properties | Edit → Global Object Properties… | Edit supported shared object definitions and artwork references. |
-| Object models and animation | Edit → Object Models & Animation… | Export/import meshes and clips, edit model data and preview changes. |
+| Object models and animation | Edit → Object Models & Animation… | Export/import meshes and clips, add new models, edit model data and preview changes. |
+| Solid props | Objects → Merge into track | Make a 3D prop part of the track, solid with its real shape. |
+| Audio | Edit → Audio Browser… | Listen, export, and import songs, instruments and sound effects. |
+| T.T. ghosts | Edit → T.T. Ghosts… | Watch, reshape, retime, import and export T.T.'s runs. |
+| Game data | Edit → Game Data… | Racer stats, weapons, AI, text, particles, magic codes and other tables. |
 
 ### Changing a track texture
 
@@ -143,29 +147,19 @@ listed uses in the relevant editor.
 
 ### Making a custom track in Blender
 
-1. Export a size reference with **File → Export Wavefront .OBJ…**. Keep its OBJ,
-   MTL and texture files together.
-2. Import it into Blender at **Scale 1**, **Forward −Z**, **Up Y**. Build your new
-   track in a separate collection and export only the meshes you want to use.
-3. Export Wavefront OBJ at **Scale 1**, **Forward −Z**, **Up Y**, with UVs,
-   triangulation, materials and applied modifiers enabled. Save texture images
-   as PNGs and keep them with the MTL/OBJ.
-4. Select the target course in Workshop and use **Geometry → Import OBJ…**.
-   Review the preview, material mapping and resource report, then apply.
-5. Use **Course Builder** to clear unwanted placed objects and build or align the
-   checkpoint route and start grid. Save the project, export a ROM and play it.
+The step-by-step guide starts from an empty Blender file and ends with a race on
+your own track. It includes an example track and textures:
+<https://github.com/kraekin/DKR-Workshop/blob/main/docs/BLENDER_TRACK_GUIDE.md>
 
-The OBJ exchange scale is **1 OBJ unit = 100 game units**. Fresh Workshop exports
-are scaled down by `0.01`; track import defaults to a `100` multiplier. Leave
-Blender's import/export scales at `1`. Object-model OBJ import restores the scale
-automatically. Coordinates displayed inside Workshop remain in game units.
+In short: export an OBJ at **Scale 1**, **Forward −Z**, **Up Y** with materials and
+triangulation, use **Geometry → Import OBJ…**, then rebuild the checkpoints and start
+grid in **Edit → Course Builder…**.
 
-Track replacement and placed objects are separate: importing geometry does not
-automatically relocate the existing checkpoints, starts or scenery. Driving
-surfaces are material properties, separate from the texture image.
+### Models
 
-Static object-model imports support added or extruded faces. Animated models
-retain their existing topology and animation groups.
+Static models can gain or lose faces through OBJ. Many animated models can be
+replaced together with their animations through glTF; the others keep their mesh,
+but their animations can be edited.
 
 ## Preview and beta notes
 

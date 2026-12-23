@@ -1,5 +1,7 @@
 # Editing roadmap after v1.4.0
 
+> **History.** This is the original plan from October 2026. Everything in it that the user picked is done, and later work followed another plan. For what the editor does today, see the [README](../README.md); for current work, [STATUS.md](../STATUS.md).
+
 Planned 2026-10-19 from [FEATURE_AUDIT.md](FEATURE_AUDIT.md), with object
 creation/duplication/deletion deferred at the user's request. Phases 0–19 have
 passed automated/native checks; gameplay verification is performed by the user.

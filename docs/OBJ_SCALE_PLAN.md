@@ -1,5 +1,7 @@
 # Plan: smaller track OBJ coordinates for Blender
 
+> **History.** This plan is done. See the [Blender track guide](BLENDER_TRACK_GUIDE.md) for the scale in use.
+
 Status: implemented and verified as v1.25.5. The user
 requested compact export/import and explicitly waived existing-project compatibility.
 

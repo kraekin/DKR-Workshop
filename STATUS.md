@@ -45,7 +45,7 @@ The minor findings (27-38) were reproduced with failing tests too and are fixed
 the game's: more than 10 stacked surfaces in an imported track, and more than 64 frames
 in a 3D texture. Exports move the animators of old imports whose draw batches are split.
 
-Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), waiting for the user's in-game test:
+Phase 9 (`docs/FIXES_2026_12_PHASE9.md`), confirmed by the user in game:
 - Edit → T.T. Ghosts: watch, drag, retime, import and export the 20 staff runs, and
   set their unlock times. Runs saved on a Controller Pak can be imported (tested
   with made-up pak files only).
@@ -183,6 +183,12 @@ edits go to a recovery copy in the app's local data folder, never to the project
 file. The copy goes away on save, on undo back to the saved state and on a normal
 close. The next start offers copies whose editor is gone (a lock file tells). Only
 `main.py` starts it, so tests and the smoke test leave nothing behind.
+
+Track guide (2026-12-22): `docs/BLENDER_TRACK_GUIDE.md` is rewritten around an example
+track in `docs/samples/first-track` (original artwork). Every step was run in Blender
+4.4 and through the import window, Course Builder, minimap and ROM export; not yet
+played in game. Older notes that no longer matched the editor were corrected or
+marked as history.
 
 Deferred at the user's request, each to be done as its own later phase:
 automatic UV rescaling so model textures can change size (research and plan in

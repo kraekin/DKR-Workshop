@@ -1,5 +1,7 @@
 # Course Builder usability review — 2026-10-21
 
+> **History.** A review from October 2026; its findings were handled in later versions. See the [Course Builder guide](COURSE_BUILDING.md).
+
 The authorized v1.25.0 refresh implements this review's recommendations; see
 [the updated Course Builder instructions](COURSE_BUILDING.md). The observations
 below describe the v1.24.4 baseline and are retained as review evidence.

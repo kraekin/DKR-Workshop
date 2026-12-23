@@ -63,7 +63,8 @@ Expand **UVs, colors and rendering** when needed:
   ordering remain protected.
 - **UVs:** select faces and apply texture scale or texel offsets. Raw corner UVs
   remain editable as six signed16 integers; 32 units are one texel. The Both sides
-  checkbox changes the existing triangle backface bit. It can also affect collision.
+  checkbox changes the existing triangle backface bit. It affects drawing only;
+  collision stays one-sided.
 - **Colors:** edit stored vertex RGBA or choose a color for selected vertices.
   Colors are shared by every triangle using that stored vertex. The game's R=G=1
   encoding displays gray and uses stored B as alpha.
@@ -107,8 +108,10 @@ original ID also restores its original metadata. No blanket normalization runs.
 texture/slot/Decal edits must retain each batch's prior effective pass. Texture
 translucency includes the flags added by `material_init` for RGBA/CI4 render
 modes and IA formats. Incompatible assignments are rejected without editing or
-reordering anything. Wave, texture-animation, environment-map, pulsing-light and
-unknown flags remain protected because their other data is not rebuilt.
+reordering anything. Water, wave, texture-animation, pulsing-light and colour-cycle
+flags are on the **Effects** tab, each checked against the data it depends on
+([Phase 11](FIXES_2026_12_PHASE11.md)). Environment-map and unknown flags remain
+protected.
 
 Existing slot255 batches survive unchanged. A newly untextured batch is blocked:
 although the main collision path checks255, the vertical surface query reads

@@ -21,7 +21,7 @@ include/sequence_ids.h; ALSeqFile is in include/PR/libaudio.h:281.
 |Default vehicle|0x4D,b|0 Car, 1 Hovercraft, 2 Plane; must be included in allowed mask. Menus/modes can override it.|
 |Allowed vehicles|0x4E,B|Bits1/2/4; new mask 1–7 must include the default. To switch a restricted vehicle, first allow both, then change default, then narrow the mask.|
 |Checkpoint sets|0x4F,3b|Car/Hovercraft/Plane mapping. Changed values must exist among this level's main checkpoints. These are not AI lanes.|
-|Music sequence|0x52,B|Existing ALSeqFile entries 0–65. Sequence 0 skips level_music_start; it is not a guaranteed global mute.|
+|Music sequence|0x52,B|Existing ALSeqFile entries 0–65, or a song you imported (Audio Browser). Sequence 0 skips level_music_start; it is not a guaranteed global mute.|
 |Music channel mask|0x54,H|0–65535; bit set enables that channel. 0xFFFF enables all 16 channels. Events may change music/mask.|
 |Weather density/enable|0x90,h|0 disables startup weather. New values capped at 415, the stock maximum, as a conservative allocation policy. Positive snow density allocates particle arrays; rain only needs nonzero enable.|
 |Weather type|0x92,h|0 Snow,1 Rain. Negative indexes are invalid for the preset array.|
@@ -31,8 +31,9 @@ include/sequence_ids.h; ALSeqFile is in include/PR/libaudio.h:281.
 |Background RGB|0x9D,3B|0–255 each.|
 |Multiplayer gradient bottom/top|0xBE/0xC1,3B|0–255 each.|
 
-Course height, special-sky mode/texture, waves, misc/pulse-light pointers, voice
-limits, world/race/progression and geometry/map IDs remain protected. Preserve
+Since Phase 6 (v0.30.0) the remaining header fields are editable too, among them
+course height, special sky, waves, pulsing lights, colour cycles, voice limit,
+world and race type; see [FIXES_2026_12_PHASE6.md](FIXES_2026_12_PHASE6.md). Preserve
 unrecognized original values in unrelated fields instead of silently normalizing
 them. Header overlays loaded from projects undergo the same validation as edits;
 the project file cannot bypass protection by patching arbitrary header bytes.
@@ -47,7 +48,8 @@ Preview saved camera FOV changes the editor camera only, preserves movement spee
 and position, and does not dirty the project. Stored FOV changes follow it while
 enabled; disabling restores the prior editor FOV. Wheel zoom never edits the ROM.
 Checkpoint mapping refreshes displayed routes. Fog, sky, music and weather are
-saved for in-game testing; full environment/audio simulation remains later work.
+saved for in-game testing. The viewport previews sky, fog and waves, and
+**Play this level's music** plays the song with the level's own settings.
 
 Verification records are in STATUS.md. Automated tests cover all 65 unchanged
 headers, each editable field's byte isolation, original tail/unknown preservation,

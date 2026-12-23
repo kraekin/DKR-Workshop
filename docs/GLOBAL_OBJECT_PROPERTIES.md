@@ -76,7 +76,11 @@ Use the Texture & Sprite Browser to edit an image's pixels separately.
 - Behavior, model type, slot/attachment/particle/light counts, allocation flags,
   pointers, internal names, attachment/particle/light/misc arrays and unknown
   bytes stay byte-exact. **Protected data** shows these values and the raw asset
-  read-only. No arbitrary raw-header writer or behavior conversion is enabled.
+  read-only. Behaviors cannot be converted.
+- **Edit → Game Data… → object headers** edits more shared fields, such as shadow
+  and water groups, particles and lights ([Phase 6](FIXES_2026_12_PHASE6.md)).
+- **New type from this…** adds your own copy of a definition, so the original stays
+  as it is ([Phase 12](FIXES_2026_12_PHASE12.md)).
 
 Header storage and its object-pointer array size do not grow. Different artwork
 can nevertheless load different texture/model resources, and draw/shadow changes

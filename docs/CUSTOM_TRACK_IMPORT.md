@@ -1,14 +1,16 @@
-# Small custom-track import
+# Track import reference
 
-This page documents the original v1.17.0 single-segment mode. v1.18.0 adds
+New to this? Start with the [Blender track guide](BLENDER_TRACK_GUIDE.md). This page
+has the details: mesh rules, batch flags, water, waves and the checks.
+
+The first part documents the original v1.17.0 single-segment mode. v1.18.0 adds
 Automatic and Spatial segments modes, larger meshes and per-material surfaces;
 see [SEGMENTED_TRACK_IMPORT.md](SEGMENTED_TRACK_IMPORT.md) for the current workflow.
 Single segment mode retains the bounds below.
 
 Current track exchange (v1.25.5): suite exports XYZ at1/100 size; Blender
 import/export Scale1; suite import multiplier100 restores game units before
-rounding/collision. Offsets remain game units. Historical sample files below
-are unchanged raw-coordinate assets and use explicit multiplier1.
+rounding/collision. Offsets remain game units.
 
 For current Blender authoring/export instructions, use the
 [Blender track guide](BLENDER_TRACK_GUIDE.md), including Automatic/Spatial
@@ -28,20 +30,10 @@ state (geometry, materials and minimap settings) as one reversible operation.
 The existing individual revert buttons return their respective fields to the
 import baseline. Objects and other asset edits have their own history.
 
-The user-requested local sample is in
-`artifacts/samples/ancient-lake-test-track/ancient-lake-test-track.obj`, with a
-README and rendered previews beside it. Select Ancient Lake, import the file,
-and use Scale1, offsets0 and the default material mappings. Its 462-triangle road
-follows the existing car checkpoint route and covers all eight starting spots.
-Existing scenery/pickups and the minimap retain their stock placements/artwork.
-The sample has passed compiler, floor-coverage, budget and native preview checks.
-The user also completed a race on it in place of Ancient Lake with no reported
-issues, completing the representative23B gameplay gate. The user subsequently
-authorized23C, now implemented as described in the segmented import guide.
-Its inherited surfaces are slot6 default/road (road and center stripe), slot0
-grass (shoulders) and slot1 stone (walls). Tools → Materials → Textures lets you
-change a slot’s surface independently of its image; all faces using that slot
-share the new surface. Standard OBJ does not carry DKR surface codes.
+A ready-made example is in `docs/samples/first-track`; the Blender track guide
+builds it step by step. **Geometry → Materials** lets you change a slot’s surface
+independently of its image; all faces using that slot share the new surface.
+Standard OBJ does not carry DKR surface codes.
 
 ## Preparing a mesh
 
@@ -65,7 +57,7 @@ share the new surface. Standard OBJ does not carry DKR surface codes.
   collision stays one-sided and uses the face’s own normal. Model a wall that
   needs collision on both sides as two faces.
 - OBJ vertex colors are imported. Vertex alpha below 1 only shows in-game after
-  **Vertex alpha** is turned on for those batches in Tools → Materials.
+  **Vertex alpha** is turned on for those batches in Geometry → Materials.
 - UVs use OBJ’s V convention and convert to signed s10.5 texels using the assigned
   texture’s dimensions. On wrapping textures, whole repeats are removed per
   triangle, so ordinary tiling (U from 0 to 100) fits. A single triangle spanning
@@ -81,8 +73,8 @@ share the new surface. Standard OBJ does not carry DKR surface codes.
   preview: each is kept, retargeted onto faces with the texture it moved before,
   or removed (the default when nothing matches). The import and these object
   changes are one undo step.
-  External MTL/PNG files are not imported here. Use the Texture & Sprite Browser
-  to replace ROM artwork, and Tools → Materials for surfaces, UVs and colors.
+  Single segment mode does not import MTL/PNG files; Automatic does. Use
+  **Geometry → Materials** for surfaces, UVs and colors afterwards.
   Group/object/smoothing names do not create segments.
 
 ## Retained data and alignment
@@ -96,9 +88,8 @@ Objects, player starts, checkpoints, AI paths, scripted animation paths, minimap
 artwork and level settings keep their existing values. They are not automatically
 retargeted to the new mesh. Use their editors to align them before racing.
 The preview overlay helps assess placement; a valid mesh alone is not a playable
-race. Static geometry is compiled. New animated wave geometry, segment-specific
-water behaviors and larger segmented layouts need later compiler work. This
-milestone replaces existing models; it does not add level IDs or save slots.
+race. Water, waves and larger layouts are covered below and in the segmented
+import page. Importing replaces an existing model; it does not add level IDs.
 
 ## Batch flags
 
