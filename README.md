@@ -124,6 +124,7 @@ If activation is blocked, run `.\.venv\Scripts\python.exe` in place of `python`.
 | --- | --- | --- |
 | Save Project | `Ctrl+S` | Saves your edits in a `.dkrproj` file. Keep it with the original ROM to carry on later. |
 | Open Project | `Ctrl+Shift+O` | Restores a project's edits. If the ROM has moved, open the ROM first. |
+| Recover Unsaved Edits… | | Opens edits that were not saved because the editor or the computer stopped. |
 | Save As Edited ROM… | `Ctrl+Alt+S` | Writes a separate `.z64` with rebuilt assets and checksums. It never overwrites the original. |
 | Export ROM patch… | | Writes a verified BPS or xdelta patch for the original big-endian `.z64`. |
 | ROM Budget and Project Changes… | | Shows storage use, every changed asset, and what else shares it. |

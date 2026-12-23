@@ -178,6 +178,12 @@ movement and trails.
 The preview and curve graph are resizable (414f9eb). Released as v0.30.0
 and pushed to GitHub `main` at the user's request.
 
+Autosave (2026-12-22, `src/core/recovery.py`, `src/ui/autosave.py`): every 30 s unsaved
+edits go to a recovery copy in the app's local data folder, never to the project
+file. The copy goes away on save, on undo back to the saved state and on a normal
+close. The next start offers copies whose editor is gone (a lock file tells). Only
+`main.py` starts it, so tests and the smoke test leave nothing behind.
+
 Deferred at the user's request, each to be done as its own later phase:
 automatic UV rescaling so model textures can change size (research and plan in
 `docs/UV_RESCALE_NOTES.md`). Phases 9 and 16 were deferred too and are done above.

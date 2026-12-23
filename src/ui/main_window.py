@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QAbstra
                                QDialog, QFileDialog, QLabel, QMainWindow, QMessageBox, QStatusBar)
 
 from src import __version__
+from src.core.recovery import load_recovery
+from src.ui.autosave import Autosave, Leftover, RecoveryDialog
 from src.ui.deferred_edits import flush_edits
 from src.ui.wheel_guard import install_wheel_guard
 from src.core.level_header import LevelCatalog, LevelEntry, load_level_catalog
@@ -90,6 +92,7 @@ class MainWindow(QMainWindow):
         self.audio_browser: AudioBrowser | None = None
         self.game_data: GameDataWindow | None = None
         self.ghost_window: GhostWindow | None = None
+        self.autosave: Autosave | None = None  # Started by main.py, so tests and checks keep nothing.
         self.current_sprites: tuple[SpriteInstance, ...] = ()
         self._sprite_cache: dict[int, SpriteAsset] = {}
         self._sprite_texture_cache: dict[int, Texture] = {}
@@ -323,6 +326,10 @@ class MainWindow(QMainWindow):
         self.open_project_action = QAction("Open &Project…", self)
         self.open_project_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
         self.open_project_action.triggered.connect(self._choose_project)
+        self.recover_action = QAction("Reco&ver Unsaved Edits…", self)
+        self.recover_action.setStatusTip("Open edits that were not saved when DKR Workshop last stopped")
+        self.recover_action.triggered.connect(lambda: self.offer_recovery(asked=True))
+        self.recover_action.setEnabled(False)
         self.save_project_action = QAction("&Save Project", self)
         self.save_project_action.setShortcut(QKeySequence.StandardKey.Save)
         self.save_project_action.triggered.connect(self._save_project)
@@ -333,7 +340,7 @@ class MainWindow(QMainWindow):
         self.save_rom_action.setShortcut(QKeySequence("Ctrl+Alt+S"))
         self.save_rom_action.setStatusTip("Write a new .z64 with edited objects and level settings and validated N64 checksums")
         self.save_rom_action.triggered.connect(self._choose_save_rom)
-        file_menu.addActions([self.open_project_action, self.save_project_action, self.save_project_as_action, self.save_rom_action])
+        file_menu.addActions([self.open_project_action, self.recover_action, self.save_project_action, self.save_project_as_action, self.save_rom_action])
         self.save_patch_action = QAction("Export ROM patch (BPS / xdelta)…", self)
         self.save_patch_action.triggered.connect(self._choose_save_patch)
         file_menu.addAction(self.save_patch_action)
@@ -1973,6 +1980,13 @@ class MainWindow(QMainWindow):
             if show_errors:
                 QMessageBox.warning(self, "Cannot load project", str(error))
             return False
+        if not self._show_project(session, show_errors):
+            return False
+        self.statusBar().showMessage(f"Opened {path.name} · {len(session.modified_maps)} modified map(s)", 8000)
+        return True
+
+    def _show_project(self, session: EditSession, show_errors: bool) -> bool:
+        """Replaces the open project; the caller has asked about unsaved edits."""
         rom_path = session.rom.source_path
         if rom_path is None:
             if show_errors:
@@ -1992,7 +2006,69 @@ class MainWindow(QMainWindow):
         self.level_panel.select_level(session.selected_level)
         self._select_level(session.selected_level)
         self._update_edit_actions()
-        self.statusBar().showMessage(f"Opened {path.name} · {len(session.modified_maps)} modified map(s)", 8000)
+        self._check_autosave()
+        return True
+
+    # Recovery copies
+
+    def start_autosave(self, folder: Path) -> None:
+        """Keeps unsaved edits in `folder` from now on."""
+        try:
+            self.autosave = Autosave(folder, lambda: (self.edit_session, self.selected_level.index if self.selected_level else 0), self)
+        except OSError as error:
+            self._autosave_failed(str(error))
+            return
+        self.autosave.failed.connect(self._autosave_failed)
+        self.recover_action.setEnabled(True)
+
+    def _autosave_failed(self, error: str) -> None:
+        self.statusBar().showMessage(f"Autosave is not working, so save your project yourself: {error}", 30000)
+
+    def _check_autosave(self) -> None:
+        if self.autosave is not None:
+            self.autosave.check()
+
+    def offer_recovery(self, *, asked: bool = False) -> None:
+        """Shows edits left by an editor that did not close; without any, only says so when asked."""
+        if self.autosave is None:
+            return
+        leftovers = self.autosave.leftovers()
+        if not leftovers:
+            if asked:
+                QMessageBox.information(self, "Recover unsaved edits", "There are no unsaved edits to recover.")
+            return
+        dialog = RecoveryDialog(leftovers, self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.chosen is not None:
+                self.recover(dialog.chosen)
+        finally:
+            dialog.deleteLater()
+            for item in leftovers:
+                item.lock.unlock()
+
+    def recover(self, item: Leftover, *, show_errors: bool = True) -> bool:
+        info, current = item.info, self.edit_session.rom.source_path if self.edit_session is not None else None
+        missing = not info.rom.is_file()
+        if missing and current is None:
+            if show_errors:
+                QMessageBox.warning(self, "Cannot recover edits", f"The original ROM is no longer at {info.rom}. "
+                                    "Open it with File → Open ROM, then choose File → Recover Unsaved Edits.")
+            return False
+        try:
+            session = load_recovery(EditSession, info, base_path=current if missing else None)
+        except (OSError, ValueError) as error:
+            if show_errors:
+                QMessageBox.warning(self, "Cannot recover edits", f"{error}\n\nThe copy is kept at {info.path}")
+            return False
+        if not self._confirm_unsaved() or not self._show_project(session, show_errors):
+            return False
+        # _show_project has begun this editor's own copy; the old one goes once that is on the disk.
+        if self.autosave is not None and self.autosave.finish():
+            try:
+                item.delete()
+            except OSError:
+                pass  # It is offered again next time.
+        self.statusBar().showMessage("Recovered your edits. Save the project to keep them.", 15000)
         return True
 
     @Slot()
@@ -2023,6 +2099,7 @@ class MainWindow(QMainWindow):
         result = self.edit_session.save_project(path, self.selected_level.index if self.selected_level else 0)
         self._last_directory = result.parent
         self._update_edit_actions()
+        self._check_autosave()
         self.statusBar().showMessage(f"Saved project: {result.name}", 8000)
         return result
 
@@ -2297,6 +2374,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_unsaved():
             event.ignore()
             return
+        if self.autosave is not None:
+            self.autosave.stop()
+            self.autosave = None
         self.object_inspector.materials.cancel_preview()
         if self.audio_browser is not None:
             self.audio_browser.shutdown()

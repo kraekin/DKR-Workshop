@@ -81,6 +81,11 @@ To continue later, use **File → Open Project…**. If the original ROM has mov
 open it first, then reopen the project. ROM export refuses to overwrite the
 loaded original ROM's path.
 
+While you work, unsaved edits are copied every 30 seconds to a separate recovery
+file; your project file only changes when you save. If the editor or the computer
+stops, the next start offers those edits. **File → Recover Unsaved Edits…** shows
+them later. Drafts that were not applied are not part of the copy.
+
 In editors with a preview or draft, use **Apply** to commit the changes to the
 project before saving or exporting. Closing a draft without applying discards it.
 

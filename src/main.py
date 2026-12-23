@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
@@ -107,6 +107,8 @@ def main() -> int:
     if args.smoke_test:
         from src.ui.smoke_checks import smoke_test
         return smoke_test(app, window, args.screenshot)
+    window.start_autosave(Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / "recovery")
+    QTimer.singleShot(0, window.offer_recovery)
     return app.exec()
 
 
